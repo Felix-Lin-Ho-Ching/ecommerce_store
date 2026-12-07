@@ -1,0 +1,6 @@
+[
+ {"id":"commander","name":"Nerf Elite 2.0 Commander RD-6","category":"Blasters","series":"ELITE 2.0","price":2495,"image":"/commander-hasbro.webp","description":"A compact foam dart blaster with a rotating drum for quick backyard rounds.","feature":"Rotating drum"},
+ {"id":"eaglepoint","name":"Nerf Elite 2.0 Eaglepoint RD-8","category":"Blasters","series":"ELITE 2.0","price":4495,"image":"/eaglepoint-hasbro.webp","description":"Change up your setup with a detachable scope and barrel.","feature":"Detachable scope and barrel"},
+ {"id":"motoblitz","name":"Nerf Elite 2.0 Motoblitz CS-10","category":"Blasters","series":"ELITE 2.0","price":6495,"image":"/motoblitz-hasbro.webp","description":"A foam dart blaster with motorized and air-powered play modes.","feature":"Two play modes"},
+ {"id":"refill","name":"Nerf Elite 2.0 20-Dart Refill","category":"Darts & Gear","series":"ACCESSORIES","price":1495,"image":"/refill-hasbro.webp","description":"Stock up on soft foam darts for compatible Elite 2.0 blasters.","feature":"20 foam darts"}
+]

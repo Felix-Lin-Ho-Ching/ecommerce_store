@@ -1,0 +1,774 @@
+import base64
+import binascii
+import hashlib
+import hmac
+import io
+import json
+import mimetypes
+import os
+import re
+import secrets
+import sqlite3
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from PIL import Image, ImageOps, UnidentifiedImageError
+
+ROOT = Path(__file__).resolve().parent
+PUBLIC = ROOT / 'public'
+CATALOG = json.loads((ROOT / 'catalog.json').read_text())
+MAX_PHOTO = 5 * 1024 * 1024
+DEMO = os.getenv('DEMO_MODE', '1') == '1'
+CURRENCY = 'aud'
+STRIPE_KEY = os.getenv('STRIPE_SECRET_KEY')
+WEBHOOK_SECRET = os.getenv('STRIPE_WEBHOOK_SECRET')
+BASE = os.getenv('PUBLIC_URL', '').rstrip('/')
+POSTCODES = set(os.getenv('LOCAL_POSTCODES', '2000,2007,2008,2009,2010,2011').split(','))
+DB_PATH = os.getenv('DATABASE_PATH', str(ROOT / ('work/store.sqlite3' if DEMO else 'work/live.sqlite3')))
+Path(DB_PATH).parent.mkdir(parents=True, exist_ok=True)
+EMAIL = re.compile(r'[^@\s]+@[^@\s]+\.[^@\s]+')
+if not DEMO and not (STRIPE_KEY and WEBHOOK_SECRET and BASE.startswith('https://') and os.getenv('ADMIN_PASSWORD') and os.getenv('DRIVER_PASSWORD')):
+    raise SystemExit('Live mode requires Stripe credentials, an HTTPS PUBLIC_URL and staff passwords.')
+
+def connect():
+    db = sqlite3.connect(DB_PATH, timeout=15)
+    db.row_factory = sqlite3.Row
+    return db
+
+def token():
+    return secrets.token_urlsafe(24)
+
+def password_hash(password, salt):
+    return hashlib.scrypt(password.encode(), salt=bytes.fromhex(salt), n=16384, r=8, p=1).hex()
+
+def add_user(db, email, password, role):
+    salt = secrets.token_hex(16)
+    db.execute('INSERT INTO users(email,salt,hash,role) VALUES (?,?,?,?)',
+               (email, salt, password_hash(password, salt), role))
+
+with connect() as db:
+    db.executescript("""
+    PRAGMA journal_mode=WAL;
+    CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, email TEXT UNIQUE, salt TEXT, hash TEXT, role TEXT);
+    CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, user_id INTEGER, expires INTEGER);
+    CREATE TABLE IF NOT EXISTS orders(
+      id TEXT PRIMARY KEY, tracking TEXT UNIQUE, customer_id INTEGER, email TEXT, name TEXT, address TEXT,
+      postcode TEXT, method TEXT, items TEXT, subtotal INTEGER, shipping INTEGER, total INTEGER,
+      payment TEXT, state TEXT, assigned INTEGER, proof TEXT, carrier TEXT, session TEXT, intent TEXT,
+      refund_id TEXT, return_reason TEXT, created TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE TABLE IF NOT EXISTS records(id INTEGER PRIMARY KEY, order_id TEXT, event TEXT, detail TEXT, created TEXT DEFAULT CURRENT_TIMESTAMP);
+    CREATE TABLE IF NOT EXISTS subscriptions(email TEXT PRIMARY KEY);
+    CREATE TABLE IF NOT EXISTS requests(id TEXT PRIMARY KEY, kind TEXT, email TEXT, detail TEXT, created TEXT DEFAULT CURRENT_TIMESTAMP);
+    CREATE TABLE IF NOT EXISTS request_updates(id TEXT PRIMARY KEY, status TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS locations(
+      id TEXT PRIMARY KEY, name TEXT NOT NULL, address TEXT NOT NULL, postcode TEXT NOT NULL, hours TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS variants(
+      id TEXT PRIMARY KEY, product_id TEXT NOT NULL, label TEXT NOT NULL, sku TEXT UNIQUE NOT NULL,
+      price INTEGER NOT NULL, stock INTEGER NOT NULL CHECK(stock>=0), active INTEGER NOT NULL DEFAULT 1
+    );
+    CREATE TABLE IF NOT EXISTS gallery(id TEXT PRIMARY KEY, product_id TEXT NOT NULL, label TEXT NOT NULL, photo BLOB NOT NULL);
+    CREATE TABLE IF NOT EXISTS admin_audit(id INTEGER PRIMARY KEY, actor TEXT NOT NULL, action TEXT NOT NULL, target TEXT NOT NULL, created TEXT DEFAULT CURRENT_TIMESTAMP);
+    CREATE TABLE IF NOT EXISTS stock_history(
+      id INTEGER PRIMARY KEY, variant_id TEXT NOT NULL, change INTEGER NOT NULL, reason TEXT NOT NULL,
+      created TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE TABLE IF NOT EXISTS stock_reservations(order_id TEXT PRIMARY KEY);
+    CREATE TABLE IF NOT EXISTS refunds(
+      id INTEGER PRIMARY KEY, order_id TEXT NOT NULL, amount INTEGER NOT NULL, items TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS coupons(code TEXT PRIMARY KEY, percent INTEGER NOT NULL, active INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS order_discounts(order_id TEXT PRIMARY KEY, code TEXT NOT NULL, amount INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS products(
+      id TEXT PRIMARY KEY, name TEXT NOT NULL, category TEXT NOT NULL, series TEXT NOT NULL,
+      price INTEGER NOT NULL, image TEXT NOT NULL, description TEXT NOT NULL, feature TEXT NOT NULL,
+      active INTEGER NOT NULL DEFAULT 1, photo BLOB
+    );
+    """)
+    db.executemany("""INSERT OR IGNORE INTO products(id,name,category,series,price,image,description,feature)
+                   VALUES (:id,:name,:category,:series,:price,:image,:description,:feature)""", CATALOG)
+    db.execute("""INSERT OR IGNORE INTO variants(id,product_id,label,sku,price,stock)
+                  SELECT id,id,'Standard','FF-' || upper(id),price,? FROM products""", (25 if DEMO else 0,))
+    staff = [
+        ('admin', os.getenv('ADMIN_EMAIL', 'dispatch@foamfield.test'), os.getenv('ADMIN_PASSWORD', 'demo-dispatch')),
+        ('driver', os.getenv('DRIVER_EMAIL', 'driver@foamfield.test'), os.getenv('DRIVER_PASSWORD', 'demo-driver'))
+    ]
+    staff.extend(('driver', email, password)
+                 for email, password in json.loads(os.getenv('DRIVER_ACCOUNTS_JSON', '{}')).items())
+    for role, email, password in staff:
+        email = email.lower()
+        existing = db.execute('SELECT id,salt,hash,role FROM users WHERE email=?', (email,)).fetchone()
+        if not existing:
+            add_user(db, email, password, role)
+        elif not DEMO and (existing['role'] != role or
+                           not hmac.compare_digest(existing['hash'], password_hash(password, existing['salt']))):
+            salt = secrets.token_hex(16)
+            db.execute('UPDATE users SET salt=?,hash=?,role=? WHERE id=?', (salt, password_hash(password, salt), role, existing['id']))
+            db.execute('DELETE FROM sessions WHERE user_id=?', (existing['id'],))
+
+class Failure(Exception):
+    def __init__(self, message, status=400):
+        super().__init__(message)
+        self.status = status
+
+def require(condition, message, status=400):
+    if not condition:
+        raise Failure(message, status)
+
+def field(data, key, limit=160):
+    value = data.get(key, '')
+    require(isinstance(value, str) and 0 < len(value.strip()) <= limit, f'Enter a valid {key}.')
+    return value.strip()
+
+def email_field(data):
+    email = field(data, 'email', 254).lower()
+    require(EMAIL.fullmatch(email), 'Enter a valid email address.')
+    return email
+
+def catalog(db, include_archived=False):
+    rows = db.execute("""SELECT id,name,category,series,price,image,description,feature,active
+                         FROM products WHERE active=1 OR ? ORDER BY rowid""", (include_archived,))
+    products = {row['id']: dict(row, variants=[]) for row in rows}
+    for row in db.execute('SELECT * FROM variants WHERE active=1 OR ? ORDER BY rowid', (include_archived,)):
+        if row['product_id'] in products:
+            products[row['product_id']]['variants'].append(dict(row))
+    for product in products.values():
+        packaging = product['id'] + '-packaging.webp'
+        product['gallery'] = [{'url': '/' + packaging, 'label': 'Retail packaging'}] if (PUBLIC / packaging).is_file() else []
+        active = [variant['price'] for variant in product['variants'] if variant['active']]
+        if active:
+            product['price'] = min(active)
+    for photo in db.execute('SELECT id,product_id,label FROM gallery ORDER BY rowid'):
+        if photo['product_id'] in products:
+            products[photo['product_id']]['gallery'].append(
+                {'id': photo['id'], 'url': '/gallery-photos/' + photo['id'] + '.webp', 'label': photo['label']})
+    return list(products.values())
+
+def adjust_stock(db, variant_id, change, reason):
+    updated = db.execute('UPDATE variants SET stock=stock+? WHERE id=? AND stock+?>=0',
+                         (change, variant_id, change))
+    require(updated.rowcount, 'Stock changed or there are insufficient units. Refresh and try again.', 409)
+    if change:
+        db.execute('INSERT INTO stock_history(variant_id,change,reason) VALUES (?,?,?)', (variant_id, change, reason))
+
+def manage_variant(db, data):
+    db.execute('BEGIN IMMEDIATE')
+    product_id = field(data, 'product_id')
+    require(db.execute('SELECT 1 FROM products WHERE id=?', (product_id,)).fetchone(), 'Product not found.', 404)
+    variant_id = data.get('id') or 'variant-' + secrets.token_hex(10)
+    label, sku = field(data,'label',80), field(data,'sku',80).upper()
+    price = data.get('price')
+    require(type(price) is int and 0 < price <= 999999, 'Enter a valid price in cents.')
+    active = data.get('active') is True
+    change = data.get('change', 0)
+    require(type(change) is int and abs(change) <= 100000, 'Enter a valid stock adjustment.')
+    try:
+        if data.get('id'):
+            updated = db.execute('UPDATE variants SET label=?,sku=?,price=?,active=? WHERE id=? AND product_id=?',
+                                 (label, sku, price, active, variant_id, product_id))
+            require(updated.rowcount, 'Variant not found.', 404)
+        else:
+            db.execute('INSERT INTO variants VALUES (?,?,?,?,?,0,?)',
+                       (variant_id, product_id, label, sku, price, active))
+    except sqlite3.IntegrityError as exc:
+        raise Failure('Each variant needs a unique SKU.', 409) from exc
+    if change:
+        adjust_stock(db, variant_id, change, field(data, 'reason', 200))
+    return {'ok': True}
+
+def product_photo(encoded):
+    require(isinstance(encoded, str) and len(encoded) <= ((MAX_PHOTO + 2) // 3) * 4, 'Photo must be at most 5 MB.')
+    try:
+        raw = base64.b64decode(encoded, validate=True)
+        require(len(raw) <= MAX_PHOTO, 'Photo must be at most 5 MB.')
+        with Image.open(io.BytesIO(raw), formats=('JPEG', 'PNG', 'WEBP')) as photo:
+            require(photo.width * photo.height <= 24_000_000, 'Photo must be at most 24 megapixels.')
+            resized = ImageOps.exif_transpose(photo).convert('RGBA')
+            resized.thumbnail((1200, 1200))
+            canvas = Image.new('RGB', resized.size, 'white')
+            canvas.paste(resized, mask=resized.getchannel('A'))
+            output = io.BytesIO()
+            canvas.save(output, format='WEBP', quality=88)
+            return output.getvalue()
+    except (binascii.Error, UnidentifiedImageError, Image.DecompressionBombError, OSError, ValueError) as exc:
+        raise Failure('Upload a valid JPG, PNG or WebP photo.') from exc
+
+def manage_catalog(db, data):
+    action = field(data, 'action')
+    product_id = data.get('id') or 'toy-' + secrets.token_hex(10)
+    require(isinstance(product_id, str), 'Invalid product.')
+    product = db.execute('SELECT image,active FROM products WHERE id=?', (product_id,)).fetchone()
+    if data.get('id') or action != 'save':
+        require(product, 'Product not found.', 404)
+    if action in ('archive', 'restore'):
+        db.execute('UPDATE products SET active=? WHERE id=?', (action == 'restore', product_id))
+        return {'ok': True}
+    require(action == 'save', 'Unknown catalog action.')
+    category = field(data, 'category')
+    require(category in ('Blasters', 'Darts & Gear'), 'Choose a product category.')
+    price = field(data, 'price', 9)
+    require(re.fullmatch(r'[0-9]{1,6}(\.[0-9]{1,2})?', price), 'Enter a valid AUD price.')
+    dollars, _, cents = price.partition('.')
+    price = int(dollars) * 100 + int(cents.ljust(2, '0'))
+    require(0 < price <= 999999, 'Enter a price between $0.01 and $9,999.99.')
+    details = (field(data, 'name'), category, field(data, 'series', 40), price,
+               field(data, 'description', 2000), field(data, 'feature', 100))
+    photo = product_photo(data['photo']) if data.get('photo') else None
+    if product:
+        db.execute('UPDATE products SET name=?,category=?,series=?,price=?,description=?,feature=? WHERE id=?',
+                   (*details, product_id))
+        db.execute('UPDATE variants SET price=? WHERE id=? AND product_id=?', (price, product_id, product_id))
+    else:
+        require(photo, 'Choose a product photo.')
+        db.execute('INSERT INTO products(name,category,series,price,description,feature,id,image) VALUES (?,?,?,?,?,?,?,?)',
+                   (*details, product_id, ''))
+        db.execute("INSERT INTO variants VALUES (?,?,'Standard',?,?,0,1)",
+                   (product_id, product_id, 'FF-' + product_id.upper(), price))
+    if photo:
+        revision = hashlib.sha256(photo).hexdigest()[:16]
+        db.execute('UPDATE products SET image=?,photo=? WHERE id=?',
+                   (f'/product-photos/{product_id}/{revision}.webp', photo, product_id))
+    return {'ok': True, 'id': product_id}
+
+def audit(db, user, action, target):
+    db.execute('INSERT INTO admin_audit(actor,action,target) VALUES (?,?,?)', (user['email'],action,target))
+
+def stripe(path, params=None, idempotency=None):
+    headers = {'Authorization': f'Bearer {STRIPE_KEY}', 'Stripe-Version': '2025-04-30.basil'}
+    if idempotency:
+        headers['Idempotency-Key'] = idempotency
+    body = None if params is None else urllib.parse.urlencode(params).encode()
+    req = urllib.request.Request('https://api.stripe.com/v1/' + path, body, headers)
+    try:
+        with urllib.request.urlopen(req, timeout=12) as result:
+            return json.load(result)
+    except (urllib.error.URLError, TimeoutError) as exc:
+        print('Payment provider request failed', type(exc).__name__, flush=True)
+        raise Failure('Payment provider is temporarily unavailable. Please try again.', 502) from exc
+
+def record(db, order_id, event, detail=''):
+    db.execute('INSERT INTO records(order_id,event,detail) VALUES (?,?,?)', (order_id, event, detail))
+
+def get_order(db, order_id):
+    row = db.execute('SELECT * FROM orders WHERE id=?', (order_id,)).fetchone()
+    require(row, 'Order does not exist.', 404)
+    return row
+
+def summarize(db, row, staff=False):
+    fields = ['id', 'items', 'tracking', 'subtotal', 'shipping', 'total', 'payment', 'state', 'proof',
+              'method', 'carrier', 'return_reason', 'created']
+    if staff:
+        fields.extend(['assigned', 'address', 'postcode', 'email', 'name', 'intent', 'refund_id'])
+    order = {key: row[key] for key in fields}
+    order['items'] = json.loads(order['items'])
+    discount = db.execute('SELECT code,amount FROM order_discounts WHERE order_id=?', (row['id'],)).fetchone()
+    order['discount'] = dict(discount) if discount else None
+    order['refunded'] = row['total'] if row['payment'] == 'refunded' else refunded_total(db, row['id'])
+    order['restocked'] = bool(db.execute("SELECT 1 FROM records WHERE order_id=? AND event='Returned items restocked'", (row['id'],)).fetchone())
+    order['history'] = [dict(event) for event in db.execute(
+        'SELECT event,detail,created FROM records WHERE order_id=? ORDER BY id', (row['id'],))]
+    if not staff:
+        for event in order['history']:
+            event.pop('detail')
+    return order
+
+def refunded_total(db, order_id):
+    return db.execute('SELECT COALESCE(sum(amount),0) FROM refunds WHERE order_id=?', (order_id,)).fetchone()[0]
+
+def reserve_stock(db, order_id, lines):
+    inserted = db.execute('INSERT OR IGNORE INTO stock_reservations VALUES (?)', (order_id,))
+    if inserted.rowcount:
+        for line in lines:
+            if line.get('variant'):
+                adjust_stock(db, line['variant'], -line['qty'], 'Order ' + order_id)
+
+def release_stock(db, order):
+    released = db.execute('DELETE FROM stock_reservations WHERE order_id=?', (order['id'],))
+    if released.rowcount:
+        for line in json.loads(order['items']):
+            if line.get('variant'):
+                adjust_stock(db, line['variant'], line['qty'], 'Restock ' + order['id'])
+
+def mark_paid(db, row, intent):
+    require(row['session'] is not None or DEMO, 'Checkout is still being linked.', 409)
+    updated = db.execute("UPDATE orders SET payment='paid',state='processing',intent=? WHERE id=? AND payment='pending'",
+                         (intent, row['id']))
+    if updated.rowcount:
+        if DEMO:
+            for line in json.loads(row['items']):
+                if line.get('variant'):
+                    available = db.execute("""SELECT 1 FROM variants JOIN products ON products.id=variants.product_id
+                        WHERE variants.id=? AND variants.active=1 AND products.active=1""", (line['variant'],)).fetchone()
+                    require(available, 'An item is no longer available. Cancel and update your cart.', 409)
+        reserve_stock(db, row['id'], json.loads(row['items']))
+        record(db, row['id'], 'Payment confirmed', intent)
+
+def checkout_quote(db, data):
+    offers = {variant['id']: (product, variant) for product in catalog(db) for variant in product['variants']}
+    items = data.get('items')
+    require(isinstance(items, dict) and 0 < len(items) <= 100, 'Add between 1 and 100 different products to your cart.')
+    lines = []
+    for product_id, qty in items.items():
+        require(product_id in offers, 'A product in your cart is no longer available. Refresh your cart.', 409)
+        require(type(qty) is int and 1 <= qty <= 20, 'Invalid cart item quantity.')
+        product, variant = offers[product_id]
+        require(variant['stock'] >= qty, f"Insufficient stock for {product['name']} ({variant['label']}).", 409)
+        name = product['name'] + (' — ' + variant['label'] if variant['label'] != 'Standard' else '')
+        lines.append({'name': name, 'price': variant['price'], 'qty': qty, 'variant': variant['id'], 'sku': variant['sku']})
+    postcode = field(data, 'postcode', 4)
+    require(re.fullmatch(r'[0-9]{4}', postcode), 'Enter an Australian postcode.')
+    method = field(data, 'method')
+    require(method in ('local', 'parcel'), 'Choose a delivery method.')
+    require(method != 'local' or postcode in POSTCODES, 'This postcode is outside the local delivery zone.')
+    subtotal = sum(line['price'] * line['qty'] for line in lines)
+    shipping = 0 if subtotal >= 10000 else (595 if method == 'local' else 995)
+    code = str(data.get('coupon', '')).strip().upper()
+    discount = 0
+    if code:
+        require(DEMO, 'Discount codes are available in mock checkout.')
+        coupon = db.execute('SELECT percent FROM coupons WHERE code=? AND active=1', (code,)).fetchone()
+        require(coupon, 'This discount code is unavailable.')
+        discount = subtotal * coupon['percent'] // 100
+    total = subtotal + shipping - discount
+    return {'items': lines, 'method': method, 'subtotal': subtotal, 'shipping': shipping,
+            'code': code, 'discount': discount, 'total': total}
+
+def checkout(db, data, customer):
+    db.execute('BEGIN IMMEDIATE')
+    quote = checkout_quote(db, data)
+    lines, method, subtotal, shipping, code, discount, total = (
+        quote[key] for key in ('items', 'method', 'subtotal', 'shipping', 'code', 'discount', 'total'))
+    expected = data.get('expected')
+    if expected is not None:
+        require(expected == quote, 'Your cart or totals changed. Review the updated order summary.', 409)
+    email = email_field(data)
+    name, address = field(data, 'name'), field(data, 'address', 300)
+    postcode = field(data, 'postcode', 4)
+    order_id, tracking = 'FF-' + secrets.token_hex(6).upper(), token()
+    customer_id = customer['id'] if customer and customer['role'] == 'customer' else None
+    db.execute("""INSERT INTO orders(id,tracking,customer_id,email,name,address,postcode,method,items,
+       subtotal,shipping,total,payment,state) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+       (order_id, tracking, customer_id, email, name, address, postcode, method, json.dumps(lines),
+        subtotal, shipping, total, 'pending', 'awaiting payment'))
+    record(db, order_id, 'Order created')
+    if discount:
+        db.execute('INSERT INTO order_discounts VALUES (?,?,?)', (order_id, code, discount))
+    if not DEMO:
+        reserve_stock(db, order_id, lines)
+    db.commit()
+    if DEMO:
+        return {'url': '/?demo=' + tracking, 'tracking': tracking}
+    params = {'mode': 'payment', 'customer_email': email, 'payment_method_types[0]': 'card',
+              'metadata[order_id]': order_id, 'payment_intent_data[metadata][order_id]': order_id,
+              'payment_intent_data[receipt_email]': email,
+              'success_url': f'{BASE}/?track={tracking}', 'cancel_url': f'{BASE}/?cancel=1'}
+    stripe_lines = lines + ([{'name': 'Delivery', 'price': shipping, 'qty': 1}] if shipping else [])
+    for index, line in enumerate(stripe_lines):
+        prefix = f'line_items[{index}]'
+        params.update({f'{prefix}[quantity]': line['qty'], f'{prefix}[price_data][currency]': CURRENCY,
+                       f'{prefix}[price_data][product_data][name]': line['name'],
+                       f'{prefix}[price_data][unit_amount]': line['price']})
+    try:
+        session = stripe('checkout/sessions', params, 'checkout-' + order_id)
+    except Failure:
+        db.execute('BEGIN IMMEDIATE')
+        release_stock(db, get_order(db, order_id))
+        db.execute("UPDATE orders SET payment='cancelled',state='cancelled' WHERE id=?", (order_id,))
+        record(db, order_id, 'Checkout setup failed')
+        db.commit()
+        raise
+    db.execute('UPDATE orders SET session=? WHERE id=?', (session['id'], order_id))
+    return {'url': session['url'], 'tracking': tracking}
+
+def webhook(db, raw, signature):
+    require(not DEMO and WEBHOOK_SECRET, 'Webhook unavailable.', 404)
+    pairs = [part.partition('=') for part in signature.split(',')]
+    timestamp = next((value for key, _, value in pairs if key == 't'), '')
+    require(timestamp.isdecimal() and abs(time.time() - int(timestamp)) <= 300, 'Invalid webhook signature.')
+    expected = hmac.new(WEBHOOK_SECRET.encode(), timestamp.encode() + b'.' + raw, hashlib.sha256).hexdigest()
+    require(any(hmac.compare_digest(value, expected) for key, _, value in pairs if key == 'v1'), 'Invalid webhook signature.')
+    event = json.loads(raw)
+    obj = event['data']['object']
+    if event['type'] in ('refund.updated', 'refund.created'):
+        order = db.execute('SELECT * FROM orders WHERE refund_id=?', (obj['id'],)).fetchone()
+        if order:
+            update_refund(db, order, obj)
+        return {'ok': True}
+    if event['type'] not in ('checkout.session.completed', 'checkout.session.async_payment_succeeded', 'checkout.session.expired'):
+        return {'ok': True}
+    order_id = obj.get('metadata', {}).get('order_id')
+    if not order_id:
+        return {'ok': True}
+    db.execute('BEGIN IMMEDIATE')
+    order = get_order(db, order_id)
+    require(order['session'] == obj['id'], 'Checkout session mismatch.', 409)
+    if event['type'] == 'checkout.session.expired':
+        change = db.execute("UPDATE orders SET payment='expired',state='cancelled' WHERE id=? AND payment='pending'", (order_id,))
+        if change.rowcount:
+            release_stock(db, order)
+            record(db, order_id, 'Checkout expired')
+    elif obj.get('payment_status') == 'paid':
+        require(obj.get('amount_total') == order['total'] and obj.get('currency') == CURRENCY,
+                'Checkout amount mismatch.', 409)
+        mark_paid(db, order, obj['payment_intent'])
+    return {'ok': True}
+
+def update_refund(db, order, refund):
+    payment = {'succeeded': 'refunded', 'failed': 'refund failed', 'canceled': 'refund failed'}.get(refund['status'], 'refund pending')
+    state = 'refunded' if payment == 'refunded' else order['state']
+    db.execute('UPDATE orders SET refund_id=?,payment=?,state=? WHERE id=?',
+               (refund['id'], payment, state, order['id']))
+    if order['payment'] != payment:
+        record(db, order['id'], payment.capitalize(), refund['id'])
+
+def fulfill(db, user, data):
+    db.execute('BEGIN IMMEDIATE')
+    order = get_order(db, field(data, 'id'))
+    action = field(data, 'action')
+    order_id = order['id']
+    if user['role'] == 'driver':
+        require(order['assigned'] == user['id'], 'This delivery is assigned to another employee.', 403)
+        require(action in ('out', 'deliver', 'failed'), 'Operation unavailable.', 403)
+    if action == 'restock':
+        require(order['payment'] == 'refunded', 'A full refund is required before restocking the entire order.', 409)
+        require(db.execute('SELECT 1 FROM stock_reservations WHERE order_id=?', (order_id,)).fetchone(),
+                'Stock was already restored or this order predates inventory tracking.', 409)
+        returned = {}
+        for refund in db.execute('SELECT items FROM refunds WHERE order_id=?', (order_id,)):
+            item = json.loads(refund['items'])
+            if item.get('restock'):
+                returned[item['line']] = returned.get(item['line'], 0) + item['qty']
+        db.execute('DELETE FROM stock_reservations WHERE order_id=?', (order_id,))
+        for index, line in enumerate(json.loads(order['items'])):
+            qty = line['qty'] - returned.get(index, 0)
+            if qty and line.get('variant'):
+                adjust_stock(db, line['variant'], qty, 'Restock ' + order_id)
+        record(db, order_id, 'Returned items restocked')
+        return {'ok': True}
+    if action == 'partial_refund':
+        require(DEMO and order['payment'] == 'paid' and order['state'] == 'delivered' and order['return_reason'],
+                'A delivered test order with a return request is required.', 409)
+        lines = json.loads(order['items'])
+        index = data.get('line')
+        qty = data.get('quantity')
+        require(type(index) is int and 0 <= index < len(lines) and type(qty) is int and qty > 0, 'Choose a valid return quantity.')
+        previous = [json.loads(row['items']) for row in db.execute('SELECT items FROM refunds WHERE order_id=?', (order_id,))]
+        returned = sum(item['qty'] for item in previous if item['line'] == index)
+        line = lines[index]
+        require(returned + qty <= line['qty'], 'This quantity exceeds the remaining returnable units.', 409)
+        discount = db.execute('SELECT amount FROM order_discounts WHERE order_id=?', (order_id,)).fetchone()
+        net = order['subtotal'] - (discount['amount'] if discount else 0)
+        prefix = sum(item['price'] * item['qty'] for item in lines[:index]) + returned * line['price']
+        amount = ((prefix + line['price'] * qty) * net // order['subtotal']) - (prefix * net // order['subtotal'])
+        restock = data.get('restock') is True and bool(line.get('variant'))
+        db.execute('INSERT INTO refunds(order_id,amount,items) VALUES (?,?,?)',
+                   (order_id, amount, json.dumps({'line': index, 'qty': qty, 'restock': restock})))
+        if restock:
+            adjust_stock(db, line['variant'], qty, 'Partial return ' + order_id)
+        record(db, order_id, 'Partial refund issued', f"{qty} × {line['name']}")
+        return {'ok': True}
+    if action == 'refund':
+        require(order['payment'] in ('paid', 'refund pending', 'refund failed') and
+                (order['return_reason'] or order['state'] in ('processing', 'prepared', 'assigned', 'delivery failed')),
+                'Refunds require a return request or an order that has not shipped.', 409)
+        if order['payment'] == 'refund pending':
+            refund = stripe('refunds/' + order['refund_id'])
+        elif DEMO:
+            refund = {'id': 'demo_refund_' + order_id, 'status': 'succeeded'}
+        else:
+            refund = stripe('refunds', {'payment_intent': order['intent']}, 'refund-' + order_id + (order['refund_id'] or ''))
+        update_refund(db, order, refund)
+        return {'ok': True}
+    require(order['payment'] == 'paid', 'The order must be paid before fulfillment.', 409)
+    if action == 'prepare':
+        require(order['state'] == 'processing', 'Only paid orders awaiting fulfillment can be prepared.', 409)
+        db.execute("UPDATE orders SET state='prepared' WHERE id=?", (order_id,))
+        record(db, order_id, 'Order prepared')
+    elif action == 'assign':
+        require(order['method'] == 'local' and order['state'] in ('processing', 'prepared', 'assigned', 'delivery failed'),
+                'Only eligible local orders can be assigned.', 409)
+        employee = db.execute("SELECT id FROM users WHERE id=? AND role='driver'", (field(data, 'employee'),)).fetchone()
+        require(employee, 'Choose a valid driver.')
+        db.execute("UPDATE orders SET assigned=?,state='assigned' WHERE id=?", (employee['id'], order_id))
+        record(db, order_id, 'Assigned to local delivery team')
+    elif action == 'out':
+        require(order['state'] == 'assigned', 'Assign this order before dispatch.', 409)
+        db.execute("UPDATE orders SET state='out for delivery' WHERE id=?", (order_id,))
+        record(db, order_id, 'Out for delivery')
+    elif action in ('deliver', 'failed'):
+        require(order['state'] == 'out for delivery', 'Dispatch the order before reporting its result.', 409)
+        proof = field(data, 'detail', 500)
+        status = 'delivered' if action == 'deliver' else 'delivery failed'
+        db.execute('UPDATE orders SET state=?,proof=? WHERE id=?', (status, proof, order_id))
+        record(db, order_id, status.capitalize(), proof)
+    elif action == 'ship':
+        require(order['method'] == 'parcel' and order['state'] in ('processing', 'prepared'), 'This order is not ready for parcel shipment.', 409)
+        carrier = field(data, 'detail', 200)
+        db.execute("UPDATE orders SET state='shipped',carrier=? WHERE id=?", (carrier, order_id))
+        record(db, order_id, 'Shipped', carrier)
+    elif action == 'parcel_delivered':
+        require(order['method'] == 'parcel' and order['state'] == 'shipped', 'Ship the parcel first.', 409)
+        db.execute("UPDATE orders SET state='delivered' WHERE id=?", (order_id,))
+        record(db, order_id, 'Delivered')
+    else:
+        raise Failure('Unknown fulfillment action.')
+    return {'ok': True}
+
+class Handler(BaseHTTPRequestHandler):
+    def log_request(self, code='-', size='-'):
+        pass
+
+    def send(self, status, payload, content_type='application/json'):
+        body = json.dumps(payload).encode() if content_type == 'application/json' else payload
+        self.send_response(status)
+        self.send_header('Content-Type', content_type)
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Referrer-Policy', 'no-referrer')
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('X-Frame-Options', 'DENY')
+        if content_type == 'application/json':
+            self.send_header('Cache-Control', 'no-store')
+        if getattr(self, 'cookie', None):
+            self.send_header('Set-Cookie', self.cookie)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def session_id(self):
+        return next((part.strip()[8:] for part in self.headers.get('Cookie', '').split(';')
+                     if part.strip().startswith('ff_sess=')), '')
+
+    def user(self, db):
+        return db.execute('''SELECT users.id,email,role FROM users JOIN sessions ON users.id=sessions.user_id
+                             WHERE sessions.id=? AND expires>?''', (self.session_id(), int(time.time()))).fetchone()
+
+    def do_GET(self):
+        self.handle_request()
+
+    def do_POST(self):
+        self.handle_request()
+
+    def handle_request(self):
+        url = urllib.parse.urlsplit(self.path)
+        self.cookie = None
+        try:
+            if self.command == 'GET' and url.path.startswith('/gallery-photos/'):
+                with connect() as db:
+                    row = db.execute('SELECT active,gallery.photo FROM gallery JOIN products ON products.id=product_id WHERE gallery.id=?',
+                                     (url.path.rsplit('/',1)[1].removesuffix('.webp'),)).fetchone()
+                    user = self.user(db) if row and not row['active'] else None
+                require(row and (row['active'] or (user and user['role'] == 'admin')), 'Photo not found.', 404)
+                self.send(200, row['photo'], 'image/webp')
+                return
+            if self.command == 'GET' and url.path.startswith('/product-photos/'):
+                with connect() as db:
+                    row = db.execute('SELECT active,photo FROM products WHERE image=?', (url.path,)).fetchone()
+                    user = self.user(db) if row and not row['active'] else None
+                require(row and row['photo'], 'Photo not found.', 404)
+                require(row['active'] or (user and user['role'] == 'admin'), 'Photo not found.', 404)
+                self.send(200, row['photo'], 'image/webp')
+                return
+            if self.command == 'GET' and not url.path.startswith('/api/'):
+                filename = {'/': 'index.html', '/admin': 'admin.html'}.get(url.path, url.path.lstrip('/'))
+                if url.path in ('/collections', '/cart', '/checkout', '/confirmation', '/tracking') or re.fullmatch(r'/products/[a-z0-9-]+', url.path):
+                    filename = 'shop.html'
+                file = (PUBLIC / filename).resolve()
+                require(file.is_relative_to(PUBLIC) and file.is_file(), 'Page not found.', 404)
+                self.send(200, file.read_bytes(), mimetypes.guess_type(file)[0] or 'application/octet-stream')
+                return
+            with connect() as db:
+                result = self.api(db, url)
+            self.send(200, result)
+        except Failure as exc:
+            self.send(exc.status, {'error': str(exc)})
+        except (ValueError, UnicodeError):
+            self.send(400, {'error': 'Invalid request.'})
+        except Exception:
+            import traceback
+            traceback.print_exc()
+            self.send(500, {'error': 'Something went wrong. Please try again.'})
+
+    def api(self, db, url):
+        route = url.path
+        user = self.user(db)
+        query = urllib.parse.parse_qs(url.query)
+        if self.command == 'GET':
+            if route == '/api/catalog':
+                return {'products': catalog(db), 'demo': DEMO, 'postcodes': sorted(POSTCODES)}
+            if route == '/api/manage-catalog':
+                require(user and user['role'] == 'admin', 'Dispatcher sign-in required.', 403)
+                history = [dict(row) for row in db.execute('SELECT * FROM stock_history ORDER BY id DESC LIMIT 100')]
+                return {'products': catalog(db, include_archived=True), 'stock_history': history}
+            if route == '/api/coupons':
+                require(user and user['role'] == 'admin', 'Dispatcher sign-in required.', 403)
+                return {'coupons': [dict(row) for row in db.execute('SELECT * FROM coupons ORDER BY code')]}
+            if route == '/api/admin-directory':
+                require(user and user['role'] == 'admin', 'Dispatcher sign-in required.', 403)
+                accounts = [row['email'] for row in db.execute("SELECT email FROM users WHERE role='customer' ORDER BY email")]
+                history = [dict(row) for row in db.execute('SELECT actor,action,target,created FROM admin_audit ORDER BY id DESC LIMIT 100')]
+                return {'accounts': accounts, 'audit': history}
+            if route == '/api/me':
+                return {'user': dict(user) if user else None}
+            if route == '/api/locations':
+                return {'locations': [dict(row) for row in db.execute('SELECT * FROM locations ORDER BY name')]}
+            if route == '/api/orders':
+                require(user, 'Sign in to view your orders.', 401)
+                if user['role'] == 'customer':
+                    rows = db.execute('SELECT * FROM orders WHERE customer_id=? ORDER BY rowid DESC', (user['id'],))
+                elif user['role'] == 'driver':
+                    rows = db.execute("SELECT * FROM orders WHERE assigned=? AND payment='paid' ORDER BY rowid DESC", (user['id'],))
+                else:
+                    rows = db.execute('SELECT * FROM orders ORDER BY rowid DESC')
+                orders = [summarize(db, row, user['role'] != 'customer') for row in rows]
+                drivers = [dict(row) for row in db.execute("SELECT id,email FROM users WHERE role='driver'")] if user['role'] == 'admin' else []
+                requests = [dict(row) for row in db.execute("""SELECT requests.*, COALESCE(request_updates.status,'New') AS status
+                    FROM requests LEFT JOIN request_updates USING(id) ORDER BY requests.rowid DESC""")] if user['role'] == 'admin' else []
+                return {'orders': orders, 'drivers': drivers, 'requests': requests}
+            if route == '/api/track':
+                tracking = query.get('token', [''])[0]
+                order = db.execute('SELECT * FROM orders WHERE tracking=?', (tracking,)).fetchone()
+                require(order, 'Order tracking link not found.', 404)
+                return summarize(db, order)
+            raise Failure('Page not found.', 404)
+        length = int(self.headers.get('Content-Length', '0'))
+        if route in ('/api/manage-catalog', '/api/manage-gallery'):
+            require(user and user['role'] == 'admin', 'Dispatcher sign-in required.', 403)
+        max_length = ((MAX_PHOTO + 2) // 3) * 4 + 16384 if route in ('/api/manage-catalog', '/api/manage-gallery') else 262144
+        require(0 < length <= max_length, 'Invalid request size.', 413)
+        raw = self.rfile.read(length)
+        if route == '/api/stripe/webhook':
+            return webhook(db, raw, self.headers.get('Stripe-Signature', ''))
+        require(self.headers.get_content_type() == 'application/json' and
+                self.headers.get('Sec-Fetch-Site') != 'cross-site', 'Invalid request origin.', 403)
+        data = json.loads(raw)
+        require(isinstance(data, dict), 'Invalid request.')
+        if route in ('/api/login', '/api/signup'):
+            email, password = email_field(data), field(data, 'password', 128)
+            row = db.execute('SELECT * FROM users WHERE email=?', (email,)).fetchone()
+            if route.endswith('signup'):
+                require(len(password) >= 10, 'Use at least 10 characters for the password.')
+                require(not row, 'An account already exists for this email.', 409)
+                try:
+                    add_user(db, email, password, 'customer')
+                except sqlite3.IntegrityError as exc:
+                    raise Failure('An account already exists for this email.', 409) from exc
+                row = db.execute('SELECT * FROM users WHERE email=?', (email,)).fetchone()
+            else:
+                salt = row['salt'] if row else '0' * 32
+                digest = password_hash(password, salt)
+                require(row and hmac.compare_digest(digest, row['hash']), 'Incorrect email or password.', 401)
+            sid = token()
+            db.execute('DELETE FROM sessions WHERE expires<? OR id=?', (int(time.time()), self.session_id()))
+            db.execute('INSERT INTO sessions VALUES (?,?,?)', (sid, row['id'], int(time.time()) + 86400))
+            secure = '; Secure' if not DEMO or self.headers.get('X-Forwarded-Proto') == 'https' else ''
+            self.cookie = f'ff_sess={sid}; HttpOnly; SameSite=Lax; Path=/; Max-Age=86400{secure}'
+            return {'role': row['role']}
+        if route == '/api/logout':
+            db.execute('DELETE FROM sessions WHERE id=?', (self.session_id(),))
+            self.cookie = 'ff_sess=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0'
+            return {'ok': True}
+        if route == '/api/checkout-quote':
+            return checkout_quote(db, data)
+        if route == '/api/checkout':
+            return checkout(db, data, user)
+        if route == '/api/manage-catalog':
+            result = manage_catalog(db, data)
+            audit(db,user,'Product '+data['action'],result.get('id') or data['id'])
+            return result
+        if route == '/api/manage-gallery':
+            product_id = field(data, 'id')
+            action = field(data, 'action')
+            db.execute('BEGIN IMMEDIATE')
+            require(db.execute('SELECT 1 FROM products WHERE id=?', (product_id,)).fetchone(), 'Product not found.', 404)
+            if action == 'remove':
+                db.execute('DELETE FROM gallery WHERE id=? AND product_id=?', (field(data, 'photo_id'), product_id))
+            else:
+                require(action == 'add', 'Unknown gallery action.')
+                require(db.execute('SELECT count(*) FROM gallery WHERE product_id=?', (product_id,)).fetchone()[0] < 10,
+                        'A product can have up to ten uploaded gallery photos.')
+                db.execute('INSERT INTO gallery VALUES (?,?,?,?)',
+                           (token(),product_id,field(data,'label',100),product_photo(data.get('photo'))))
+            audit(db,user,'Gallery '+action,product_id)
+            return {'ok': True}
+        if route in ('/api/manage-variant', '/api/coupons'):
+            require(user and user['role'] == 'admin', 'Dispatcher sign-in required.', 403)
+            if route == '/api/manage-variant':
+                result = manage_variant(db, data)
+                audit(db,user,'Variant saved',data['sku'].upper())
+                return result
+            code = field(data, 'code', 24).upper()
+            percent = data.get('percent')
+            require(re.fullmatch(r'[A-Z0-9-]+', code) and type(percent) is int and 1 <= percent <= 90,
+                    'Use a code with letters, numbers or hyphens and a percentage from 1 to 90.')
+            db.execute('INSERT OR REPLACE INTO coupons VALUES (?,?,?)', (code, percent, data.get('active') is True))
+            audit(db,user,'Discount saved',code)
+            return {'ok': True}
+        if route in ('/api/manage-locations', '/api/request-status'):
+            require(user and user['role'] == 'admin', 'Dispatcher sign-in required.', 403)
+            if route == '/api/request-status':
+                ticket = field(data, 'id')
+                status = field(data, 'status')
+                require(status in ('New', 'In review', 'Closed'), 'Choose a valid status.')
+                require(db.execute('SELECT 1 FROM requests WHERE id=?', (ticket,)).fetchone(), 'Request not found.', 404)
+                db.execute('INSERT OR REPLACE INTO request_updates VALUES (?,?)', (ticket, status))
+            elif data.get('action') == 'remove':
+                db.execute('DELETE FROM locations WHERE id=?', (field(data, 'id'),))
+            else:
+                postcode = field(data, 'postcode', 4)
+                require(re.fullmatch(r'[0-9]{4}', postcode), 'Enter an Australian postcode.')
+                values = (field(data, 'name'), field(data, 'address'), postcode, field(data, 'hours'))
+                if data.get('id'):
+                    updated = db.execute('UPDATE locations SET name=?,address=?,postcode=?,hours=? WHERE id=?',
+                                         (*values, field(data, 'id')))
+                    require(updated.rowcount, 'Location not found.', 404)
+                else:
+                    db.execute('INSERT INTO locations VALUES (?,?,?,?,?)', (token(), *values))
+            return {'ok': True}
+        if route == '/api/demo-pay':
+            require(DEMO, 'Demo payments are disabled.', 404)
+            outcome = data.get('outcome', 'approve')
+            require(outcome in ('approve', 'decline', 'cancel'), 'Choose a valid outcome.')
+            tracking = field(data, 'token')
+            db.execute('BEGIN IMMEDIATE')
+            order = db.execute('SELECT * FROM orders WHERE tracking=?', (tracking,)).fetchone()
+            require(order, 'Order tracking link not found.', 404)
+            if outcome == 'approve':
+                require(order['payment'] in ('pending', 'paid'), 'This checkout is closed.', 409)
+                mark_paid(db, order, 'demo_' + order['id'])
+            else:
+                require(order['payment'] == 'pending', 'This checkout is closed.', 409)
+                if outcome == 'cancel':
+                    db.execute("UPDATE orders SET payment='cancelled',state='cancelled' WHERE id=?", (order['id'],))
+                record(db, order['id'], 'Test payment declined' if outcome == 'decline' else 'Test checkout cancelled')
+            return {'ok': True}
+        if route == '/api/fulfillment':
+            require(user and user['role'] in ('admin', 'driver'), 'Staff sign-in required.', 403)
+            result = fulfill(db, user, data)
+            audit(db,user,'Order '+data['action'],data['id'])
+            return result
+        if route == '/api/return':
+            order = db.execute('SELECT * FROM orders WHERE tracking=?', (field(data, 'token'),)).fetchone()
+            require(order and order['payment'] == 'paid' and order['state'] == 'delivered',
+                    'A paid, delivered order is required to request a return.', 409)
+            reason = field(data, 'reason', 500)
+            update = db.execute('UPDATE orders SET return_reason=? WHERE id=? AND return_reason IS NULL', (reason, order['id']))
+            require(update.rowcount, 'A return has already been requested for this order.', 409)
+            record(db, order['id'], 'Return requested')
+            return {'ok': True}
+        if route == '/api/subscribe':
+            db.execute('INSERT OR IGNORE INTO subscriptions VALUES (?)', (email_field(data),))
+            return {'ok': True}
+        if route in ('/api/support', '/api/register', '/api/workshop', '/api/host', '/api/dealer', '/api/affiliate', '/api/warranty'):
+            ticket = 'REQ-' + secrets.token_hex(5).upper()
+            db.execute('INSERT INTO requests(id,kind,email,detail) VALUES (?,?,?,?)',
+                       (ticket, route.removeprefix('/api/'), email_field(data), field(data, 'detail', 1000)))
+            return {'id': ticket}
+        raise Failure('Page not found.', 404)
+
+if __name__ == '__main__':
+    print('Foam Field listening', flush=True)
+    ThreadingHTTPServer(('0.0.0.0', int(os.getenv('PORT', '3000'))), Handler).serve_forever()

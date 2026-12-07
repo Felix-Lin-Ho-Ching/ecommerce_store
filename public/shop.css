@@ -1,0 +1,28 @@
+.actions a {display:flex;align-items:center;gap:5px}
+.shop-page {padding:32px 0 65px;min-height:62vh}
+.shop-page h1 {font:800 clamp(40px,6vw,72px)/1 'Barlow Condensed',sans-serif;margin:0 0 16px}
+.shop-page h2 {font-size:32px}
+.crumb {margin:0 0 22px;color:#4e5c82}
+.shop-filters {display:grid;grid-template-columns:2fr repeat(3,1fr);gap:14px;margin:22px 0}
+.shop-filters label,.shop-page label {display:grid;gap:5px;font-weight:700}
+.shop-columns {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,.68fr);gap:26px;align-items:start}
+.shop-box {background:#fff;border:1px solid #e0e6f3;border-radius:12px;padding:20px;min-width:0}
+.shop-side {background:#f3f5ff}
+.shop-photo {display:block;width:100%;object-fit:contain;aspect-ratio:1.25;background:#fff;border-radius:10px}
+.gallery-buttons {display:flex;gap:8px;margin-top:12px}
+.gallery-buttons button {background:white;border:1px solid #d8dff2;border-radius:8px;padding:4px}
+.gallery-buttons button[aria-pressed=true] {border:2px solid #3e4de7}
+.gallery-buttons img {width:68px;height:52px;object-fit:contain}
+.shop-cart-item {display:grid;grid-template-columns:1fr auto;gap:12px;padding:13px 0;border-bottom:1px solid #e0e6f3}
+.shop-cart-item button {min-height:40px}
+.price-row {display:flex;justify-content:space-between;gap:10px;margin:10px 0}
+.shop-page .panel-form {margin:0}
+.shop-page .panel-form input[type=checkbox] {width:auto}
+.demo-note {background:#fff0de;padding:10px;border-radius:6px;color:#613000}
+.timeline li {margin:8px 0}
+.shop-page a:not(.button):hover {text-decoration:underline}
+@media(max-width:690px){
+ .shop-columns {grid-template-columns:minmax(0,1fr);gap:16px}
+ .shop-filters {grid-template-columns:repeat(2,minmax(0,1fr))}
+ .shop-page {padding-top:21px}
+}
