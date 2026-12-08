@@ -7,6 +7,7 @@
   "scripts": {
     "check": "npm run check:static && npm run check:browser",
     "check:static": "node checks/static.mjs && stylelint public/*.css",
+    "check:http": "playwright test --project=http",
     "check:browser": "playwright test",
     "format": "prettier --write public/*.css public/*.html templates/*.html"
   },
