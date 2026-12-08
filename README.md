@@ -97,15 +97,18 @@ Activate the Python 3.12 virtual environment and install `requirements.txt` firs
 
 ```sh
 npm ci
-npx playwright install chromium
+npx playwright install chromium firefox webkit
 npm run check
 ```
 
-In Windows PowerShell, use the `npm.cmd` and `npx.cmd` equivalents if script execution is disabled. On Linux, use `npx playwright install --with-deps chromium` if browser system dependencies are missing.
+In Windows PowerShell, use the `npm.cmd` and `npx.cmd` equivalents if script execution is disabled. On Linux, use `npx playwright install --with-deps chromium firefox webkit` if browser system dependencies are missing.
 
 - `npm run check:static` checks syntax for the public JavaScript files and validates CSS with Stylelint.
-- `npm run check:browser` validates served HTML and asset responses, then runs Playwright and axe against Chromium at 1440, 768 and 320 CSS pixels. It checks public storefront pages, the admin sign-in screen, search, gallery controls, informational dialogs, keyboard focus and reduced motion. The test server binds to loopback and starts with a fresh demo database.
+- `npm run check:http` validates served HTML and asset responses without launching a browser. GitHub Actions runs this check and `npm run check:static` on branch pushes and pull requests targeting `main`.
+- `npm run check:browser` includes the HTTP check and runs Playwright and axe on Chromium, Firefox and WebKit at 1440, 768 and 320 CSS pixels. It checks public storefront pages, admin sign-in, informational navigation, catalog links, keyboard focus, reduced motion and browser errors. The test server uses a fresh demo database on loopback.
 - `npm run format` formats the HTML page shells, shared templates and CSS.
+
+The [cross-browser QA report](docs/frontend-qa.md) records the latest test results, GitHub Actions run and coverage limits.
 
 Review dependency changes separately. Update the Pillow pin in `requirements.txt` and verify it in a fresh Python environment. For Node tooling changes, update the relevant dev dependency in `package.json` and commit its lockfile update together.
 
@@ -124,7 +127,7 @@ Run on 8 December 2026 against commit `6fdd500e091f1109d966ab37b4abe273c432eb89`
 
 Each viewport passed public page rendering and overflow checks, informational navigation, catalog search and gallery controls, and keyboard checks for the skip link, visible focus, dialog focus restoration and reduced motion. Axe reported zero WCAG 2.1 A or AA violations across the five public pages and three dialog states checked at each viewport.
 
-The run covers the public demo in Chromium, including the admin sign-in screen. Other browser engines, physical devices, manual assistive-technology testing, authenticated admin workflows and live transactions remain unverified.
+This baseline covered the public demo in Chromium, including the admin sign-in screen.
 
 ## Git collaboration
 
