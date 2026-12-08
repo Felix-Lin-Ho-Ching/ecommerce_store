@@ -109,6 +109,23 @@ In Windows PowerShell, use the `npm.cmd` and `npx.cmd` equivalents if script exe
 
 Review dependency changes separately. Update the Pillow pin in `requirements.txt` and verify it in a fresh Python environment. For Node tooling changes, update the relevant dev dependency in `package.json` and commit its lockfile update together.
 
+### Frontend QA results
+
+Run on 8 December 2026 against commit `6fdd500e091f1109d966ab37b4abe273c432eb89`. The local environment was Windows 11 x64 with Python 3.12.13, Pillow 13.0.0, Node.js 24.16.0, npm 11.13.0, Playwright 1.65.2 and Chromium 159.0.8154.6. The server used a fresh demo SQLite database on loopback.
+
+| Check | Observed result |
+| --- | --- |
+| `npm ci` | Installed 50 packages from the lockfile |
+| `npm run check:static` | Syntax checks passed for all 3 public JavaScript files. Stylelint passed for all 3 stylesheets. |
+| Served HTML and assets | 1/1 HTTP test passed. HTML validation passed for 8 routes, and all 22 bundled assets returned successful responses with matching content types. |
+| Chromium storefront suite | 5/5 passed at each of 1440 × 900, 768 × 1024 and 320 × 740. All 16 tests, including the HTTP check, passed in 15.7 seconds with zero skips or flaky results. |
+| Catalog and gallery repeat run | `npx playwright test --grep "catalog controls" --repeat-each 5` passed 15/15 in 12.1 seconds. |
+| Dependencies and secret scan | `npm audit` reported 0 vulnerabilities, `python -m pip check` found no broken requirements, and Gitleaks 8.30.1 reported 0 findings in the redacted Git history scan. |
+
+Each viewport passed public page rendering and overflow checks, informational navigation, catalog search and gallery controls, and keyboard checks for the skip link, visible focus, dialog focus restoration and reduced motion. Axe reported zero WCAG 2.1 A or AA violations across the five public pages and three dialog states checked at each viewport.
+
+The run covers the public demo in Chromium, including the admin sign-in screen. Other browser engines, physical devices, manual assistive-technology testing, authenticated admin workflows and live transactions remain unverified.
+
 ## Git collaboration
 
 1. In the local VS Code terminal, run `git status --short --branch` and `git fetch origin`. Review any local edits and switch to a development branch based on `origin/main` for the work.
