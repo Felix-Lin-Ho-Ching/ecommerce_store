@@ -1,41 +1,199 @@
-.admin {background:#f4f6fb}
-#admin-root {display:grid;grid-template-columns:220px minmax(0,1fr);min-height:100vh}
-.sidebar {background:#131c3b;color:#eaf0ff;padding:25px 16px;display:flex;flex-direction:column;gap:14px}
-.sidebar .logo {color:white;font-size:31px}
-.sidebar .logo span {color:#95a9ff}
-.sidebar p {color:#bbc7ee;margin:0 3px 10px}
-#admin-nav {display:flex;flex-direction:column;gap:6px}
-#admin-nav button {text-align:left;background:transparent;color:inherit;border:0;border-radius:7px;padding:11px 12px}
-#admin-nav button:hover,#admin-nav button[aria-current="page"] {background:#314778;color:white}
-.store-link {margin-top:auto;font-size:13px;padding:12px 3px;color:#d6dfff}
-.admin-header {min-height:66px;padding:14px 32px;border-bottom:1px solid #e0e6f3;display:flex;align-items:center;justify-content:space-between;gap:12px;font-weight:700}
-.admin-content {padding:28px 32px 50px;max-width:1440px;margin:auto}
-.admin-content h1 {font-size:32px;line-height:1.14;margin:0}
-.admin-heading {margin-bottom:20px;align-items:flex-start}
-.admin-heading p {margin:8px 0;color:#54617e}
-.admin-toolbar {margin:0 0 14px;display:flex;gap:10px;flex-wrap:wrap}
-.admin-toolbar input,.admin-toolbar select {width:auto;min-width:160px}
-.table-card {background:white;border:1px solid #e0e6f3;border-radius:10px;overflow:auto;margin-bottom:18px}
-.admin-table {border-collapse:collapse;text-align:left;width:100%;font-size:14px}
-.admin-table th,.admin-table td {padding:12px 15px;border-bottom:1px solid #e9edf5;white-space:nowrap}
-.admin-table th {background:#f8faff;color:#53607a;font-size:13px}
-.admin-table tr:last-child td {border-bottom:0}
-.admin-table img {width:46px;height:42px;object-fit:contain;border:1px solid #e9edf5;border-radius:5px}
-.status {display:inline-block;border-radius:14px;padding:4px 9px;background:#e8edf8;color:#34466e;font-size:12px;font-weight:650}
-.status.good {background:#dcf3e6;color:#14563b}
-.status.low {background:#fff0d5;color:#7a4600}
-.kpis {display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:12px;margin-bottom:22px}
-.kpi {border:1px solid #e0e6f3;border-radius:10px;padding:16px;background:white}
-.kpi strong {display:block;font-size:23px;margin-top:6px}
-.admin-empty {padding:18px}
-@media (max-width:760px) {
- #admin-root {grid-template-columns:minmax(0,1fr)}
- .sidebar {padding:12px;gap:8px}
- .sidebar p,.store-link {display:none}
- #admin-nav {flex-direction:row;flex-wrap:wrap}
- #admin-nav button {padding:8px}
- .admin-header,.admin-content {padding:14px}
- .admin-toolbar input,.admin-toolbar select {min-width:0}
+.admin {
+  background: #f4f6fb;
 }
-.admin-detail {background:white;border:1px solid #e0e6f3;border-radius:12px;padding:20px;max-width:750px}
-.admin-detail .panel-form input[type=checkbox] {width:auto}
+#admin-root {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  min-height: 100vh;
+}
+.sidebar {
+  background: #131c3b;
+  color: #eaf0ff;
+  padding: 25px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.sidebar .logo {
+  color: white;
+  font-size: 31px;
+}
+.sidebar .logo span {
+  color: #95a9ff;
+}
+.sidebar p {
+  color: #bbc7ee;
+  margin: 0 3px 10px;
+}
+#admin-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+#admin-nav button {
+  text-align: left;
+  background: transparent;
+  color: inherit;
+  border: 0;
+  border-radius: 7px;
+  padding: 11px 12px;
+}
+#admin-nav button:hover,
+#admin-nav button[aria-current='page'] {
+  background: #314778;
+  color: white;
+}
+.store-link {
+  margin-top: auto;
+  font-size: 13px;
+  padding: 12px 3px;
+  color: #d6dfff;
+}
+.admin-header {
+  min-height: 66px;
+  padding: 14px 32px;
+  border-bottom: 1px solid #e0e6f3;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-weight: 700;
+}
+.admin-content {
+  padding: 28px 32px 50px;
+  max-width: 1440px;
+  margin: auto;
+}
+.admin-content h1 {
+  font-size: 32px;
+  line-height: 1.14;
+  margin: 0;
+}
+.admin-heading {
+  margin-bottom: 20px;
+  align-items: flex-start;
+}
+.admin-heading p {
+  margin: 8px 0;
+  color: #54617e;
+}
+.admin-toolbar {
+  margin: 0 0 14px;
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.admin-toolbar input,
+.admin-toolbar select {
+  width: auto;
+  min-width: 160px;
+}
+.table-card {
+  background: white;
+  border: 1px solid #e0e6f3;
+  border-radius: 10px;
+  overflow: auto;
+  margin-bottom: 18px;
+}
+.admin-table {
+  border-collapse: collapse;
+  text-align: left;
+  width: 100%;
+  font-size: 14px;
+}
+.admin-table th,
+.admin-table td {
+  padding: 12px 15px;
+  border-bottom: 1px solid #e9edf5;
+  white-space: nowrap;
+}
+.admin-table th {
+  background: #f8faff;
+  color: #53607a;
+  font-size: 13px;
+}
+.admin-table tr:last-child td {
+  border-bottom: 0;
+}
+.admin-table img {
+  width: 46px;
+  height: 42px;
+  object-fit: contain;
+  border: 1px solid #e9edf5;
+  border-radius: 5px;
+}
+.status {
+  display: inline-block;
+  border-radius: 14px;
+  padding: 4px 9px;
+  background: #e8edf8;
+  color: #34466e;
+  font-size: 12px;
+  font-weight: 650;
+}
+.status.good {
+  background: #dcf3e6;
+  color: #14563b;
+}
+.status.low {
+  background: #fff0d5;
+  color: #7a4600;
+}
+.kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  gap: 12px;
+  margin-bottom: 22px;
+}
+.kpi {
+  border: 1px solid #e0e6f3;
+  border-radius: 10px;
+  padding: 16px;
+  background: white;
+}
+.kpi strong {
+  display: block;
+  font-size: 23px;
+  margin-top: 6px;
+}
+.admin-empty {
+  padding: 18px;
+}
+@media (max-width: 760px) {
+  #admin-root {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .sidebar {
+    padding: 12px;
+    gap: 8px;
+  }
+  .sidebar p,
+  .store-link {
+    display: none;
+  }
+  #admin-nav {
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+  #admin-nav button {
+    padding: 8px;
+  }
+  .admin-header,
+  .admin-content {
+    padding: 14px;
+  }
+  .admin-toolbar input,
+  .admin-toolbar select {
+    min-width: 0;
+  }
+}
+.admin-detail {
+  background: white;
+  border: 1px solid #e0e6f3;
+  border-radius: 12px;
+  padding: 20px;
+  max-width: 750px;
+}
+.admin-detail .panel-form input[type='checkbox'] {
+  width: auto;
+}

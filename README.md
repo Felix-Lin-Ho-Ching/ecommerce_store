@@ -2,9 +2,40 @@
 
 An independent Nerf toy storefront built with Python 3.12, SQLite and browser JavaScript. The catalog uses sample AUD pricing and Hasbro product photos. The hero image is illustrative. Local delivery is configured for six sample Sydney postcodes.
 
+## Project structure
+
+| Path | Contents |
+| --- | --- |
+| `server.py` | Python HTTP server, frontend routes, JSON API and SQLite setup |
+| `catalog.json` | Sample product descriptions, prices and image paths used to seed a fresh database |
+| `public/` | Homepage, shop and admin page shells, browser JavaScript, stylesheets, photos and fonts |
+| `templates/` | Shared storefront header, footer and dialog markup inserted by the Python server |
+| `licenses/` | SIL Open Font License texts for the bundled fonts |
+| `checks/` and `playwright.config.mjs` | Local static and browser checks |
+| `requirements.txt` and `package-lock.json` | Pinned Python runtime dependency and locked Node development dependencies |
+
+The browser loads product images from the catalog and picks up retail packaging images by product ID. The current demo catalog uses the `*-hasbro.webp` product photos. Four older images remain available because an existing SQLite database may still reference their paths.
+
 ## Preview
 
-Install dependencies with `python -m pip install -r requirements.txt`, then run `python server.py` from this directory. The default port is 3000. The preview runs in demo mode with a simulated payment and a separate database under `work/`. Use fictional contact and delivery details.
+Create a virtual environment with Python 3.12, activate it, then install the runtime dependency and start the server. On Windows, use these commands in a VS Code Command Prompt terminal.
+
+```cmd
+py -3.12 -m venv .venv
+.venv\Scripts\activate.bat
+python -m pip install -r requirements.txt
+set DEMO_MODE=1
+set DATABASE_PATH=work\store.sqlite3
+python server.py
+```
+
+If you manage Python with uv, use `uv venv --python 3.12 --seed .venv` to create the virtual environment. On macOS and Linux, activate it with `source .venv/bin/activate`. Run the same pip command and start with `DEMO_MODE=1 DATABASE_PATH=work/store.sqlite3 python server.py`. Open `http://localhost:3000`.
+
+### Demo and customer data
+
+The demo includes the sample product catalog, sample stock and postcode coverage, and simulated payment. The `@foamfield.test` accounts below are public demo sign-ins. Use fictional names, addresses and emails for any records you create. The demo database can save contact information entered in forms, so treat it as private even when payments are simulated.
+
+Keep live databases, backups, exports, uploads and environment credentials outside the repository. Store local demo data under `work/`. Keep customer emails, addresses, private tracking links, order exports and request text out of commits, screenshots and shared logs.
 
 1. Add a toy to the cart and choose local employee delivery with postcode `2000`.
 2. Try a declined payment, then approve it and keep the private tracking link. You can also cancel and return to your saved cart. No payment credentials are required.
@@ -59,3 +90,28 @@ Discounts creates percentage codes for mock checkout. Overview reports order tot
 The storefront links to `/collections`, `/products/<id>`, `/cart`, `/checkout`, `/confirmation` and `/tracking`. Confirmation and tracking use a private order token. Checkout validates an Australian postcode, shows eligible delivery methods and obtains a server-calculated quote. The server compares the quote with current prices, stock and discounts before creating the order. Demo approval and stock changes are transactional.
 
 The admin includes Customers and Reports, plus order detail URLs that require an admin session. Product galleries support verified catalog packaging photos and additional uploaded images. The Reports section includes stock and catalog related staff activity in the audit history and an order CSV export. Preview payments and refunds remain simulated. Live payments, automated email and live carrier services require separate merchant integrations.
+
+## Development checks
+
+Activate the Python 3.12 virtual environment and install `requirements.txt` first. Install Node.js 24.15 or a later 24.x release, then run these commands from the repository root.
+
+```sh
+npm ci
+npx playwright install chromium
+npm run check
+```
+
+In Windows PowerShell, use the `npm.cmd` and `npx.cmd` equivalents if script execution is disabled. On Linux, use `npx playwright install --with-deps chromium` if browser system dependencies are missing.
+
+- `npm run check:static` checks syntax for the public JavaScript files and validates CSS with Stylelint.
+- `npm run check:browser` validates served HTML and asset responses, then runs Playwright and axe against Chromium at 1440, 768 and 320 CSS pixels. It checks public storefront pages, the admin sign-in screen, search, gallery controls, informational dialogs, keyboard focus and reduced motion. The test server binds to loopback and starts with a fresh demo database.
+- `npm run format` formats the HTML page shells, shared templates and CSS.
+
+Review dependency changes separately. Update the Pillow pin in `requirements.txt` and verify it in a fresh Python environment. For Node tooling changes, update the relevant dev dependency in `package.json` and commit its lockfile update together.
+
+## Git collaboration
+
+1. In the local VS Code terminal, run `git status --short --branch` and `git fetch origin`. Review any local edits and switch to a development branch based on `origin/main` for the work.
+2. Use ChatGPT to discuss requirements and review selected diffs. Give Codex the repository path, the branch and the acceptance criteria. Keep work in the same branch when switching between Codex and VS Code. Use one editor or agent at a time for overlapping changes.
+3. Run the local checks and inspect `git diff`. Stage the intended files and review `git diff --cached` before committing. Use a descriptive commit message such as `Improve storefront keyboard navigation`.
+4. Push with `git push -u origin <branch>` and share the GitHub branch or pull request for review. Use follow-up commits for review changes and keep the branch history intact.

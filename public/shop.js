@@ -1,4 +1,4 @@
-const page = document.querySelector('#shop-page');
+const page = document.querySelector('.shop-page');
 const route = location.pathname;
 const orderToken = query.get('token') || '';
 const titles = {'/collections':'Shop Nerf toys','/cart':'Your cart','/checkout':'Checkout','/confirmation':'Order confirmation','/tracking':'Order tracking'};
@@ -9,32 +9,71 @@ const routeForm = (type, controls, label) => '<form class="panel-form" data-rout
   controls + '<button class="button">' + label + '</button><output class="error" role="status"></output></form>';
 
 function collection() {
-  page.innerHTML = crumb() + '<h1>Shop Nerf toys</h1><div class="shop-filters">' +
-    '<label>Search<input id="collection-search" class="field" type="search" placeholder="Search Nerf toys and gear"></label>' +
-    '<label>Category<select class="field" id="category"><option value="">All gear</option><option>Blasters</option><option>Darts &amp; Gear</option></select></label>' +
-    '<label>Availability<select class="field" id="availability"><option value="">Any availability</option><option value="stock">In stock</option></select></label>' +
-    '<label>Sort by<select class="field" id="sort"><option value="">Featured</option><option value="low">Price low to high</option><option value="high">Price high to low</option></select></label>' +
-    '</div><p id="collection-count" role="status"></p><div class="grid" id="collection-grid"></div>';
+  page.innerHTML = crumb() + `
+    <h1>Shop Nerf toys</h1>
+    <div class="shop-filters">
+      <label>
+        Search
+        <input id="collection-search" class="field" type="search" placeholder="Search catalog">
+      </label>
+      <label>
+        Category
+        <select class="field" id="category">
+          <option value="">All gear</option>
+          <option>Blasters</option>
+          <option>Darts &amp; Gear</option>
+        </select>
+      </label>
+      <label>
+        Availability
+        <select class="field" id="availability">
+          <option value="">Any</option>
+          <option value="stock">In stock</option>
+        </select>
+      </label>
+      <label>
+        Sort by
+        <select class="field" id="sort">
+          <option value="">Featured</option>
+          <option value="low">Price low to high</option>
+          <option value="high">Price high to low</option>
+        </select>
+      </label>
+    </div>
+    <p id="collection-count" role="status"></p>
+    <div class="grid" id="collection-grid"></div>`;
+
   const controls = page.querySelector('.shop-filters');
-  const ids = ['collection-search','category','availability','sort'];
-  const fields = ids.map(id => document.getElementById(id));
-  const keys = ['q','category','availability','sort'];
-  fields.forEach((field,index) => { field.value = query.get(keys[index]) || ''; });
+  const fields = ['collection-search', 'category', 'availability', 'sort'].map(id =>
+    document.getElementById(id)
+  );
+  const keys = ['q', 'category', 'availability', 'sort'];
+  fields.forEach((field, index) => {
+    field.value = query.get(keys[index]) || '';
+  });
+
   function draw(updateUrl) {
-    const [search,category,availability,sort] = fields.map(field => field.value);
+    const [search, category, availability, sort] = fields.map(field => field.value);
     const term = search.trim().toLowerCase();
-    const results = products.filter(item => (!category || item.category === category) &&
+    const results = products.filter(item =>
+      (!category || item.category === category) &&
       (!availability || item.variants.some(variant => variant.stock > 0)) &&
-      [item.name,item.description,item.category].join(' ').toLowerCase().includes(term));
-    if (sort) results.sort((a,b) => sort === 'low' ? a.price - b.price : b.price - a.price);
-    page.querySelector('#collection-count').textContent = results.length + ' products';
-    page.querySelector('#collection-grid').innerHTML = results.map(card).join('') || '<p>No products match these filters.</p>';
+      [item.name, item.description, item.category].join(' ').toLowerCase().includes(term)
+    );
+    if (sort) results.sort((a, b) => sort === 'low' ? a.price - b.price : b.price - a.price);
+    const noun = results.length === 1 ? 'product' : 'products';
+    page.querySelector('#collection-count').textContent = `${results.length} ${noun}`;
+    page.querySelector('#collection-grid').innerHTML =
+      results.map(card).join('') || '<p>No products match these filters.</p>';
     if (updateUrl) {
       const params = new URLSearchParams();
-      fields.forEach((field,index) => { if (field.value) params.set(keys[index],field.value); });
-      history.replaceState(null,'',route + (params.size ? '?' + params : ''));
+      fields.forEach((field, index) => {
+        if (field.value) params.set(keys[index], field.value);
+      });
+      history.replaceState(null, '', route + (params.size ? '?' + params : ''));
     }
   }
+
   controls.addEventListener('input', () => draw(true));
   draw(false);
   if (location.hash === '#collection-search') fields[0].focus();
@@ -44,7 +83,7 @@ function productPage(id) {
   if (!item) return '<h1>Product unavailable</h1><a class="button" href="/collections">Browse available toys</a>';
   const gallery = [{url:item.image,label:'Product photo'},...(item.gallery || [])];
   document.title = item.name + ' | Foam Field';
-  return crumb(item.category) + '<div class="shop-columns"><section class="shop-box" aria-label="Product gallery">' +
+  return crumb(item.category) + '<div class="shop-columns product-columns"><section class="shop-box" aria-label="Product gallery">' +
     '<img class="shop-photo" id="main-photo" src="' + escape(item.image) + '" alt="' + escape(item.name) + '">' +
     '<div class="gallery-buttons">' + gallery.map((photo,index) => '<button type="button" data-photo="' + escape(photo.url) +
       '" data-caption="' + escape(item.name + ' — ' + photo.label) + '" aria-label="' + escape(photo.label) +

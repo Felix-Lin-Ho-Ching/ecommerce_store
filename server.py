@@ -15,11 +15,14 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from socket import SOMAXCONN
 
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 ROOT = Path(__file__).resolve().parent
 PUBLIC = ROOT / 'public'
+TEMPLATES = ROOT / 'templates'
+STATIC_TYPES = {'.webp': 'image/webp', '.woff2': 'font/woff2'}
 CATALOG = json.loads((ROOT / 'catalog.json').read_text())
 MAX_PHOTO = 5 * 1024 * 1024
 DEMO = os.getenv('DEMO_MODE', '1') == '1'
@@ -578,7 +581,11 @@ class Handler(BaseHTTPRequestHandler):
                     filename = 'shop.html'
                 file = (PUBLIC / filename).resolve()
                 require(file.is_relative_to(PUBLIC) and file.is_file(), 'Page not found.', 404)
-                self.send(200, file.read_bytes(), mimetypes.guess_type(file)[0] or 'application/octet-stream')
+                if file.suffix == '.html':
+                    self.send(200, render_public_html(file), 'text/html; charset=utf-8')
+                else:
+                    content_type = STATIC_TYPES.get(file.suffix) or mimetypes.guess_type(file)[0]
+                    self.send(200, file.read_bytes(), content_type or 'application/octet-stream')
                 return
             with connect() as db:
                 result = self.api(db, url)
@@ -769,6 +776,21 @@ class Handler(BaseHTTPRequestHandler):
             return {'id': ticket}
         raise Failure('Page not found.', 404)
 
+def render_public_html(file):
+    html = file.read_text(encoding='utf-8')
+    for name in ('store-header', 'store-footer', 'panel'):
+        marker = f'<!-- {name} -->'
+        if marker in html:
+            fragment = (TEMPLATES / f'{name}.html').read_text(encoding='utf-8')
+            html = html.replace(marker, fragment.rstrip())
+    return html.encode('utf-8')
+
+
+class StorefrontServer(ThreadingHTTPServer):
+    # Browsers can open several connections at once for scripts, images and fonts.
+    request_queue_size = SOMAXCONN
+
+
 if __name__ == '__main__':
     print('Foam Field listening', flush=True)
-    ThreadingHTTPServer(('0.0.0.0', int(os.getenv('PORT', '3000'))), Handler).serve_forever()
+    StorefrontServer(('0.0.0.0', int(os.getenv('PORT', '3000'))), Handler).serve_forever()

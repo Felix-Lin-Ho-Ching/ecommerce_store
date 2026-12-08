@@ -27,9 +27,12 @@ function toast(message) {
   toastTimer = setTimeout(() => { notice.textContent = ''; }, 3000);
 }
 function show(title, html) {
-  document.querySelector('#panel-title').textContent = title;
+  const heading = document.querySelector('#panel-title');
+  const focusWasInContent = body.contains(document.activeElement);
+  heading.textContent = title;
   body.innerHTML = html;
   if (!dialog.open) dialog.showModal();
+  else if (focusWasInContent) heading.focus();
   dialog.scrollTop = 0;
 }
 function form(name, fields, label) {
@@ -61,13 +64,31 @@ function changeCart(id, delta) {
 function card(product) {
   const [first] = product.variants;
   const inStock = product.variants.some(variant => variant.stock > 0);
-  const action = !inStock ? '<span>Sold out</span>' : product.variants.length > 1
-    ? '<button data-product="' + escape(product.id) + '">Choose options</button>'
-    : '<button data-add="' + escape(first.id) + '">Add to cart</button>';
-  return '<article class="card"><button class="photo" data-product="' + escape(product.id) + '" aria-label="View ' + escape(product.name) +
-    '"><img src="' + escape(product.image) + '" alt=""><span>' + escape(product.series) + '</span></button><div class="card-body">' +
-    '<button class="name" data-product="' + escape(product.id) + '">' + escape(product.name) + '</button><div class="card-bottom"><strong>' +
-    (product.variants.length > 1 ? 'From ' : '') + money(product.price) + '</strong>' + action + '</div></div></article>';
+  const href = '/products/' + encodeURIComponent(product.id);
+  const name = escape(product.name);
+  const hasOptions = product.variants.length > 1;
+  let action = '<span>Sold out</span>';
+  if (inStock) {
+    action = hasOptions
+      ? `<a class="secondary" href="${href}" aria-label="Choose options for ${name}">Choose options</a>`
+      : `<button type="button" data-add="${escape(first.id)}" aria-label="Add to cart: ${name}">Add to cart</button>`;
+  }
+  return `
+    <article class="card">
+      <a class="card-link" href="${href}">
+        <span class="photo">
+          <img src="${escape(product.image)}" alt="">
+          <span aria-hidden="true">${escape(product.series)}</span>
+        </span>
+        <span class="card-name">${name}</span>
+      </a>
+      <div class="card-body">
+        <div class="card-bottom">
+          <strong>${hasOptions ? 'From ' : ''}${money(product.price)}</strong>
+          ${action}
+        </div>
+      </div>
+    </article>`;
 }
 function renderProducts() {
   const grid = document.querySelector('#products');
@@ -265,12 +286,61 @@ function encodePhoto(file) {
   });
 }
 const information = {
-  safety: ['Set up a play zone', '<p>Choose an open area, agree on boundaries and set up targets away from roads, pets and bystanders. Wear eye protection and follow the age and safety guidance on the product packaging.</p><p>For a target challenge, set up cardboard targets and take turns scoring points with foam darts. Pause play before retrieving darts.</p>'],
-  about: ['About Foam Field', '<p>Foam Field is an independent Nerf toy storefront with a catalog of foam-dart toys and gear, parcel shipping and employee delivery in eligible areas.</p>'],
-  privacy: ['Privacy in the preview', '<p>Foam Field stores account credentials, order and delivery details, support requests and newsletter sign-ups. The browser stores the cart locally. Use sample details in the preview. Your order tracking link grants access to its status, so share it only with people who need it.</p>'],
-  workshops: ['Play workshops', '<p>Ask about a supervised foam-dart play session or apply to host one in your community.</p><div class="row"><button class="button" data-view="workshop">Request a workshop</button><button class="secondary" data-view="host">Apply to host</button></div>'],
-  partners: ['Retail and affiliate partners', '<p>Tell us about your business or the audience you serve. Dispatch reviews each inquiry.</p><div class="row"><button class="button" data-view="dealer">Retail partner inquiry</button><button class="secondary" data-view="affiliate">Affiliate inquiry</button></div>'],
-  resources: ['Product resources', '<p><a href="https://instructions.hasbro.com/" target="_blank" rel="noopener noreferrer">Search Hasbro product manuals ↗</a></p><details><summary>Which darts fit my blaster?</summary><p>Check the product packaging and manufacturer manual for the compatible dart type.</p></details><details><summary>How do I track delivery?</summary><p>Use the private tracking link from your order. The order history shows dispatch and arrival updates.</p></details><details><summary>How do I report a faulty toy?</summary><p>Submit a warranty request with the order reference and a description of the issue.</p></details><p class="row"><button class="secondary" data-view="register">Register a product</button><button class="secondary" data-view="warranty">Request warranty help</button><button class="secondary" data-view="support">Contact the shop</button></p>'],
+  safety: ['Set up a play zone', `
+    <p>
+      Choose an open area, agree on boundaries and set up targets away from roads, pets and bystanders.
+      Wear eye protection and follow the age and safety guidance on the product packaging.
+    </p>
+    <p>
+      For a target challenge, set up cardboard targets and take turns scoring points with foam darts.
+      Pause play before retrieving darts.
+    </p>`],
+  about: ['About Foam Field', `
+    <p>
+      Foam Field is an independent Nerf toy storefront with a catalog of foam-dart toys and gear,
+      parcel shipping and employee delivery in eligible areas.
+    </p>`],
+  privacy: ['Privacy in the preview', `
+    <p>
+      Foam Field stores account credentials, order and delivery details, support requests and newsletter sign-ups.
+      The browser stores the cart locally. Use sample details in the preview.
+      Your order tracking link grants access to its status, so share it only with people who need it.
+    </p>`],
+  workshops: ['Play workshops', `
+    <p>Ask about a supervised foam-dart play session or apply to host one in your community.</p>
+    <div class="row">
+      <button type="button" class="button" data-view="workshop">Request a workshop</button>
+      <button type="button" class="secondary" data-view="host">Apply to host</button>
+    </div>`],
+  partners: ['Retail and affiliate partners', `
+    <p>Tell us about your business or the audience you serve. Dispatch reviews each inquiry.</p>
+    <div class="row">
+      <button type="button" class="button" data-view="dealer">Retail partner inquiry</button>
+      <button type="button" class="secondary" data-view="affiliate">Affiliate inquiry</button>
+    </div>`],
+  resources: ['Product resources', `
+    <p>
+      <a href="https://instructions.hasbro.com/" target="_blank" rel="noopener noreferrer">
+        Search Hasbro product manuals <span aria-hidden="true">↗</span>
+      </a>
+    </p>
+    <details>
+      <summary>Which darts fit my blaster?</summary>
+      <p>Check the product packaging and manufacturer manual for the compatible dart type.</p>
+    </details>
+    <details>
+      <summary>How do I track delivery?</summary>
+      <p>Use the private tracking link from your order. The order history shows dispatch and arrival updates.</p>
+    </details>
+    <details>
+      <summary>How do I report a faulty toy?</summary>
+      <p>Submit a warranty request with the order reference and a description of the issue.</p>
+    </details>
+    <p class="row">
+      <button type="button" class="secondary" data-view="register">Register a product</button>
+      <button type="button" class="secondary" data-view="warranty">Request warranty help</button>
+      <button type="button" class="secondary" data-view="support">Contact the shop</button>
+    </p>`],
 };
 const inquiries = {
   support: ['Contact the shop', 'How can we help?', 'Send request'],
@@ -319,7 +389,7 @@ async function view(name) {
       '<textarea required maxlength="1000" name="detail"></textarea></label>', submit));
   }
   switch (name) {
-    case 'browse': dialog.close(); location.hash = 'shop'; return;
+    case 'browse': dialog.close(); location.assign('/#shop'); return;
     case 'cart': await loadCatalog(); return cartView();
     case 'manage-catalog': return manageProducts();
     case 'locations': case 'manage-locations': return storeLocations(name === 'manage-locations');
@@ -334,12 +404,13 @@ async function view(name) {
       return show('Track your order', '<p>Enter the private tracking link or code from your order confirmation.</p>' +
         form('track', input('Tracking link or code', 'token'), 'Track order'));
     case 'shipping':
+      if (!config.postcodes) await loadCatalog();
       return show('Shipping & local delivery',
         '<p>Choose parcel shipping or employee delivery at checkout. Dispatch assigns eligible local orders to a driver. ' +
         'Parcel tracking appears after staff record the shipment.</p><p>Delivery costs $5.95 locally or $9.95 by parcel. ' +
         'Delivery is free on orders of $100 or more.</p>' +
         form('postcode', input('Check your postcode', 'postcode', 'text', 'inputmode="numeric" pattern="[0-9]{4}"'), 'Check local delivery') +
-        '<p><button class="secondary" data-view="track">Track an order</button></p>');
+        '<p><a class="secondary" href="/tracking">Track an order</a></p>');
     case 'returns':
       return show('Request a return', '<p>Use the private tracking link for your delivered order. The dispatch team reviews the request and records any refund.</p>' +
         form('return', input('Tracking link or code', 'token', 'text', 'value="' + escape(currentTrack) + '"') +
@@ -349,9 +420,20 @@ async function view(name) {
       document.querySelector('#search').focus();
       return search('');
     case 'compare':
-      return show('Compare blasters', '<table class="compare"><thead><tr><th>Blaster</th><th>Feature</th><th>Price</th></tr></thead><tbody>' +
-        products.filter(item => item.category === 'Blasters').map(item => '<tr><td><button class="name" data-product="' + escape(item.id) +
-        '">' + escape(item.name) + '</button></td><td>' + escape(item.feature) + '</td><td>' + money(item.price) + '</td></tr>').join('') + '</tbody></table>');
+      if (!config.products) await loadCatalog();
+      return show('Compare blasters', `
+        <table class="compare">
+          <thead>
+            <tr><th scope="col">Blaster</th><th scope="col">Feature</th><th scope="col">Price</th></tr>
+          </thead>
+          <tbody>${products.filter(item => item.category === 'Blasters').map(item => `
+            <tr>
+              <th scope="row"><a class="name" href="/products/${encodeURIComponent(item.id)}">${escape(item.name)}</a></th>
+              <td>${escape(item.feature)}</td>
+              <td>${money(item.price)}</td>
+            </tr>`).join('')}
+          </tbody>
+        </table>`);
   }
 }
 function search(text) {
@@ -473,7 +555,7 @@ async function loadCatalog() {
   saveCart();
 }
 (async () => {
-  if (document.querySelector('#admin-root, #shop-page')) return;
+  if (document.querySelector('#admin-root, .shop-page')) return;
   try {
     await loadCatalog();
     if (query.has('demo')) await demoPay(query.get('demo'));
