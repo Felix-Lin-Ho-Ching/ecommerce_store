@@ -27,6 +27,10 @@
   gap: 5px;
   font-weight: 700;
 }
+.shop-filters input::placeholder {
+  color: #515b7b;
+  opacity: 1;
+}
 .shop-columns {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 0.68fr);

@@ -14,7 +14,7 @@ function collection() {
     <div class="shop-filters">
       <label>
         Search
-        <input id="collection-search" class="field" type="search" placeholder="Search catalog">
+        <input id="collection-search" class="field" type="search" placeholder="Toy or gear">
       </label>
       <label>
         Category
