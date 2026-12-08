@@ -1,9 +1,39 @@
+import { readFileSync } from 'node:fs';
 import AxeBuilder from '@axe-core/playwright';
-import { expect, test } from '@playwright/test';
+import { expect, test as base } from '@playwright/test';
 
+const demoCatalog = JSON.parse(
+  readFileSync(new URL('../catalog.json', import.meta.url), 'utf8')
+);
 const productName = 'Nerf Elite 2.0 Commander RD-6';
 const productRoute = '/products/commander';
 const dialog = (page) => page.getByRole('dialog');
+const publicPages = [
+  ['/', /gear up.*game on/i],
+  ['/collections', 'Shop Nerf toys'],
+  [productRoute, productName],
+  ['/tracking', 'Track your order'],
+  ['/admin', 'Store admin'],
+];
+
+const test = base.extend({
+  page: async ({ page }, use) => {
+    const failures = [];
+    page.on('pageerror', (error) => failures.push(error.message));
+    page.on('console', (message) => {
+      if (message.type() === 'error') failures.push(message.text());
+    });
+    page.on('requestfailed', (request) => {
+      failures.push(`${request.url()} ${request.failure()?.errorText}`);
+    });
+    page.on('response', (response) => {
+      if (response.status() >= 400)
+        failures.push(`${response.status()} ${response.url()}`);
+    });
+    await use(page);
+    expect(failures, 'Browser and resource errors').toEqual([]);
+  },
+});
 
 async function expectNoOverflow(page) {
   await expect
@@ -11,6 +41,13 @@ async function expectNoOverflow(page) {
       page.evaluate(() => document.documentElement.scrollWidth - innerWidth)
     )
     .toBeLessThanOrEqual(1);
+}
+
+async function waitForPageAssets(page) {
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    await Promise.all(Array.from(document.images, (image) => image.decode()));
+  });
 }
 
 async function expectAccessible(page) {
@@ -28,32 +65,14 @@ async function expectAccessible(page) {
 test('storefront and public admin entry render without failed resources or horizontal overflow', async ({
   page,
 }) => {
-  const failures = [];
-  page.on('pageerror', (error) => failures.push(error.message));
-  page.on('requestfailed', (request) => failures.push(request.url()));
-  page.on('response', (response) => {
-    if (!response.ok() && response.status() >= 400)
-      failures.push(response.url());
-  });
-
-  for (const [route, heading] of [
-    ['/', /gear up.*game on/i],
-    ['/collections', 'Shop Nerf toys'],
-    [productRoute, productName],
-    ['/tracking', 'Track your order'],
-    ['/admin', 'Store admin'],
-  ]) {
+  for (const [route, heading] of publicPages) {
     await page.goto(route);
     await expect(
       page.getByRole('main').getByRole('heading', { level: 1, name: heading })
     ).toBeVisible();
-    await page.evaluate(async () => {
-      await document.fonts.ready;
-      await Promise.all(Array.from(document.images, (image) => image.decode()));
-    });
+    await waitForPageAssets(page);
     await expectNoOverflow(page);
   }
-  expect(failures).toEqual([]);
 });
 
 test('resource, store locator and delivery information can be opened and used', async ({
@@ -131,8 +150,62 @@ test('catalog controls and gallery work at this viewport', async ({ page }) => {
   await expectNoOverflow(page);
 });
 
+test('all demo catalog links reach their product pages', async ({ page }) => {
+  for (const { id, name } of demoCatalog) {
+    await test.step(name, async () => {
+      await page.goto('/collections');
+      const link = page.getByRole('link', { name, exact: true });
+      await expect(link).toHaveAttribute(
+        'href',
+        '/products/' + encodeURIComponent(id)
+      );
+      await link.click();
+      await expect(
+        page.getByRole('heading', { name, level: 1, exact: true })
+      ).toBeVisible();
+      await expect(page.getByRole('img', { name, exact: true })).toBeVisible();
+      await waitForPageAssets(page);
+      await expectNoOverflow(page);
+    });
+  }
+});
+
+test('guide, company and support navigation opens the intended content', async ({
+  page,
+}) => {
+  await page.goto('/');
+  const footer = page.getByRole('navigation', { name: 'Footer' });
+  const guides = page.getByRole('region', { name: 'Ready for game day?' });
+  for (const [container, entry, title] of [
+    [guides, /Set up a play zone/, 'Set up a play zone'],
+    [guides, /Play workshops/, 'Play workshops'],
+    [guides, /Gift guide/, 'Gift guide'],
+    [footer, 'About', 'About Foam Field'],
+    [footer, 'Privacy', 'Privacy in the preview'],
+    [footer, 'Contact', 'Contact the shop'],
+    [footer, 'Product registration', 'Register a product'],
+    [footer, 'Warranty request', 'Request warranty help'],
+    [footer, 'Partners', 'Retail and affiliate partners'],
+    [footer, 'Returns', 'Request a return'],
+  ]) {
+    await test.step(title, async () => {
+      await container.getByRole('button', { name: entry }).click();
+      await expect(dialog(page)).toHaveAccessibleName(title);
+      await expect
+        .poll(() =>
+          dialog(page).evaluate(
+            (panel) => panel.scrollWidth - panel.clientWidth
+          )
+        )
+        .toBeLessThanOrEqual(1);
+      await dialog(page).getByRole('button', { name: 'Close' }).click();
+    });
+  }
+});
+
 test('keyboard skip link, dialog focus and reduced-motion preference', async ({
   page,
+  browserName,
 }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.goto('/');
@@ -144,9 +217,13 @@ test('keyboard skip link, dialog focus and reduced-motion preference', async ({
   await page.keyboard.press('Enter');
   await expect(page.getByRole('main')).toBeFocused();
   await page.keyboard.press('Tab');
-  await expect(page.getByRole('link', { name: /Shop blasters/ })).toBeFocused();
+  const heroLink = page.getByRole('link', { name: /Shop blasters/ });
+  const tabsToLinks = await heroLink.evaluate(
+    (link) => link === document.activeElement
+  );
+  if (tabsToLinks) await page.keyboard.press('Tab');
+  else expect(browserName).toBe('webkit');
 
-  await page.keyboard.press('Tab');
   const opener = page.getByRole('button', { name: 'Compare blasters' });
   await expect(opener).toBeFocused();
   await page.keyboard.press('Enter');
@@ -154,14 +231,12 @@ test('keyboard skip link, dialog focus and reduced-motion preference', async ({
   await expect(
     dialog(page).getByRole('button', { name: 'Close' })
   ).toBeFocused();
-  await page.keyboard.press('Tab');
-  await expect(
-    dialog(page).getByRole('link', { name: productName })
-  ).toBeFocused();
-  await expect(dialog(page).getByRole('link', { name: productName })).toHaveCSS(
-    'outline-style',
-    'solid'
-  );
+  const productLink = dialog(page).getByRole('link', { name: productName });
+  // Some WebKit hosts omit ordinary links from sequential keyboard navigation.
+  if (tabsToLinks) await page.keyboard.press('Tab');
+  else await productLink.focus();
+  await expect(productLink).toBeFocused();
+  await expect(productLink).toHaveCSS('outline-style', 'solid');
   expect(await page.evaluate(() => document.getAnimations().length)).toBe(0);
   await expectNoOverflow(page);
   await page.keyboard.press('Escape');
@@ -171,13 +246,7 @@ test('keyboard skip link, dialog focus and reduced-motion preference', async ({
 test('public pages and informational dialogs pass axe WCAG A and AA checks', async ({
   page,
 }) => {
-  for (const [route, heading] of [
-    ['/', /gear up.*game on/i],
-    ['/collections', 'Shop Nerf toys'],
-    [productRoute, productName],
-    ['/tracking', 'Track your order'],
-    ['/admin', 'Store admin'],
-  ]) {
+  for (const [route, heading] of publicPages) {
     await page.goto(route);
     await expect(
       page.getByRole('heading', { level: 1, name: heading })
