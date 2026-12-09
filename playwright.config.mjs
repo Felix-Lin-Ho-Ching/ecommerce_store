@@ -15,6 +15,7 @@ export default defineConfig({
   use: { baseURL, trace: 'retain-on-failure' },
   projects: [
     { name: 'http', testMatch: 'http.spec.mjs' },
+    { name: 'security', testMatch: 'security.spec.mjs', use: { browserName: 'chromium' } },
     ...browsers.flatMap((browserName) =>
       layouts.map(({ name, viewport, hasTouch }) => ({
         name: `${browserName}-${name}`,

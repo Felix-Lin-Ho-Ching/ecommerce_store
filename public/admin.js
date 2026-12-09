@@ -162,7 +162,7 @@ async function refreshAdmin() {
 }
 
 function adminForm(kind, controls, label) {
-  return '<form class="panel-form" data-admin-form="' + kind + '">' + controls +
+  return '<form method="post" class="panel-form" data-admin-form="' + kind + '">' + controls +
     '<button class="button">' + label + '</button><output class="error" role="status"></output></form>';
 }
 const hidden = (name,value) => '<input type="hidden" name="' + name + '" value="' + escape(value) + '">';

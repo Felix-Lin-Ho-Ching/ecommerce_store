@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import io
 import json
+import logging
 import mimetypes
 import os
 import re
@@ -13,6 +14,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from socket import SOMAXCONN
@@ -23,6 +25,15 @@ ROOT = Path(__file__).resolve().parent
 PUBLIC = ROOT / 'public'
 TEMPLATES = ROOT / 'templates'
 STATIC_TYPES = {'.webp': 'image/webp', '.woff2': 'font/woff2'}
+# Publish reviewed files explicitly. Files placed in public/ are private by default.
+PUBLIC_FILES = frozenset('''
+    index.html shop.html admin.html style.css shop.css admin.css app.js shop.js admin.js
+    dm-sans.woff2 barlow-900-italic.woff2 barlow-800.woff2 hero.webp
+    commander.webp commander-packaging.webp commander-hasbro.webp
+    eaglepoint.webp eaglepoint-packaging.webp eaglepoint-hasbro.webp
+    motoblitz.webp motoblitz-packaging.webp motoblitz-hasbro.webp
+    refill.webp refill-packaging.webp refill-hasbro.webp
+'''.split())
 CATALOG = json.loads((ROOT / 'catalog.json').read_text())
 MAX_PHOTO = 5 * 1024 * 1024
 DEMO = os.getenv('DEMO_MODE', '1') == '1'
@@ -42,6 +53,20 @@ def connect():
     db.row_factory = sqlite3.Row
     return db
 
+def bind_database_mode(db):
+    mode = 'demo' if DEMO else 'live'
+    db.execute('BEGIN IMMEDIATE')
+    if db.execute("SELECT 1 FROM sqlite_schema WHERE name='instance_mode' AND type='table'").fetchone():
+        saved = db.execute('SELECT mode FROM instance_mode WHERE id=1').fetchone()
+        if not saved or saved['mode'] != mode:
+            raise SystemExit('Database mode does not match DEMO_MODE. Select a separate database.')
+        return
+    if db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*'").fetchone():
+        if os.getenv('FOAMFIELD_LEGACY_DATABASE_MODE') != mode:
+            raise SystemExit('Legacy database has no mode marker. Verify its origin and set FOAMFIELD_LEGACY_DATABASE_MODE to demo or live.')
+    db.execute("CREATE TABLE instance_mode(id INTEGER PRIMARY KEY CHECK(id=1), mode TEXT NOT NULL CHECK(mode IN ('demo','live')))")
+    db.execute('INSERT INTO instance_mode VALUES (1,?)', (mode,))
+
 def token():
     return secrets.token_urlsafe(24)
 
@@ -53,7 +78,8 @@ def add_user(db, email, password, role):
     db.execute('INSERT INTO users(email,salt,hash,role) VALUES (?,?,?,?)',
                (email, salt, password_hash(password, salt), role))
 
-with connect() as db:
+with closing(connect()) as db, db:
+    bind_database_mode(db)
     db.executescript("""
     PRAGMA journal_mode=WAL;
     CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, email TEXT UNIQUE, salt TEXT, hash TEXT, role TEXT);
@@ -97,12 +123,14 @@ with connect() as db:
                    VALUES (:id,:name,:category,:series,:price,:image,:description,:feature)""", CATALOG)
     db.execute("""INSERT OR IGNORE INTO variants(id,product_id,label,sku,price,stock)
                   SELECT id,id,'Standard','FF-' || upper(id),price,? FROM products""", (25 if DEMO else 0,))
-    staff = [
-        ('admin', os.getenv('ADMIN_EMAIL', 'dispatch@foamfield.test'), os.getenv('ADMIN_PASSWORD', 'demo-dispatch')),
-        ('driver', os.getenv('DRIVER_EMAIL', 'driver@foamfield.test'), os.getenv('DRIVER_PASSWORD', 'demo-driver'))
-    ]
-    staff.extend(('driver', email, password)
-                 for email, password in json.loads(os.getenv('DRIVER_ACCOUNTS_JSON', '{}')).items())
+    if DEMO:
+        staff = [('admin', 'dispatch@foamfield.test', 'demo-dispatch'),
+                 ('driver', 'driver@foamfield.test', 'demo-driver')]
+    else:
+        staff = [('admin', os.getenv('ADMIN_EMAIL', 'dispatch@foamfield.test'), os.environ['ADMIN_PASSWORD']),
+                 ('driver', os.getenv('DRIVER_EMAIL', 'driver@foamfield.test'), os.environ['DRIVER_PASSWORD'])]
+        staff.extend(('driver', email, password)
+                     for email, password in json.loads(os.getenv('DRIVER_ACCOUNTS_JSON', '{}')).items())
     for role, email, password in staff:
         email = email.lower()
         existing = db.execute('SELECT id,salt,hash,role FROM users WHERE email=?', (email,)).fetchone()
@@ -523,10 +551,17 @@ def fulfill(db, user, data):
     return {'ok': True}
 
 class Handler(BaseHTTPRequestHandler):
-    def log_request(self, code='-', size='-'):
+    server_version = 'FoamField'
+    sys_version = ''
+
+    def log_message(self, format, *args):
         pass
 
-    def send(self, status, payload, content_type='application/json'):
+    def send_error(self, code, message=None, explain=None):
+        # The stdlib's request-derived error messages can reflect sensitive input.
+        super().send_error(code)
+
+    def send(self, status, payload, content_type='application/json', *, no_store=False):
         body = json.dumps(payload).encode() if content_type == 'application/json' else payload
         self.send_response(status)
         self.send_header('Content-Type', content_type)
@@ -534,7 +569,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Referrer-Policy', 'no-referrer')
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('X-Frame-Options', 'DENY')
-        if content_type == 'application/json':
+        is_html = content_type.startswith('text/html')
+        if is_html:
+            self.send_header('Content-Security-Policy', "default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'")
+        if no_store or content_type == 'application/json' or is_html:
             self.send_header('Cache-Control', 'no-store')
         if getattr(self, 'cookie', None):
             self.send_header('Set-Cookie', self.cookie)
@@ -544,6 +582,10 @@ class Handler(BaseHTTPRequestHandler):
     def session_id(self):
         return next((part.strip()[8:] for part in self.headers.get('Cookie', '').split(';')
                      if part.strip().startswith('ff_sess=')), '')
+
+    def session_cookie(self, value, max_age):
+        secure = '; Secure' if not DEMO or BASE.startswith('https://') else ''
+        return f'ff_sess={value}; HttpOnly; SameSite=Lax; Path=/; Max-Age={max_age}{secure}'
 
     def user(self, db):
         return db.execute('''SELECT users.id,email,role FROM users JOIN sessions ON users.id=sessions.user_id
@@ -556,38 +598,41 @@ class Handler(BaseHTTPRequestHandler):
         self.handle_request()
 
     def handle_request(self):
-        url = urllib.parse.urlsplit(self.path)
         self.cookie = None
         try:
+            url = urllib.parse.urlsplit(self.path)
             if self.command == 'GET' and url.path.startswith('/gallery-photos/'):
-                with connect() as db:
+                media = re.fullmatch(r'/gallery-photos/([A-Za-z0-9_-]{32})\.webp', url.path)
+                require(media, 'Photo not found.', 404)
+                with closing(connect()) as db:
                     row = db.execute('SELECT active,gallery.photo FROM gallery JOIN products ON products.id=product_id WHERE gallery.id=?',
-                                     (url.path.rsplit('/',1)[1].removesuffix('.webp'),)).fetchone()
+                                     (media[1],)).fetchone()
                     user = self.user(db) if row and not row['active'] else None
                 require(row and (row['active'] or (user and user['role'] == 'admin')), 'Photo not found.', 404)
-                self.send(200, row['photo'], 'image/webp')
+                self.send(200, row['photo'], 'image/webp', no_store=True)
                 return
             if self.command == 'GET' and url.path.startswith('/product-photos/'):
-                with connect() as db:
+                with closing(connect()) as db:
                     row = db.execute('SELECT active,photo FROM products WHERE image=?', (url.path,)).fetchone()
                     user = self.user(db) if row and not row['active'] else None
                 require(row and row['photo'], 'Photo not found.', 404)
                 require(row['active'] or (user and user['role'] == 'admin'), 'Photo not found.', 404)
-                self.send(200, row['photo'], 'image/webp')
+                self.send(200, row['photo'], 'image/webp', no_store=True)
                 return
             if self.command == 'GET' and not url.path.startswith('/api/'):
-                filename = {'/': 'index.html', '/admin': 'admin.html'}.get(url.path, url.path.lstrip('/'))
+                filename = {'/': 'index.html', '/admin': 'admin.html'}.get(url.path, url.path.removeprefix('/'))
                 if url.path in ('/collections', '/cart', '/checkout', '/confirmation', '/tracking') or re.fullmatch(r'/products/[a-z0-9-]+', url.path):
                     filename = 'shop.html'
-                file = (PUBLIC / filename).resolve()
-                require(file.is_relative_to(PUBLIC) and file.is_file(), 'Page not found.', 404)
+                require(filename in PUBLIC_FILES, 'Page not found.', 404)
+                file = PUBLIC / filename
+                require(file.resolve() == file and file.is_file(), 'Page not found.', 404)
                 if file.suffix == '.html':
                     self.send(200, render_public_html(file), 'text/html; charset=utf-8')
                 else:
                     content_type = STATIC_TYPES.get(file.suffix) or mimetypes.guess_type(file)[0]
                     self.send(200, file.read_bytes(), content_type or 'application/octet-stream')
                 return
-            with connect() as db:
+            with closing(connect()) as db, db:
                 result = self.api(db, url)
             self.send(200, result)
         except Failure as exc:
@@ -595,8 +640,8 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, UnicodeError):
             self.send(400, {'error': 'Invalid request.'})
         except Exception:
-            import traceback
-            traceback.print_exc()
+            self.cookie = None
+            logging.error('Storefront request failed.')
             self.send(500, {'error': 'Something went wrong. Please try again.'})
 
     def api(self, db, url):
@@ -621,7 +666,7 @@ class Handler(BaseHTTPRequestHandler):
             if route == '/api/me':
                 return {'user': dict(user) if user else None}
             if route == '/api/locations':
-                return {'locations': [dict(row) for row in db.execute('SELECT * FROM locations ORDER BY name')]}
+                return {'locations': [dict(row) for row in db.execute('SELECT id,name,address,postcode,hours FROM locations ORDER BY name')]}
             if route == '/api/orders':
                 require(user, 'Sign in to view your orders.', 401)
                 if user['role'] == 'customer':
@@ -639,7 +684,13 @@ class Handler(BaseHTTPRequestHandler):
                 tracking = query.get('token', [''])[0]
                 order = db.execute('SELECT * FROM orders WHERE tracking=?', (tracking,)).fetchone()
                 require(order, 'Order tracking link not found.', 404)
-                return summarize(db, order)
+                summary = summarize(db, order)
+                summary['return_requested'] = order['return_reason'] is not None
+                del summary['tracking']
+                if not user or user['id'] != order['customer_id']:
+                    for key in ('proof', 'carrier', 'return_reason'):
+                        del summary[key]
+                return summary
             raise Failure('Page not found.', 404)
         length = int(self.headers.get('Content-Length', '0'))
         if route in ('/api/manage-catalog', '/api/manage-gallery'):
@@ -671,12 +722,11 @@ class Handler(BaseHTTPRequestHandler):
             sid = token()
             db.execute('DELETE FROM sessions WHERE expires<? OR id=?', (int(time.time()), self.session_id()))
             db.execute('INSERT INTO sessions VALUES (?,?,?)', (sid, row['id'], int(time.time()) + 86400))
-            secure = '; Secure' if not DEMO or self.headers.get('X-Forwarded-Proto') == 'https' else ''
-            self.cookie = f'ff_sess={sid}; HttpOnly; SameSite=Lax; Path=/; Max-Age=86400{secure}'
+            self.cookie = self.session_cookie(sid, 86400)
             return {'role': row['role']}
         if route == '/api/logout':
             db.execute('DELETE FROM sessions WHERE id=?', (self.session_id(),))
-            self.cookie = 'ff_sess=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0'
+            self.cookie = self.session_cookie('', 0)
             return {'ok': True}
         if route == '/api/checkout-quote':
             return checkout_quote(db, data)
@@ -790,7 +840,11 @@ class StorefrontServer(ThreadingHTTPServer):
     # Browsers can open several connections at once for scripts, images and fonts.
     request_queue_size = SOMAXCONN
 
+    def handle_error(self, request, client_address):
+        logging.error('Storefront request connection failed.')
+
 
 if __name__ == '__main__':
     print('Foam Field listening', flush=True)
-    StorefrontServer(('0.0.0.0', int(os.getenv('PORT', '3000'))), Handler).serve_forever()
+    host = '127.0.0.1' if DEMO else '0.0.0.0'
+    StorefrontServer((host, int(os.getenv('PORT', '3000'))), Handler).serve_forever()

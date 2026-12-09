@@ -5,7 +5,7 @@ const titles = {'/collections':'Shop Nerf toys','/cart':'Your cart','/checkout':
 if (titles[route]) document.title = titles[route] + ' | Foam Field';
 const crumb = (label = 'Shop') => '<p class="crumb"><a href="/">Home</a> / ' + escape(label) + '</p>';
 const priceRow = (label, cents) => '<div class="price-row"><span>' + escape(label) + '</span><strong>' + money(cents) + '</strong></div>';
-const routeForm = (type, controls, label) => '<form class="panel-form" data-route-form="' + type + '">' +
+const routeForm = (type, controls, label) => '<form method="post" class="panel-form" data-route-form="' + type + '">' +
   controls + '<button class="button">' + label + '</button><output class="error" role="status"></output></form>';
 
 function collection() {
@@ -164,7 +164,7 @@ async function statusPage(confirming) {
   const title = confirming && order.payment === 'paid' ? 'Order confirmed' : 'Track your order';
   page.innerHTML = crumb(title) + '<h1>' + title + '</h1><div class="shop-columns"><section class="shop-box">' +
     orderDetails(order) + (confirming ? '<a class="button" href="' + tracking + '">Track order</a>' :
-    order.payment === 'paid' && order.state === 'delivered' && !order.return_reason ? '<button class="secondary" data-view="returns">Request a return</button>' : '') +
+    order.payment === 'paid' && order.state === 'delivered' && !order.return_requested ? '<button class="secondary" data-view="returns">Request a return</button>' : '') +
     '</section><aside class="shop-box shop-side"><h2>Delivery timeline</h2><ol class="timeline">' +
     order.history.map(event => '<li>' + escape(event.event) + '</li>').join('') + '</ol><label>Private tracking link<input class="field" readonly value="' +
     escape(location.origin + tracking) + '"></label></aside></div>';

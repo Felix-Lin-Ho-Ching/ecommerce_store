@@ -33,15 +33,17 @@ If you manage Python with uv, use `uv venv --python 3.12 --seed .venv` to create
 
 ### Demo and customer data
 
-The demo includes the sample product catalog, sample stock and postcode coverage, and simulated payment. The `@foamfield.test` accounts below are public demo sign-ins. Use fictional names, addresses and emails for any records you create. The demo database can save contact information entered in forms, so treat it as private even when payments are simulated.
+The demo includes the sample product catalog, sample stock and postcode coverage, and simulated payment. The demo server binds to IPv4 loopback. The `@foamfield.test` accounts below are public demo sign-ins. Demo staff seeding uses these accounts and ignores live staff environment variables. Use fictional names, addresses, emails and passwords you created for the demo. Treat the demo database as private because it saves information entered in forms.
 
 Keep live databases, backups, exports, uploads and environment credentials outside the repository. Store local demo data under `work/`. Keep customer emails, addresses, private tracking links, order exports and request text out of commits, screenshots and shared logs.
+
+New databases record their demo or live mode and startup rejects a mode mismatch. To retain a database created before this check, verify its provenance and take a private backup. Start once with `FOAMFIELD_LEGACY_DATABASE_MODE=demo` for a verified demo database or `FOAMFIELD_LEGACY_DATABASE_MODE=live` for a verified live database, matching `DEMO_MODE`. Remove the temporary setting after startup records the mode. Use a fresh demo database when the origin is uncertain. To reset a disposable demo, stop the server and remove the verified demo database and its SQLite sidecar files. Remove any demo copies separately if they are also disposable.
 
 1. Add a toy to the cart and choose local employee delivery with postcode `2000`.
 2. Try a declined payment, then approve it and keep the private tracking link. You can also cancel and return to your saved cart. No payment credentials are required.
 3. In the staff portal, use `dispatch@foamfield.test` / `demo-dispatch` and assign the order.
 4. In a separate browser session, use `driver@foamfield.test` / `demo-driver`. Mark it out for delivery, then record a delivery note or a failed attempt.
-5. The tracking link shows payment, fulfillment history and proof of delivery. A delivered order can submit a return request. Dispatch can issue a full refund.
+5. The tracking link shows payment and fulfillment status and history. Sign in to the account used at checkout to view recorded delivery notes and carrier details. A delivered order can submit a return request. Dispatch can issue a full refund.
 
 For parcel orders, staff record the carrier and tracking number, then mark the parcel delivered. The application includes manual dispatch and carrier tracking entry.
 
@@ -106,9 +108,12 @@ In Windows PowerShell, use the `npm.cmd` and `npx.cmd` equivalents if script exe
 - `npm run check:static` checks syntax for the public JavaScript files and validates CSS with Stylelint.
 - `npm run check:http` validates served HTML and asset responses without launching a browser. GitHub Actions runs this check and `npm run check:static` on branch pushes and pull requests targeting `main`.
 - `npm run check:browser` includes the HTTP check and runs Playwright and axe on Chromium, Firefox and WebKit at 1440, 768 and 320 CSS pixels. It checks public storefront pages, admin sign-in, informational navigation, catalog links, keyboard focus, reduced motion and browser errors. The test server uses a fresh demo database on loopback.
+- `python checks/security_checks.py` runs defensive HTTP, upload, logging and database isolation checks with synthetic fixtures on an ephemeral loopback server. `npx playwright test --project=security` runs the two Chromium privacy checks, which are also included in `npm run check:browser`.
 - `npm run format` formats the HTML page shells, shared templates and CSS.
 
 The [cross-browser QA report](docs/frontend-qa.md) records the latest test results, GitHub Actions run and coverage limits.
+
+See the [security review](docs/SECURITY_REVIEW.md) and [data privacy review](docs/DATA_PRIVACY_REVIEW.md) for the defensive assessment. Add reviewed static storefront assets to `PUBLIC_FILES` in `server.py` when adding them to `public/`.
 
 Review dependency changes separately. Update the Pillow pin in `requirements.txt` and verify it in a fresh Python environment. For Node tooling changes, update the relevant dev dependency in `package.json` and commit its lockfile update together.
 

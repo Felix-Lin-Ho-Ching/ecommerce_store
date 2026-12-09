@@ -36,7 +36,7 @@ function show(title, html) {
   dialog.scrollTop = 0;
 }
 function form(name, fields, label) {
-  return '<form class="panel-form" data-form="' + name + '">' + fields +
+  return '<form method="post" class="panel-form" data-form="' + name + '">' + fields +
     '<button class="button">' + label + '</button><output class="error"></output></form>';
 }
 function input(label, name, type = 'text', extra = '') {
@@ -136,7 +136,7 @@ async function checkoutView() {
     '<label>Delivery method<select name="method"><option value="parcel">Parcel delivery ' + (cartTotal() >= 10000 ? '(free)' : '($9.95)') +
     '</option><option value="local">Local employee delivery ' + (cartTotal() >= 10000 ? '(free)' : '($5.95)') + '</option></select></label>' +
     (config.demo ? '<label>Discount code (optional)<input name="coupon" maxlength="24"></label>' : '') +
-    '<small>Local postcodes ' + config.postcodes.join(', ') + '</small>', config.demo ? 'Open demo payment' : 'Continue to Stripe'));
+    '<small>Local postcodes ' + escape(config.postcodes.join(', ')) + '</small>', config.demo ? 'Open demo payment' : 'Continue to Stripe'));
 }
 function orderDetails(order, staff = false) {
   const items = order.items.map(line => '<div>' + line.qty + ' × ' + escape(line.name) + ' · ' + money(line.price * line.qty) + '</div>').join('');
@@ -170,7 +170,7 @@ async function track(token, clearPaidCart = false) {
   show('Track your order', orderDetails(order) +
     '<p><label>Private tracking link<input class="field" readonly value="' + escape(link) + '"></label></p>' +
     (order.payment === 'pending' ? '<p>Payment confirmation may take a moment.</p><button class="secondary" data-refresh>Refresh status</button>' : '') +
-    (order.payment === 'paid' && order.state === 'delivered' && !order.return_reason ? '<button class="secondary" data-view="returns">Request a return</button>' : ''));
+    (order.payment === 'paid' && order.state === 'delivered' && !order.return_requested ? '<button class="secondary" data-view="returns">Request a return</button>' : ''));
 }
 async function demoPay(token) {
   if (!config.demo) return;
@@ -189,6 +189,7 @@ function renderAuth(target) {
   const mode = staff ? 'login' : authMode;
   show(staff ? 'Staff sign-in' : 'Your account',
     (staff && config.demo ? '<p class="muted">Demo dispatcher <b>dispatch@foamfield.test</b> / <b>demo-dispatch</b><br>Demo driver <b>driver@foamfield.test</b> / <b>demo-driver</b></p>' : '') +
+    (mode === 'signup' && config.demo ? '<p>Use a fictional email and a password created for this demo.</p>' : '') +
     form(mode, input('Email', 'email', 'email', 'autocomplete="username"') +
       input('Password', 'password', 'password', 'autocomplete="' + (mode === 'signup' ? 'new-password' : 'current-password') + '"'),
       mode === 'signup' ? 'Create account' : 'Sign in') +
@@ -302,9 +303,18 @@ const information = {
     </p>`],
   privacy: ['Privacy in the preview', `
     <p>
-      Foam Field stores account credentials, order and delivery details, support requests and newsletter sign-ups.
-      The browser stores the cart locally. Use sample details in the preview.
-      Your order tracking link grants access to its status, so share it only with people who need it.
+      Use fictional details in the demo. Foam Field stores account emails and password hashes, order and
+      delivery details, newsletter emails, and inquiry emails and messages in its local database.
+      Staff use submissions to respond to requests and manage the storefront.
+    </p>
+    <p>
+      The browser keeps the cart locally, uses a session cookie for sign-in, and temporarily saves a checkout
+      tracking code in the tab. Anyone with a tracking link can see order status. Sign in to the account
+      used for checkout to see recorded delivery details. Share tracking links only with people who need them.
+    </p>
+    <p>
+      The sign-in session expires after 24 hours. The app has no automatic deletion schedule for demo form
+      submissions or order records. The local demo operator can reset the demo database to remove its records.
     </p>`],
   workshops: ['Play workshops', `
     <p>Ask about a supervised foam-dart play session or apply to host one in your community.</p>
@@ -374,7 +384,7 @@ async function editLocation(id) {
   const { locations } = await api('locations');
   const place = locations.find(item => item.id === id);
   const fieldValue = key => 'value="' + escape(place?.[key]) + '"';
-  show(place ? 'Edit location' : 'Add location', form('manage-locations',
+  show(place ? 'Edit location' : 'Add location', '<p>Store name, address, postcode and hours are public. Use a business location.</p>' + form('manage-locations',
     '<input type="hidden" name="id" value="' + escape(id) + '">' +
     input('Store name', 'name', 'text', fieldValue('name')) + input('Address and suburb', 'address', 'text', fieldValue('address')) +
     input('Postcode', 'postcode', 'text', fieldValue('postcode') + ' inputmode="numeric" pattern="[0-9]{4}"') +
@@ -385,7 +395,8 @@ async function view(name) {
   if (information[name]) return show(...information[name]);
   if (inquiries[name]) {
     const [title, label, submit] = inquiries[name];
-    return show(title, form(name, input('Email', 'email', 'email') + '<label>' + label +
+    return show(title, '<p>Staff can review your email and message. In the demo, use fictional details. Leave passwords and payment details out of your message.</p>' +
+      form(name, input('Email', 'email', 'email') + '<label>' + label +
       '<textarea required maxlength="1000" name="detail"></textarea></label>', submit));
   }
   switch (name) {
@@ -407,7 +418,7 @@ async function view(name) {
       if (!config.postcodes) await loadCatalog();
       return show('Shipping & local delivery',
         '<p>Choose parcel shipping or employee delivery at checkout. Dispatch assigns eligible local orders to a driver. ' +
-        'Parcel tracking appears after staff record the shipment.</p><p>Delivery costs $5.95 locally or $9.95 by parcel. ' +
+        'Shipment status appears after staff record the shipment.</p><p>Delivery costs $5.95 locally or $9.95 by parcel. ' +
         'Delivery is free on orders of $100 or more.</p>' +
         form('postcode', input('Check your postcode', 'postcode', 'text', 'inputmode="numeric" pattern="[0-9]{4}"'), 'Check local delivery') +
         '<p><a class="secondary" href="/tracking">Track an order</a></p>');
