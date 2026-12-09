@@ -186,14 +186,16 @@ async function demoPay(token) {
 }
 function renderAuth(target) {
   const staff = target === 'staff';
-  const mode = staff ? 'login' : authMode;
+  const signup = !staff && config.demo && authMode === 'signup';
+  const mode = signup ? 'signup' : 'login';
   show(staff ? 'Staff sign-in' : 'Your account',
     (staff && config.demo ? '<p class="muted">Demo dispatcher <b>dispatch@foamfield.test</b> / <b>demo-dispatch</b><br>Demo driver <b>driver@foamfield.test</b> / <b>demo-driver</b></p>' : '') +
-    (mode === 'signup' && config.demo ? '<p>Use a fictional email and a password created for this demo.</p>' : '') +
+    (signup ? '<p>Use the fictional email and private invitation from the demo operator. Choose a password for this demo.</p>' : '') +
     form(mode, input('Email', 'email', 'email', 'autocomplete="username"') +
-      input('Password', 'password', 'password', 'autocomplete="' + (mode === 'signup' ? 'new-password' : 'current-password') + '"'),
-      mode === 'signup' ? 'Create account' : 'Sign in') +
-    (staff ? '' : '<p><button class="secondary" data-auth>' + (mode === 'signup' ? 'Sign in instead' : 'Create an account') + '</button></p>'));
+      input('Password', 'password', 'password', signup ? 'autocomplete="new-password"' : 'autocomplete="current-password"') +
+      (signup ? input('Private invitation', 'invite', 'password', 'autocomplete="off"') : ''),
+      signup ? 'Create account' : 'Sign in') +
+    (!staff && config.demo ? '<p><button class="secondary" data-auth>' + (signup ? 'Sign in instead' : 'Create an account') + '</button></p>' : ''));
 }
 function staffActions(order, role, drivers) {
   const fields = [];

@@ -36,14 +36,19 @@ PUBLIC_FILES = frozenset('''
 '''.split())
 CATALOG = json.loads((ROOT / 'catalog.json').read_text())
 MAX_PHOTO = 5 * 1024 * 1024
+SESSION_TTL = 24 * 60 * 60
+DEMO_INVITE_TTL = 30 * 60
+TOKEN_PATTERN = re.compile(r'[A-Za-z0-9_-]{32}')
 DEMO = os.getenv('DEMO_MODE', '1') == '1'
 CURRENCY = 'aud'
 STRIPE_KEY = os.getenv('STRIPE_SECRET_KEY')
 WEBHOOK_SECRET = os.getenv('STRIPE_WEBHOOK_SECRET')
 BASE = os.getenv('PUBLIC_URL', '').rstrip('/')
 POSTCODES = set(os.getenv('LOCAL_POSTCODES', '2000,2007,2008,2009,2010,2011').split(','))
-DB_PATH = os.getenv('DATABASE_PATH', str(ROOT / ('work/store.sqlite3' if DEMO else 'work/live.sqlite3')))
-Path(DB_PATH).parent.mkdir(parents=True, exist_ok=True)
+DB_PATH = Path(os.getenv('DATABASE_PATH', str(ROOT / ('work/store.sqlite3' if DEMO else 'work/live.sqlite3')))).resolve()
+if DB_PATH.is_relative_to(PUBLIC.resolve()):
+    raise SystemExit('Keep the database and backups outside the public directory.')
+DB_PATH.parent.mkdir(parents=True, exist_ok=True)
 EMAIL = re.compile(r'[^@\s]+@[^@\s]+\.[^@\s]+')
 if not DEMO and not (STRIPE_KEY and WEBHOOK_SECRET and BASE.startswith('https://') and os.getenv('ADMIN_PASSWORD') and os.getenv('DRIVER_PASSWORD')):
     raise SystemExit('Live mode requires Stripe credentials, an HTTPS PUBLIC_URL and staff passwords.')
@@ -70,6 +75,13 @@ def bind_database_mode(db):
 def token():
     return secrets.token_urlsafe(24)
 
+def token_verifier(value):
+    return hashlib.sha256(value.encode()).hexdigest()
+
+def prune_expired_credentials(db, now):
+    db.execute('DELETE FROM sessions WHERE expires<=?', (now,))
+    db.execute('DELETE FROM signup_invites WHERE expires<=?', (now,))
+
 def password_hash(password, salt):
     return hashlib.scrypt(password.encode(), salt=bytes.fromhex(salt), n=16384, r=8, p=1).hex()
 
@@ -84,6 +96,7 @@ with closing(connect()) as db, db:
     PRAGMA journal_mode=WAL;
     CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, email TEXT UNIQUE, salt TEXT, hash TEXT, role TEXT);
     CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, user_id INTEGER, expires INTEGER);
+    CREATE TABLE IF NOT EXISTS signup_invites(email TEXT PRIMARY KEY, verifier TEXT NOT NULL, expires INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS orders(
       id TEXT PRIMARY KEY, tracking TEXT UNIQUE, customer_id INTEGER, email TEXT, name TEXT, address TEXT,
       postcode TEXT, method TEXT, items TEXT, subtotal INTEGER, shipping INTEGER, total INTEGER,
@@ -119,6 +132,11 @@ with closing(connect()) as db, db:
       active INTEGER NOT NULL DEFAULT 1, photo BLOB
     );
     """)
+    prune_expired_credentials(db, int(time.time()))
+    # Older sessions stored the 32-character cookie directly. Keep active cookies valid across the upgrade.
+    legacy_sessions = db.execute('SELECT id FROM sessions WHERE length(id)=32').fetchall()
+    db.executemany('UPDATE sessions SET id=? WHERE id=?',
+                   ((token_verifier(row['id']), row['id']) for row in legacy_sessions))
     db.executemany("""INSERT OR IGNORE INTO products(id,name,category,series,price,image,description,feature)
                    VALUES (:id,:name,:category,:series,:price,:image,:description,:feature)""", CATALOG)
     db.execute("""INSERT OR IGNORE INTO variants(id,product_id,label,sku,price,stock)
@@ -160,6 +178,43 @@ def email_field(data):
     email = field(data, 'email', 254).lower()
     require(EMAIL.fullmatch(email), 'Enter a valid email address.')
     return email
+
+def issue_demo_invite(address):
+    require(DEMO, 'Invitations are available only in demo mode.', 403)
+    email = email_field({'email': address})
+    require(email.endswith('.test'), 'Use a fictional email address ending in .test.')
+    invite = token()
+    with closing(connect()) as db, db:
+        db.execute('BEGIN IMMEDIATE')
+        require(not db.execute('SELECT 1 FROM users WHERE email=?', (email,)).fetchone(),
+                'Use a new fictional email address.')
+        now = int(time.time())
+        prune_expired_credentials(db, now)
+        db.execute('INSERT OR REPLACE INTO signup_invites VALUES (?,?,?)',
+                   (email, token_verifier(invite), now + DEMO_INVITE_TTL))
+    return invite
+
+def enroll_demo_customer(db, data):
+    message = 'A valid private demo invitation is required.'
+    invite = data.get('invite')
+    require(DEMO and isinstance(invite, str), message, 403)
+    invite = invite.strip()
+    require(TOKEN_PATTERN.fullmatch(invite), message, 403)
+    email = email_field(data)
+    verifier = token_verifier(invite)
+    match = db.execute('''SELECT 1 FROM signup_invites WHERE email=? AND verifier=? AND expires>?''',
+                       (email, verifier, int(time.time()))).fetchone()
+    require(match, message, 403)
+    password = field(data, 'password', 128)
+    require(len(password) >= 10, 'Use at least 10 characters for the password.')
+    used = db.execute('DELETE FROM signup_invites WHERE email=? AND verifier=? AND expires>?',
+                      (email, verifier, int(time.time())))
+    require(used.rowcount, message, 403)
+    try:
+        add_user(db, email, password, 'customer')
+    except sqlite3.IntegrityError as exc:
+        raise Failure(message, 403) from exc
+    return db.execute('SELECT id,role FROM users WHERE email=?', (email,)).fetchone()
 
 def catalog(db, include_archived=False):
     rows = db.execute("""SELECT id,name,category,series,price,image,description,feature,active
@@ -580,8 +635,9 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def session_id(self):
-        return next((part.strip()[8:] for part in self.headers.get('Cookie', '').split(';')
-                     if part.strip().startswith('ff_sess=')), '')
+        value = next((part.strip().removeprefix('ff_sess=') for part in self.headers.get('Cookie', '').split(';')
+                      if part.strip().startswith('ff_sess=')), '')
+        return token_verifier(value) if TOKEN_PATTERN.fullmatch(value) else ''
 
     def session_cookie(self, value, max_age):
         secure = '; Secure' if not DEMO or BASE.startswith('https://') else ''
@@ -705,24 +761,20 @@ class Handler(BaseHTTPRequestHandler):
         data = json.loads(raw)
         require(isinstance(data, dict), 'Invalid request.')
         if route in ('/api/login', '/api/signup'):
-            email, password = email_field(data), field(data, 'password', 128)
-            row = db.execute('SELECT * FROM users WHERE email=?', (email,)).fetchone()
-            if route.endswith('signup'):
-                require(len(password) >= 10, 'Use at least 10 characters for the password.')
-                require(not row, 'An account already exists for this email.', 409)
-                try:
-                    add_user(db, email, password, 'customer')
-                except sqlite3.IntegrityError as exc:
-                    raise Failure('An account already exists for this email.', 409) from exc
-                row = db.execute('SELECT * FROM users WHERE email=?', (email,)).fetchone()
+            if route == '/api/signup':
+                row = enroll_demo_customer(db, data)
             else:
+                email, password = email_field(data), field(data, 'password', 128)
+                row = db.execute('SELECT id,salt,hash,role FROM users WHERE email=?', (email,)).fetchone()
                 salt = row['salt'] if row else '0' * 32
                 digest = password_hash(password, salt)
                 require(row and hmac.compare_digest(digest, row['hash']), 'Incorrect email or password.', 401)
             sid = token()
-            db.execute('DELETE FROM sessions WHERE expires<? OR id=?', (int(time.time()), self.session_id()))
-            db.execute('INSERT INTO sessions VALUES (?,?,?)', (sid, row['id'], int(time.time()) + 86400))
-            self.cookie = self.session_cookie(sid, 86400)
+            now = int(time.time())
+            prune_expired_credentials(db, now)
+            db.execute('DELETE FROM sessions WHERE id=?', (self.session_id(),))
+            db.execute('INSERT INTO sessions VALUES (?,?,?)', (token_verifier(sid), row['id'], now + SESSION_TTL))
+            self.cookie = self.session_cookie(sid, SESSION_TTL)
             return {'role': row['role']}
         if route == '/api/logout':
             db.execute('DELETE FROM sessions WHERE id=?', (self.session_id(),))

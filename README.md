@@ -39,6 +39,10 @@ Keep live databases, backups, exports, uploads and environment credentials outsi
 
 New databases record their demo or live mode and startup rejects a mode mismatch. To retain a database created before this check, verify its provenance and take a private backup. Start once with `FOAMFIELD_LEGACY_DATABASE_MODE=demo` for a verified demo database or `FOAMFIELD_LEGACY_DATABASE_MODE=live` for a verified live database, matching `DEMO_MODE`. Remove the temporary setting after startup records the mode. Use a fresh demo database when the origin is uncertain. To reset a disposable demo, stop the server and remove the verified demo database and its SQLite sidecar files. Remove any demo copies separately if they are also disposable.
 
+To create a fictional customer account, run `python -m checks.demo_invite shopper@example.test` from the repository root with the same `DEMO_MODE` and `DATABASE_PATH` settings as the demo server. Give the code privately to the participant. In **Account → Create an account**, they enter the same address, a new demo password and the invitation. The code expires after 30 minutes or after use. Issuing another code replaces the previous one for that address. Public live signup is disabled pending mailbox verification. Existing customers can still sign in.
+
+Keep demo backups separate from live data and outside `public/`. The app rejects a database path under `public/`. A SQLite backup preserves the database's demo or live marker. Use a protected directory such as `work/backups/` for disposable synthetic snapshots. Operators manage access, encryption, backup expiry and revocations before restoring a copy. Stop older server processes before upgrading an existing demo database so all processes use the new session format. See the [data privacy review](docs/DATA_PRIVACY_REVIEW.md) for the current limits.
+
 1. Add a toy to the cart and choose local employee delivery with postcode `2000`.
 2. Try a declined payment, then approve it and keep the private tracking link. You can also cancel and return to your saved cart. No payment credentials are required.
 3. In the staff portal, use `dispatch@foamfield.test` / `demo-dispatch` and assign the order.
@@ -108,7 +112,7 @@ In Windows PowerShell, use the `npm.cmd` and `npx.cmd` equivalents if script exe
 - `npm run check:static` checks syntax for the public JavaScript files and validates CSS with Stylelint.
 - `npm run check:http` validates served HTML and asset responses without launching a browser. GitHub Actions runs this check and `npm run check:static` on branch pushes and pull requests targeting `main`.
 - `npm run check:browser` includes the HTTP check and runs Playwright and axe on Chromium, Firefox and WebKit at 1440, 768 and 320 CSS pixels. It checks public storefront pages, admin sign-in, informational navigation, catalog links, keyboard focus, reduced motion and browser errors. The test server uses a fresh demo database on loopback.
-- `python checks/security_checks.py` runs defensive HTTP, upload, logging and database isolation checks with synthetic fixtures on an ephemeral loopback server. `npx playwright test --project=security` runs the two Chromium privacy checks, which are also included in `npm run check:browser`.
+- `python checks/security_checks.py` runs defensive HTTP, account, session, upload, logging and backup isolation checks with synthetic fixtures on an ephemeral loopback server. `npx playwright test --project=security` runs the Chromium privacy checks, which are also included in `npm run check:browser`.
 - `npm run format` formats the HTML page shells, shared templates and CSS.
 
 The [cross-browser QA report](docs/frontend-qa.md) records the latest test results, GitHub Actions run and coverage limits.

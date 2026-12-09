@@ -38,3 +38,22 @@ test('newsletter fallback keeps a fictional email out of the URL', async ({ brow
     await context.close();
   }
 });
+
+test('demo enrollment requires a private invitation and shows a generic denial', async ({ page }) => {
+  const [catalog] = await Promise.all([
+    page.waitForResponse('**/api/catalog'),
+    page.goto('/'),
+  ]);
+  expect((await catalog.json()).demo).toBe(true);
+  await page.getByRole('button', { name: 'Account', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: 'Create an account' }).click();
+  const invitation = dialog.getByLabel('Private invitation');
+  await expect(invitation).toHaveAttribute('type', 'password');
+  await dialog.getByLabel('Email').fill('browser-enrollment@fixture.test');
+  await dialog.getByLabel('Password', { exact: true }).fill('fictional demo password');
+  await invitation.fill('z'.repeat(32));
+  await dialog.getByRole('button', { name: 'Create account', exact: true }).click();
+  await expect(dialog.locator('output')).toHaveText('A valid private demo invitation is required.');
+  await expect(page).toHaveURL('/');
+});

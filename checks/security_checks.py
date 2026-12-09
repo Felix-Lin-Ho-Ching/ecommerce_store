@@ -79,10 +79,17 @@ class SecurityChecks(unittest.TestCase):
             return response.status, {key.lower(): value for key, value in response.getheaders()}, response.read()
 
     def sign_in(self, email='dispatch@foamfield.test', password='demo-dispatch', *, signup=False, headers=None):
-        status, response_headers, body = self.request('/api/signup' if signup else '/api/login',
-                                                     {'email': email, 'password': password}, headers=headers)
+        data = {'email': email, 'password': password}
+        if signup:
+            data['invite'] = self.app.issue_demo_invite(email)
+        status, response_headers, body = self.request('/api/signup' if signup else '/api/login', data, headers=headers)
         self.assertEqual(status, 200, body)
         return response_headers['set-cookie']
+
+    def import_demo(self, path, *, root=ROOT, **settings):
+        env = self.env | {'DATABASE_PATH': str(path)} | settings
+        return subprocess.run([sys.executable, '-c', 'import server'], cwd=root, env=env,
+                              capture_output=True, text=True, timeout=10)
 
     def assert_absent(self, body, values):
         for value in values:
@@ -147,6 +154,66 @@ class SecurityChecks(unittest.TestCase):
             self.assertEqual(len(json.loads(body)['requests']), 7 if exposes_requests else 0)
             self.assertEqual(REQUEST_DETAIL.encode() in body, exposes_requests)
 
+    def test_public_signup_and_failed_login_omit_registration_state(self):
+        registered = 'registered@fixture.test'
+        self.sign_in(registered, PASSWORD, signup=True)
+        addresses = (registered, 'unregistered@fixture.test', 'dispatch@foamfield.test', 'driver@foamfield.test')
+        cases = (('/api/signup', {}, 403, 'A valid private demo invitation is required.'),
+                 ('/api/signup', {'invite': self.app.token()}, 403, 'A valid private demo invitation is required.'),
+                 ('/api/login', {}, 401, 'Incorrect email or password.'))
+        stream = io.StringIO()
+        with redirect_stdout(stream), redirect_stderr(stream):
+            for route, fields, expected_status, expected_message in cases:
+                responses = []
+                for email in addresses:
+                    status, headers, body = self.request(route, {'email': email, 'password': PASSWORD + 'x', **fields})
+                    self.assertEqual(status, expected_status)
+                    self.assertEqual(json.loads(body), {'error': expected_message})
+                    self.assertNotIn('set-cookie', headers)
+                    self.assertNotIn('location', headers)
+                    self.assertEqual(headers['cache-control'], 'no-store')
+                    self.assert_absent(body, (*addresses, PASSWORD, *fields.values()))
+                    responses.append(({key: value for key, value in headers.items() if key != 'date'}, body))
+                self.assertTrue(all(response == responses[0] for response in responses[1:]))
+        self.assert_absent(stream.getvalue().encode(), (*addresses, PASSWORD))
+
+    def test_local_demo_invitation_is_private_bound_and_single_use(self):
+        address = 'invited@fixture.test'
+        command = [sys.executable, '-m', 'checks.demo_invite', address]
+        refused = subprocess.run(command, cwd=ROOT, env=self.env | {'DEMO_MODE': '0'}, capture_output=True,
+                                 text=True, timeout=10)
+        self.assertEqual(refused.returncode, 2)
+        self.assertIn('only in demo mode', refused.stderr)
+        issued = subprocess.run(command, cwd=ROOT, env=self.env, capture_output=True, text=True, timeout=10)
+        self.assertEqual(issued.returncode, 0, issued.stderr)
+        invite = issued.stdout.strip()
+        self.assertIsNotNone(self.app.TOKEN_PATTERN.fullmatch(invite))
+        with closing(self.app.connect()) as db:
+            stored = db.execute('SELECT verifier,expires FROM signup_invites WHERE email=?', (address,)).fetchone()
+            self.assertEqual(stored['verifier'], self.app.token_verifier(invite))
+            self.assertNotEqual(stored['verifier'], invite)
+            expires = stored['expires']
+        signup = {'email': address, 'password': PASSWORD, 'invite': invite}
+        wrong_address = self.request('/api/signup', {**signup, 'email': 'another@fixture.test'})
+        self.assertEqual(wrong_address[0], 403)
+        self.assertNotIn('set-cookie', wrong_address[1])
+        with patch.object(self.app, 'DEMO', False):
+            self.assertEqual(self.request('/api/signup', signup)[0], 403)
+        with patch.object(self.app, 'time') as clock:
+            clock.time.return_value = expires
+            self.assertEqual(self.request('/api/signup', signup)[0], 403)
+        new_invite = self.app.issue_demo_invite(address)
+        self.assertEqual(self.request('/api/signup', signup)[0], 403)
+        signup['invite'] = new_invite
+        status, headers, body = self.request('/api/signup', signup)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {'role': 'customer'})
+        self.assert_absent(body, (address, PASSWORD, new_invite))
+        self.assertIn('set-cookie', headers)
+        self.assertEqual(self.request('/api/signup', signup)[0], 403)
+        with closing(self.app.connect()) as db:
+            self.assertIsNone(db.execute('SELECT 1 FROM signup_invites WHERE email=?', (address,)).fetchone())
+
     def test_tracking_discloses_notes_only_to_the_account_owner(self):
         owner_email = 'tracking-owner@fixture.test'
         owner = self.sign_in(owner_email, PASSWORD, signup=True).split(';', 1)[0]
@@ -198,6 +265,27 @@ class SecurityChecks(unittest.TestCase):
                 self.assertEqual(status, 200)
                 self.assertEqual(set(headers['set-cookie'].split('; ')[1:]), expected | {'Max-Age=0'})
                 self.assertIsNone(json.loads(self.request('/api/me', cookie=cookie)[2])['user'])
+
+    def test_session_expiry_boundary_and_cleanup(self):
+        now = int(self.app.time.time())
+        with patch.object(self.app, 'time') as clock:
+            clock.time.return_value = now
+            cookie = self.sign_in().split(';', 1)[0]
+            raw = cookie.removeprefix('ff_sess=')
+            verifier = self.app.token_verifier(raw)
+            expiry = now + self.app.SESSION_TTL
+            with closing(self.app.connect()) as db:
+                self.assertIsNone(db.execute('SELECT 1 FROM sessions WHERE id=?', (raw,)).fetchone())
+                self.assertEqual(db.execute('SELECT expires FROM sessions WHERE id=?', (verifier,)).fetchone()[0], expiry)
+            clock.time.return_value = expiry - 1
+            self.assertEqual(self.request('/api/admin-directory', cookie=cookie)[0], 200)
+            self.assertIsNone(json.loads(self.request('/api/me', cookie='ff_sess=' + verifier)[2])['user'])
+            clock.time.return_value = expiry
+            self.assertEqual(self.request('/api/admin-directory', cookie=cookie)[0], 403)
+            self.assertEqual(json.loads(self.request('/api/me', cookie=cookie)[2]), {'user': None})
+            self.sign_in()
+            with closing(self.app.connect()) as db:
+                self.assertIsNone(db.execute('SELECT 1 FROM sessions WHERE id=?', (verifier,)).fetchone())
 
     def test_errors_and_logs_omit_private_markers(self):
         marker = 'synthetic-error-detail-' + secrets.token_hex(8)
@@ -253,17 +341,12 @@ class SecurityChecks(unittest.TestCase):
             self.assertEqual(headers['cache-control'], 'no-store')
 
     def test_database_mode_marker_and_legacy_opt_in(self):
-        def import_demo(path, **settings):
-            env = self.env | {'DATABASE_PATH': str(path)} | settings
-            return subprocess.run([sys.executable, '-c', 'import server'], cwd=ROOT, env=env,
-                                  capture_output=True, text=True, timeout=10)
-
         with closing(self.app.connect()) as db:
             self.assertEqual(db.execute('SELECT mode FROM instance_mode WHERE id=1').fetchone()[0], 'demo')
         db_path = self.directory / 'isolated-mode-fixture.sqlite3'
         with closing(sqlite3.connect(db_path)) as db, db:
             db.executescript("CREATE TABLE instance_mode(id, mode); INSERT INTO instance_mode VALUES(1, 'live');")
-        wrong_mode = import_demo(db_path, FOAMFIELD_LEGACY_DATABASE_MODE='demo')
+        wrong_mode = self.import_demo(db_path, FOAMFIELD_LEGACY_DATABASE_MODE='demo')
         self.assertEqual(wrong_mode.returncode, 1)
         self.assertIn('Database mode does not match', wrong_mode.stderr)
         with closing(sqlite3.connect(db_path)) as db:
@@ -271,15 +354,71 @@ class SecurityChecks(unittest.TestCase):
         legacy_path = self.directory / 'isolated-legacy-fixture.sqlite3'
         with closing(sqlite3.connect(legacy_path)) as db, db:
             db.executescript("CREATE TABLE subscriptions(email TEXT PRIMARY KEY); INSERT INTO subscriptions VALUES('legacy@fixture.test');")
-        unclassified = import_demo(legacy_path)
+        unclassified = self.import_demo(legacy_path)
         self.assertEqual(unclassified.returncode, 1)
         self.assertIn('Legacy database has no mode marker', unclassified.stderr)
-        classified = import_demo(legacy_path, FOAMFIELD_LEGACY_DATABASE_MODE='demo')
+        classified = self.import_demo(legacy_path, FOAMFIELD_LEGACY_DATABASE_MODE='demo')
         self.assertEqual(classified.returncode, 0, classified.stderr)
-        self.assertEqual(import_demo(legacy_path).returncode, 0)
+        self.assertEqual(self.import_demo(legacy_path).returncode, 0)
         with closing(sqlite3.connect(legacy_path)) as db:
             self.assertEqual(db.execute('SELECT mode FROM instance_mode WHERE id=1').fetchone()[0], 'demo')
             self.assertEqual(db.execute('SELECT email FROM subscriptions').fetchone()[0], 'legacy@fixture.test')
+
+    def test_startup_migrates_active_legacy_sessions_and_prunes_expired_rows(self):
+        path = self.directory / 'legacy-sessions.sqlite3'
+        self.assertEqual(self.import_demo(path).returncode, 0)
+        active, expired = self.app.token(), self.app.token()
+        now = int(self.app.time.time())
+        with closing(sqlite3.connect(path)) as db, db:
+            user_id = db.execute("SELECT id FROM users WHERE role='admin'").fetchone()[0]
+            db.executemany('INSERT INTO sessions VALUES (?,?,?)',
+                           ((active, user_id, now + 300), (expired, user_id, now - 1)))
+            db.execute('INSERT INTO signup_invites VALUES (?,?,?)', ('expired@fixture.test', 'fixture', now - 1))
+        self.assertEqual(self.import_demo(path).returncode, 0)
+        self.assertEqual(self.import_demo(path).returncode, 0)
+        with closing(sqlite3.connect(path)) as db:
+            self.assertEqual(db.execute('SELECT id FROM sessions').fetchall(), [(self.app.token_verifier(active),)])
+            self.assertEqual(db.execute('SELECT count(*) FROM signup_invites').fetchone()[0], 0)
+        with patch.object(self.app, 'DB_PATH', path):
+            self.assertEqual(self.request('/api/admin-directory', cookie='ff_sess=' + active)[0], 200)
+            self.assertEqual(self.request('/api/admin-directory', cookie='ff_sess=' + expired)[0], 403)
+
+    def test_demo_backup_isolation_and_public_file_denial(self):
+        directory = self.directory / 'backup-fixtures'
+        directory.mkdir()
+        demo_backup = directory / 'demo.snapshot.sqlite3'
+        separate_demo = directory / 'separate.sqlite3'
+        live_source = directory / 'live-fixture.sqlite3'
+        live_backup = directory / 'live.snapshot.sqlite3'
+        email = 'backup-marker@fixture.test'
+        self.assertEqual(self.request('/api/subscribe', {'email': email})[0], 200)
+        with closing(self.app.connect()) as source, closing(sqlite3.connect(demo_backup)) as backup:
+            source.backup(backup)
+        self.assertEqual(self.import_demo(separate_demo).returncode, 0)
+        with closing(sqlite3.connect(demo_backup)) as db, closing(sqlite3.connect(separate_demo)) as fresh:
+            self.assertEqual(db.execute('SELECT mode FROM instance_mode').fetchone()[0], 'demo')
+            self.assertEqual(db.execute('SELECT email FROM subscriptions WHERE email=?', (email,)).fetchone()[0], email)
+            self.assertIsNone(fresh.execute('SELECT 1 FROM subscriptions WHERE email=?', (email,)).fetchone())
+        with closing(sqlite3.connect(live_source)) as source, closing(sqlite3.connect(live_backup)) as backup:
+            source.executescript("CREATE TABLE instance_mode(id,mode); INSERT INTO instance_mode VALUES (1,'live');")
+            source.backup(backup)
+        rejected = self.import_demo(live_backup)
+        self.assertEqual(rejected.returncode, 1)
+        self.assertIn('Database mode does not match', rejected.stderr)
+        with closing(sqlite3.connect(live_backup)) as db:
+            self.assertEqual(db.execute('SELECT name FROM sqlite_schema WHERE type=\'table\'').fetchall(), [('instance_mode',)])
+        misplaced = self.app.PUBLIC / demo_backup.name
+        shutil.copyfile(demo_backup, misplaced)
+        status, _, body = self.request('/' + misplaced.name)
+        self.assertEqual(status, 404)
+        self.assert_absent(body, (email,))
+        for filename in ('server.py', 'catalog.json'):
+            shutil.copyfile(ROOT / filename, self.directory / filename)
+        public_database = self.app.PUBLIC / 'new-demo.sqlite3'
+        rejected = self.import_demo(public_database, root=self.directory)
+        self.assertEqual(rejected.returncode, 1)
+        self.assertIn('outside the public directory', rejected.stderr)
+        self.assertFalse(public_database.exists())
 
 
 if __name__ == '__main__':
