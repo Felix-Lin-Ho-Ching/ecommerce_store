@@ -57,3 +57,87 @@ test('demo enrollment requires a private invitation and shows a generic denial',
   await expect(dialog.locator('output')).toHaveText('A valid private demo invitation is required.');
   await expect(page).toHaveURL('/');
 });
+
+test('tracking accepts both link formats and keeps invalid input out of the URL', async ({
+  page,
+  baseURL,
+}) => {
+  const token = 'a'.repeat(32);
+  const currentLink = `${baseURL}/tracking?token=${token}`;
+  const historicalLink = `${baseURL}/?track=${token}`;
+  const lookup = {
+    id: 'SAMPLE-ORDER',
+    payment: 'paid',
+    state: 'delivered',
+    method: 'parcel',
+    items: [],
+    shipping: 0,
+    total: 0,
+    history: [],
+    return_requested: false,
+  };
+  await page.route('**/api/track?*', (route) => {
+    if (new URL(route.request().url()).searchParams.get('token') === token) {
+      return route.fulfill({ json: lookup });
+    }
+    return route.fulfill({
+      status: 404,
+      json: { error: 'Order tracking link not found.' },
+    });
+  });
+  await page.route('**/api/return', (route) =>
+    route.fulfill({
+      status: 409,
+      json: { error: 'Fixture response. No return was recorded.' },
+    })
+  );
+
+  await page.goto('/tracking');
+  const field = page.getByLabel('Tracking code or link');
+  await field.fill('unrelated-sample@fixture.test');
+  await page.getByRole('button', { name: 'Track order', exact: true }).click();
+  await expect(page.locator('main output')).toHaveText(
+    'Enter a valid tracking link or code.'
+  );
+  await expect(page).toHaveURL('/tracking');
+  await field.fill(historicalLink);
+  await page.getByRole('button', { name: 'Track order', exact: true }).click();
+  await expect(page).toHaveURL(currentLink);
+  await expect(page.getByText(lookup.id)).toBeVisible();
+
+  await page.getByRole('button', { name: 'Request a return' }).click();
+  const panel = page.getByRole('dialog');
+  await panel.getByLabel('Tracking link or code').fill(currentLink);
+  await panel.getByLabel('Reason').fill('Fictional test note');
+  const [request] = await Promise.all([
+    page.waitForRequest('**/api/return'),
+    panel.getByRole('button', { name: 'Submit request' }).click(),
+  ]);
+  expect(request.postDataJSON().token).toBe(token);
+  await expect(panel.locator('output')).toContainText(
+    'No return was recorded.'
+  );
+  await page.goto(`/tracking?token=${'b'.repeat(32)}`);
+  await expect(page.locator('main output')).toHaveText(
+    'Order tracking link not found.'
+  );
+  await expect(field).toBeVisible();
+});
+
+test('the catalog remains usable when writing browser storage is blocked', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    Storage.prototype.setItem = () => {
+      throw new DOMException('Fixture storage restriction', 'SecurityError');
+    };
+  });
+  await page.goto('/collections');
+  await expect(
+    page.getByRole('heading', { name: 'Shop Nerf toys' })
+  ).toBeVisible();
+  await page
+    .getByRole('button', { name: 'Add to cart: Nerf Elite 2.0 Commander RD-6' })
+    .click();
+  await expect(page.getByRole('link', { name: 'Cart items 1' })).toBeVisible();
+});

@@ -148,6 +148,12 @@ test('catalog controls and gallery work at this viewport', async ({ page }) => {
   await expect(photo).toBeVisible();
   await photo.evaluate((image) => image.decode());
   await expectNoOverflow(page);
+  await page.getByRole('button', { name: 'Add to cart' }).click();
+  await page.getByRole('link', { name: /View cart/ }).click();
+  const decrease = page.getByRole('button', { name: /Decrease quantity/ });
+  await decrease.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('link', { name: 'Keep shopping' })).toBeFocused();
 });
 
 test('all demo catalog links reach their product pages', async ({ page }) => {
@@ -191,6 +197,13 @@ test('guide, company and support navigation opens the intended content', async (
     await test.step(title, async () => {
       await container.getByRole('button', { name: entry }).click();
       await expect(dialog(page)).toHaveAccessibleName(title);
+      if (title === 'Privacy in the preview') {
+        await expect(dialog(page)).toContainText(/90 days from submission/);
+        await expect(dialog(page)).toContainText(/30 days from signup/);
+        await expect(dialog(page)).toContainText(
+          /Backups are managed separately/
+        );
+      }
       await expect
         .poll(() =>
           dialog(page).evaluate(

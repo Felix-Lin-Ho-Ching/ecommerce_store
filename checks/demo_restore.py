@@ -11,6 +11,13 @@ from tempfile import TemporaryDirectory
 PUBLIC = Path(__file__).resolve().parents[1] / 'public'
 
 
+def require_new_destination(destination):
+    for suffix in ('', '-wal', '-shm', '-journal'):
+        path = Path(str(destination) + suffix)
+        if path.exists() or path.is_symlink():
+            raise ValueError('Choose a new destination database without SQLite sidecar files.')
+
+
 def restore(snapshot, destination):
     if os.getenv('DEMO_MODE', '1') != '1':
         raise ValueError('Restoration is available only in demo mode.')
@@ -20,8 +27,7 @@ def restore(snapshot, destination):
     destination = destination.resolve()
     if any(path.is_relative_to(PUBLIC.resolve()) for path in (snapshot, destination)):
         raise ValueError('Keep the snapshot and restore outside the public directory.')
-    if destination.exists():
-        raise ValueError('Choose a new destination database.')
+    require_new_destination(destination)
 
     with TemporaryDirectory(prefix='foamfield-restore-', dir=destination.parent) as directory:
         staging = Path(directory) / 'restore.sqlite3'
@@ -43,6 +49,7 @@ def restore(snapshot, destination):
                 copy.execute('DELETE FROM signup_invites')
         # Publish the completed file in one operation and refuse to overwrite another database.
         os.chmod(staging, 0o600)
+        require_new_destination(destination)
         os.link(staging, destination)
 
 

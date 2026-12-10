@@ -35,9 +35,17 @@ PUBLIC_FILES = frozenset('''
     motoblitz.webp motoblitz-packaging.webp motoblitz-hasbro.webp
     refill.webp refill-packaging.webp refill-hasbro.webp
 '''.split())
+
+def public_file(filename):
+    if filename in PUBLIC_FILES:
+        file = PUBLIC / filename
+        if file.resolve() == file and file.is_file():
+            return file
+
 CATALOG = json.loads((ROOT / 'catalog.json').read_text())
 MAX_PHOTO = 5 * 1024 * 1024
-SESSION_TTL = 24 * 60 * 60
+DAY = 24 * 60 * 60
+SESSION_TTL = DAY
 DEMO_INVITE_TTL = 30 * 60
 TOKEN_PATTERN = re.compile(r'[A-Za-z0-9_-]{32}')
 DEMO = os.getenv('DEMO_MODE', '1') == '1'
@@ -64,15 +72,19 @@ def demo_setting(name, default, maximum):
     raise SystemExit(f'{name} must be an integer between 1 and {maximum}.')
 
 if DEMO:
-    CLEANUP_INTERVAL = demo_setting('FOAMFIELD_DEMO_CLEANUP_INTERVAL_SECONDS', 900, 86400)
-    SUPPORT_RETENTION = demo_setting('FOAMFIELD_DEMO_SUPPORT_RETENTION_DAYS', 90, 3650) * 86400
-    NEWSLETTER_RETENTION = demo_setting('FOAMFIELD_DEMO_NEWSLETTER_RETENTION_DAYS', 30, 3650) * 86400
+    CLEANUP_INTERVAL = demo_setting('FOAMFIELD_DEMO_CLEANUP_INTERVAL_SECONDS', 900, DAY)
+    SUPPORT_RETENTION = demo_setting('FOAMFIELD_DEMO_SUPPORT_RETENTION_DAYS', 90, 3650) * DAY
+    NEWSLETTER_RETENTION = demo_setting('FOAMFIELD_DEMO_NEWSLETTER_RETENTION_DAYS', 30, 3650) * DAY
 
 def connect():
     db = sqlite3.connect(DB_PATH, timeout=15)
     db.row_factory = sqlite3.Row
     if DEMO:
-        db.execute('PRAGMA secure_delete=ON')
+        try:
+            db.execute('PRAGMA secure_delete=ON')
+        except sqlite3.Error:
+            db.close()
+            raise
     return db
 
 def bind_database_mode(db):
@@ -177,6 +189,10 @@ with closing(connect()) as db, db:
                    ((token_verifier(row['id']), row['id']) for row in legacy_sessions))
     db.executemany("""INSERT OR IGNORE INTO products(id,name,category,series,price,image,description,feature)
                    VALUES (:id,:name,:category,:series,:price,:image,:description,:feature)""", CATALOG)
+    if DEMO:
+        # Update only references to the original bundled illustrations. Keep staff photos and edits.
+        db.executemany('UPDATE products SET image=? WHERE id=? AND image=?',
+                       ((item['image'], item['id'], f"/{item['id']}.webp") for item in CATALOG))
     db.execute("""INSERT OR IGNORE INTO variants(id,product_id,label,sku,price,stock)
                   SELECT id,id,'Standard','FF-' || upper(id),price,? FROM products""", (25 if DEMO else 0,))
     if DEMO:
@@ -265,7 +281,7 @@ def catalog(db, include_archived=False):
             products[row['product_id']]['variants'].append(dict(row))
     for product in products.values():
         packaging = product['id'] + '-packaging.webp'
-        product['gallery'] = [{'url': '/' + packaging, 'label': 'Retail packaging'}] if (PUBLIC / packaging).is_file() else []
+        product['gallery'] = [{'url': '/' + packaging, 'label': 'Retail packaging'}] if public_file(packaging) else []
         active = [variant['price'] for variant in product['variants'] if variant['active']]
         if active:
             product['price'] = min(active)
@@ -283,10 +299,13 @@ def adjust_stock(db, variant_id, change, reason):
         db.execute('INSERT INTO stock_history(variant_id,change,reason) VALUES (?,?,?)', (variant_id, change, reason))
 
 def manage_variant(db, data):
-    db.execute('BEGIN IMMEDIATE')
     product_id = field(data, 'product_id')
+    requested_id = data.get('id')
+    if requested_id not in (None, ''):
+        requested_id = field(data, 'id')
+    db.execute('BEGIN IMMEDIATE')
     require(db.execute('SELECT 1 FROM products WHERE id=?', (product_id,)).fetchone(), 'Product not found.', 404)
-    variant_id = data.get('id') or 'variant-' + secrets.token_hex(10)
+    variant_id = requested_id or 'variant-' + secrets.token_hex(10)
     label, sku = field(data,'label',80), field(data,'sku',80).upper()
     price = data.get('price')
     require(type(price) is int and 0 < price <= 999999, 'Enter a valid price in cents.')
@@ -294,7 +313,7 @@ def manage_variant(db, data):
     change = data.get('change', 0)
     require(type(change) is int and abs(change) <= 100000, 'Enter a valid stock adjustment.')
     try:
-        if data.get('id'):
+        if requested_id:
             updated = db.execute('UPDATE variants SET label=?,sku=?,price=?,active=? WHERE id=? AND product_id=?',
                                  (label, sku, price, active, variant_id, product_id))
             require(updated.rowcount, 'Variant not found.', 404)
@@ -719,9 +738,8 @@ class Handler(BaseHTTPRequestHandler):
                 filename = {'/': 'index.html', '/admin': 'admin.html'}.get(url.path, url.path.removeprefix('/'))
                 if url.path in ('/collections', '/cart', '/checkout', '/confirmation', '/tracking') or re.fullmatch(r'/products/[a-z0-9-]+', url.path):
                     filename = 'shop.html'
-                require(filename in PUBLIC_FILES, 'Page not found.', 404)
-                file = PUBLIC / filename
-                require(file.resolve() == file and file.is_file(), 'Page not found.', 404)
+                file = public_file(filename)
+                require(file, 'Page not found.', 404)
                 if file.suffix == '.html':
                     self.send(200, render_public_html(file), 'text/html; charset=utf-8')
                 else:
@@ -746,7 +764,10 @@ class Handler(BaseHTTPRequestHandler):
         query = urllib.parse.parse_qs(url.query)
         if self.command == 'GET':
             if route == '/api/catalog':
-                return {'products': catalog(db), 'demo': DEMO, 'postcodes': sorted(POSTCODES)}
+                result = {'products': catalog(db), 'demo': DEMO, 'postcodes': sorted(POSTCODES)}
+                if DEMO:
+                    result['retention_days'] = {'support': SUPPORT_RETENTION // DAY, 'newsletter': NEWSLETTER_RETENTION // DAY}
+                return result
             if route == '/api/manage-catalog':
                 require(user and user['role'] == 'admin', 'Dispatcher sign-in required.', 403)
                 history = [dict(row) for row in db.execute('SELECT * FROM stock_history ORDER BY id DESC LIMIT 100')]
@@ -928,6 +949,9 @@ def render_public_html(file):
         if marker in html:
             fragment = (TEMPLATES / f'{name}.html').read_text(encoding='utf-8')
             html = html.replace(marker, fragment.rstrip())
+    announcement = ('Storefront demo <span aria-hidden="true">✦</span> Sample prices and delivery areas' if DEMO else
+                    'Free delivery on orders of $100 or more <span aria-hidden="true">✦</span> Local delivery by our team')
+    html = html.replace('<!-- store-announcement -->', announcement)
     return html.encode('utf-8')
 
 

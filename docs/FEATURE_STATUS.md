@@ -1,33 +1,40 @@
 # FOAMFIELD feature status
 
-Reviewed on 10 December 2026 on `dev/frontend-maintenance`. Status reflects the repository and the isolated demonstration environment. The [frontend QA report](frontend-qa.md), [security review](SECURITY_REVIEW.md) and [data privacy review](DATA_PRIVACY_REVIEW.md) describe the checks and their scope.
+Reviewed on 10 December 2026 for `dev/frontend-maintenance`. Verification refers to the isolated loopback demo and the checks described in the [demo acceptance report](DEMO_ACCEPTANCE_REPORT.md).
 
-**Implemented** means the stated capability exists in the app. **Partially implemented** means a demo, manual or source-level portion exists and the broader requirement is open. **Missing** marks an absent capability. **Unverified** means completion depends on evidence that is still outstanding.
+## Completed and verified in the demo
 
-## Storefront and operations
+| Feature | Verified behavior |
+| --- | --- |
+| Storefront and public navigation | The homepage, collections, product pages, guide and footer dialogs, tracking entry, and public admin sign-in render across Chromium, Firefox and WebKit at three sizes. HTTP checks cover eight served routes and 22 bundled assets. |
+| Catalog, search, comparison, gift guide and gallery | The browser checks cover seeded product links, search and category controls, comparison and gallery images. The demo upgrades known legacy image references, preserves uploaded images and advertises packaging assets that can be served. |
+| Cart navigation and keyboard focus | Adding an item and removing the last item work in the browser. Focus moves to Keep shopping after removal. The catalog and current-page cart work with browser storage writes blocked. |
+| Authentication and read-only tracking | Local invitation-gated customer enrollment, sign-in, session expiry, role boundaries and private tracking responses are covered by defensive checks. The tracking form supports old and current links and offers a retry for an unknown code. |
+| Informational intake and store locator | Support, product registration, workshops, host, dealer, affiliate and warranty forms accept synthetic submissions. Protected staff views control access. Newsletter intake stores an address locally. Store search and directions URL construction are covered with fixtures. |
+| Demo privacy and recovery | Scheduled and startup cleanup apply the configured support and newsletter cutoffs. Tests verify exact cutoffs, retry, rollback, mode isolation, log redaction and recovery with snapshot sessions and invitations invalidated. |
+| Dispatcher media controls | Defensive checks verify authorization, image normalization, archived database photo access and the allowlist for bundled assets. |
 
-| Requirement | Status | Evidence and remaining scope |
-| --- | --- | --- |
-| Storefront, collections, product pages, gallery, search, comparison and gift guide | Implemented | The local storefront renders the seeded catalog. Automated checks cover navigation, catalog controls, gallery, keyboard use, responsive layouts and selected accessibility rules across Chromium, Firefox and WebKit. |
-| Staff catalog, media, variants, SKU inventory and discounts | Implemented | Dispatcher screens and API handlers cover listing edits and archival, image normalization, variants and stock changes at a single stock location. Percentage discounts are available in mock checkout. The defensive checks cover image upload, authorization and archive privacy. |
-| Shopping cart, checkout quote and simulated order/payment lifecycle | Implemented | The app includes cart persistence, server-side pricing and eligibility, mock approval, decline and cancellation, and stock reservation. Current regression coverage includes public pages and read-only order fixtures. End-to-end transaction verification remains open. |
-| Dispatcher queues, local delivery and parcel fulfillment | Partially implemented | Source includes dispatcher queues, driver assignment and delivery-state changes. Manual parcel tracking is available. Carrier labels, live carrier integration and external fulfillment are open. |
-| Returns, refunds, restocking and warranty support | Partially implemented | The app supports return requests, demo refunds and restocking, and warranty intake. Automated replacement or repair logistics and a verified live refund flow are open. |
-| Customer sign-in, order history and tracking | Implemented | Existing accounts can sign in. Account-linked orders and authorized staff have role-specific views. Public bearer links show limited order details. Defensive tests verify ownership boundaries and credential expiry. |
-| Reporting, customer directory and staff audit | Implemented | The dispatcher portal provides order totals, CSV exports, customer emails and recorded staff actions. Export storage and approved audit retention remain operational dependencies. |
-| Product resources, informational pages and store locator | Implemented | Manuals link to the manufacturer. Guide, FAQ, delivery and company content and the staff-managed store directory are present. Browser checks cover navigation and the locator’s rendering of inert text. |
-| Support, product registration, workshops, partner and warranty forms | Partially implemented | The app stores inquiries locally and gives dispatchers a status workflow. Workshops and partners have intake forms. Booking, attendance, partner accounts and commissions are open. |
-| Newsletter intake | Implemented | The app stores signup addresses locally and returns a generic acknowledgement. The demo requires a `.test` address and applies retention. Mailing-list delivery and withdrawal workflows are open. |
-| Demo enrollment and database privacy | Implemented | Local invitations are single-use. The app separates demo and live databases, prunes expired credentials, and enforces configurable support and newsletter retention. A rehearsed restore clears snapshot credentials and reapplies the retention cutoff. |
-| Hosting-level data protection and recovery | Unverified | Hosting encryption, key access, deployed filesystem permissions, proxy logs and snapshot lifecycle require operator evidence. Local ACL and isolated recovery checks are recorded in the privacy review. |
+## Implemented with verification or broader workflow still open
 
-## Outstanding commercial requirements
+| Feature | Repository capability and remaining evidence |
+| --- | --- |
+| Staff catalog editor, variants, stock and discount screens | Source includes listing edits, inventory at one stock location, stock history and mock discount codes. The full authenticated administration flows still need end-to-end coverage. |
+| Checkout quote and simulated orders | Server-side pricing, eligibility, simulated payment outcomes and stock reservation are implemented. This acceptance review covers public navigation and read-only fixtures. Transactional checkout coverage is open. |
+| Dispatcher queues, local delivery, parcels, returns and refunds | Source includes manual dispatch, parcel tracking, return intake, demo refunds and restocking. End-to-end transactional verification, carrier labels, external fulfillment and repair or replacement logistics remain open. |
+| Reporting, customer directory and audit | Staff views include transaction totals, CSV export, customer accounts and recorded actions. Report accuracy and export workflows still need end-to-end verification. Export storage and audit retention require operator controls. |
+| Workshops, partner inquiries and newsletters | Intake is verified in the demo. Booking, attendance, partner accounts, commissions, mailing-list delivery and withdrawal workflows remain open. |
+| Employee management | Dispatcher and driver roles and delivery assignment exist. Comprehensive onboarding, offboarding, permission management, credential administration and scheduling are missing. |
+| Public customer registration | Local invitation-gated enrollment is verified. Public registration still needs mailbox verification, abuse controls and an approved self-service process. |
+| Payment integration verification | Stripe checkout, webhook and refund handlers exist in source. A merchant-approved test account, HTTPS webhook and end-to-end evidence for checkout, refunds, receipts and reconciliation are outstanding. |
 
-| Requirement | Status | Remaining work or dependency |
-| --- | --- | --- |
-| Amazon Multi-Channel Fulfilment (MCF) | Missing | Define and implement order and SKU mapping, submission, tracking, cancellations, error handling and reconciliation. Requires an eligible Amazon account, provider access and approved test configuration. |
-| Comprehensive employee management | Partially implemented | Dispatcher and driver roles and assignment provide a starting point. Employee onboarding and offboarding, permission management, credential administration and scheduling remain open. |
-| Automated email notifications | Missing | Requires a mail provider, verified sender, delivery configuration and a reviewed event, consent and retention design. The local newsletter and inquiry stores provide intake only. |
-| Public customer registration | Partially implemented | Local invitation-gated demo enrollment works. Live public signup is disabled. Mailbox verification, abuse controls and a reviewed self-service flow are outstanding. |
-| Payment integration verification | Unverified | Stripe checkout, webhook and refund handlers are present in source. Merchant-approved test credentials, an HTTPS webhook and end-to-end evidence for checkout, refunds, receipts and reconciliation are outstanding. |
-| External provider eligibility and approval | Unverified | Merchant and fulfillment eligibility, account approval, operating terms and permissions require current confirmation from the selected providers. |
+## Missing commercial capabilities and external dependencies
+
+| Requirement | Status and dependency |
+| --- | --- |
+| Amazon Multi-Channel Fulfilment (MCF) | Missing. Order and SKU mapping, submission, tracking, cancellations, error handling and reconciliation depend on an eligible Amazon account, provider approval and an approved test setup. |
+| Automated email notifications | Missing. A mail provider, verified sender and approved event, consent and retention design are needed. |
+| External provider eligibility and approval | Unverified. The selected providers must confirm merchant and fulfillment eligibility, account approval, operating terms and permissions. |
+| Image reuse and commercial publication | Unverified. Manufacturer-source credit is recorded. Rights for the bundled product and packaging images and provenance for the illustrative assets require operator evidence. |
+| Hosting-level data protection and recovery | Unverified. Hosting and backup operators must verify encryption, key access, filesystem permissions, proxy and log handling and snapshot expiry. |
+
+The production privacy gaps also include tracking-token revocation, broader retention and deletion, and reconciliation of changes after a snapshot. [Data privacy review](DATA_PRIVACY_REVIEW.md) · [Security review](SECURITY_REVIEW.md)

@@ -1,6 +1,6 @@
 # Foam Field
 
-An independent Nerf toy storefront built with Python 3.12, SQLite and browser JavaScript. The catalog uses sample AUD pricing and Hasbro product photos. The hero image is illustrative. Local delivery is configured for six sample Sydney postcodes.
+A foam-dart toy storefront demo built with Python 3.12, SQLite and browser JavaScript. It uses sample AUD prices, stock and delivery options for six Sydney postcodes. Nerf is a Hasbro trademark. Main catalog photos are credited to Hasbro, and the banner image is illustrative. [Demo acceptance and image provenance](docs/DEMO_ACCEPTANCE_REPORT.md#catalog-and-image-provenance)
 
 ## Project structure
 
@@ -14,7 +14,7 @@ An independent Nerf toy storefront built with Python 3.12, SQLite and browser Ja
 | `checks/` and `playwright.config.mjs` | Local static and browser checks |
 | `requirements.txt` and `package-lock.json` | Pinned Python runtime dependency and locked Node development dependencies |
 
-The browser loads product images from the catalog and picks up retail packaging images by product ID. The current demo catalog uses the `*-hasbro.webp` product photos. Four older images remain available because an existing SQLite database may still reference their paths.
+The browser loads product images from the catalog and picks up approved packaging images by product ID. On startup, the demo replaces references to the four original product illustrations with the corresponding `*-hasbro.webp` catalog photos and preserves staff-uploaded photos and edited listing text. The original files remain available for legacy links.
 
 ## Preview
 
@@ -49,7 +49,7 @@ The demo removes expired sessions and invitations and ages out support inquiries
 | `FOAMFIELD_DEMO_SUPPORT_RETENTION_DAYS` | `90` | `1`–`3650` days |
 | `FOAMFIELD_DEMO_NEWSLETTER_RETENTION_DAYS` | `30` | `1`–`3650` days |
 
-Keep demo snapshots separate from live data and outside `public/`. Create a consistent snapshot with the SQLite backup API, then restrict access to the service account and authorized operators. For a synthetic restore, with `DEMO_MODE=1`, run `python -m checks.demo_restore work/backups/demo.sqlite3 work/restored/demo.sqlite3`. Create the private destination directory first. The command requires a filesystem with hard-link support and a new destination file. It verifies the demo marker and snapshot integrity, then clears all captured sessions and invitations before publishing the restored file. Start the demo with `DATABASE_PATH` set to the restored file and the intended retention settings. Startup reapplies the retention cutoff before the server accepts requests. Operators manage directory permissions, encryption, backup expiry and reconciliation of records deleted after a snapshot was taken. See the [data privacy review](docs/DATA_PRIVACY_REVIEW.md#sqlite-and-backup-controls) for the current limits.
+Keep demo snapshots separate from live data and outside `public/`. Create a consistent snapshot with the SQLite backup API, then restrict access to the service account and authorized operators. For a synthetic restore, with `DEMO_MODE=1`, run `python -m checks.demo_restore work/backups/demo.sqlite3 work/restored/demo.sqlite3`. Create the private destination directory first. The command requires hard-link support and a destination filename with no existing SQLite database, WAL, shared-memory or rollback-journal files. It verifies the demo marker and snapshot integrity, then clears all captured sessions and invitations before publishing the restored file. Start the demo with `DATABASE_PATH` set to the restored file and the intended retention settings. Startup reapplies the retention cutoff before the server accepts requests. Operators manage directory permissions, encryption, backup expiry and reconciliation of records deleted after a snapshot was taken. [Data privacy review](docs/DATA_PRIVACY_REVIEW.md#sqlite-and-backup-controls)
 
 1. Add a toy to the cart and choose local employee delivery with postcode `2000`.
 2. Try a declined payment, then approve it and keep the private tracking link. You can also cancel and return to your saved cart. No payment credentials are required.
@@ -87,7 +87,7 @@ The main navigation, footer, collections and linked public pages on [TASER.com](
 | Training and trainer resources | Workshop requests and host applications. No booking calendar or attendance system. |
 | Find a store | Staff-managed store directory with postcode and suburb search, opening hours and directions. Starts empty until staff publish locations. |
 | Dealer, affiliate and restricted external purchasing programmes | Staff-reviewed retail and affiliate inquiries. Partner accounts, commission tracking and external purchase programmes are outside this preview. |
-| Weapon-specific eligibility and services | Foam Field sells Nerf toys and uses postcode delivery eligibility and toy support workflows. |
+| Eligibility and support | The Foam Field demo uses postcode delivery eligibility and local toy support intake. |
 
 The audit covers public navigation and features. The reference site's private checkout configuration, partner systems and internal operations are not available for inspection.
 
@@ -125,7 +125,7 @@ In Windows PowerShell, use the `npm.cmd` and `npx.cmd` equivalents if script exe
 
 The [cross-browser QA report](docs/frontend-qa.md) records the latest test results, GitHub Actions run and coverage limits.
 
-See the [security review](docs/SECURITY_REVIEW.md), [data privacy review](docs/DATA_PRIVACY_REVIEW.md) and [feature status](docs/FEATURE_STATUS.md) for the defensive assessment and current scope. Add reviewed static storefront assets to `PUBLIC_FILES` in `server.py` when adding them to `public/`.
+The [demo acceptance report](docs/DEMO_ACCEPTANCE_REPORT.md), [feature status](docs/FEATURE_STATUS.md), [security review](docs/SECURITY_REVIEW.md) and [data privacy review](docs/DATA_PRIVACY_REVIEW.md) record current coverage and limits. Add reviewed static storefront assets to `PUBLIC_FILES` in `server.py` when adding them to `public/`.
 
 Review dependency changes separately. Update the Pillow pin in `requirements.txt` and verify it in a fresh Python environment. For Node tooling changes, update the relevant dev dependency in `package.json` and commit its lockfile update together.
 

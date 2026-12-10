@@ -14,7 +14,7 @@
       <section class="hero">
         <div class="hero-photo"></div>
         <div class="wrap hero-content">
-          <p class="eyebrow"><i></i> THE NERF SHOP</p>
+          <p class="eyebrow"><i></i> FOAM DART STOREFRONT</p>
           <h1>GEAR UP.<br /><em>GAME ON.</em></h1>
           <p class="intro">
             Nerf blasters, foam darts and gear for your next backyard game.
@@ -97,10 +97,10 @@
       <section class="newsletter">
         <div class="wrap">
           <div>
-            <h2>Get Foam Field updates</h2>
-            <p>
-              Sign-ups are stored locally. Use a fictional .test email in the
-              demo.
+            <h2>Newsletter signup</h2>
+            <p id="subscribe-help">
+              The demo saves signups locally without sending email. Use a
+              fictional .test email.
             </p>
           </div>
           <form id="subscribe" method="post" action="/api/subscribe">
@@ -109,6 +109,7 @@
               id="subscribeEmail"
               type="email"
               autocomplete="email"
+              aria-describedby="subscribe-help"
               name="email"
               required
               placeholder="Email address"

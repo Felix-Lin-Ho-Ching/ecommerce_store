@@ -17,7 +17,7 @@ async function api(route, data) {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data)
   });
   const payload = await result.json();
-  if (!result.ok) throw new Error(payload.error);
+  if (!result.ok) throw Object.assign(new Error(payload.error), { status: result.status });
   return payload;
 }
 function toast(message) {
@@ -43,7 +43,9 @@ function input(label, name, type = 'text', extra = '') {
   return '<label>' + label + '<input name="' + name + '" type="' + type + '" required ' + extra + '></label>';
 }
 function saveCart() {
-  localStorage.setItem('foam-cart', JSON.stringify(cart));
+  try { localStorage.setItem('foam-cart', JSON.stringify(cart)); } catch {
+    // Storage may be blocked. Keep the cart usable on this page.
+  }
   const count = document.querySelector('#count');
   if (count) count.textContent = Object.values(cart).reduce((sum, qty) => sum + qty, 0);
 }
@@ -100,18 +102,6 @@ function renderProducts() {
     button.setAttribute('aria-pressed', String(button.dataset.filter === filter));
   });
 }
-function productDetails(id) {
-  const product = products.find(item => item.id === id);
-  if (!product) return;
-  const options = offers(product);
-  const stocked = options.some(item => item.stock > 0);
-  show(product.name, '<img class="detail-image" src="' + escape(product.image) + '" alt="' + escape(product.name) + '"><p>' +
-    escape(product.description) + '</p><p class="muted">Check age guidance on the packaging before play.</p>' +
-    (stocked ? form('add-variant', '<label>Option<select name="variant">' + options.map(item =>
-      '<option value="' + escape(item.id) + '"' + (item.stock ? '' : ' disabled') + '>' + escape(item.label) + ' · ' +
-      money(item.price) + (item.stock ? ' · ' + item.stock + ' available' : ' · Sold out') + '</option>').join('') +
-      '</select></label>', 'Add to cart') : '<p>Sold out</p>'));
-}
 const cartLines = () => availableOffers().filter(product => cart[product.id]);
 const cartTotal = () => cartLines().reduce((sum, product) => sum + cart[product.id] * product.price, 0);
 function cartView() {
@@ -155,10 +145,21 @@ function orderDetails(order, staff = false) {
       '<li>' + escape(event.event) + ' · ' + escape(dates.format(new Date(event.created.replace(' ', 'T') + 'Z'))) +
       ' Sydney time</li>').join('') + '</ul></details></div>';
 }
+const validTrackingCode = code => typeof code === 'string' && code.length === 32 && /^[A-Za-z0-9_-]+$/.test(code);
 function parseTracking(value) {
-  try { return new URL(value).searchParams.get('track') || value; } catch { return value; }
+  const input = value.trim();
+  if (validTrackingCode(input)) return input;
+  let code;
+  try {
+    const { searchParams } = new URL(input, location.origin);
+    code = searchParams.get('token') || searchParams.get('track');
+  } catch {}
+  if (validTrackingCode(code)) return code;
+  throw new Error('Enter a valid tracking link or code.');
 }
+const trackingPath = token => '/tracking?token=' + encodeURIComponent(token);
 async function track(token, clearPaidCart = false) {
+  if (!validTrackingCode(token)) throw new Error('Enter a valid tracking link or code.');
   const order = await api('track?token=' + encodeURIComponent(token));
   currentTrack = token;
   if (clearPaidCart && order.payment === 'paid' && sessionStorage.getItem('foam-checkout') === token) {
@@ -166,7 +167,7 @@ async function track(token, clearPaidCart = false) {
     saveCart();
     sessionStorage.removeItem('foam-checkout');
   }
-  const link = location.origin + '/?track=' + encodeURIComponent(token);
+  const link = location.origin + trackingPath(token);
   show('Track your order', orderDetails(order) +
     '<p><label>Private tracking link<input class="field" readonly value="' + escape(link) + '"></label></p>' +
     (order.payment === 'pending' ? '<p>Payment confirmation may take a moment.</p><button class="secondary" data-refresh>Refresh status</button>' : '') +
@@ -300,33 +301,17 @@ const information = {
     </p>`],
   about: ['About Foam Field', `
     <p>
-      Foam Field is an independent Nerf toy storefront with a catalog of foam-dart toys and gear,
-      parcel shipping and employee delivery in eligible areas.
-    </p>`],
-  privacy: ['Privacy in the preview', `
-    <p>
-      Use fictional details in the demo. Foam Field stores account emails and password hashes, order and
-      delivery details, newsletter emails, and inquiry emails and messages in its local database.
-      Staff use submissions to respond to requests and manage the storefront.
-    </p>
-    <p>
-      The browser keeps the cart locally, uses a session cookie for sign-in, and temporarily saves a checkout
-      tracking code in the tab. Anyone with a tracking link can see order status. Sign in to the account
-      used for checkout to see recorded delivery details. Share tracking links only with people who need them.
-    </p>
-    <p>
-      The sign-in session expires after 24 hours. Demo support inquiries and newsletter signups are removed
-      from the active database after the operator's configured retention period. The defaults are 90 days
-      for support inquiries and 30 days for newsletter signups. The operator can reset the demo database.
+      Foam Field is a storefront demonstration for Nerf foam-dart toys and accessories.
+      Prices, stock, parcel shipping and local delivery are examples. Nerf is a Hasbro trademark.
     </p>`],
   workshops: ['Play workshops', `
-    <p>Ask about a supervised foam-dart play session or apply to host one in your community.</p>
+    <p>Try the forms for requesting a workshop or applying to host one. Submissions are saved locally.</p>
     <div class="row">
       <button type="button" class="button" data-view="workshop">Request a workshop</button>
       <button type="button" class="secondary" data-view="host">Apply to host</button>
     </div>`],
   partners: ['Retail and affiliate partners', `
-    <p>Tell us about your business or the audience you serve. Dispatch reviews each inquiry.</p>
+    <p>Try the retail or affiliate inquiry form. The demo saves submissions for review in the staff portal.</p>
     <div class="row">
       <button type="button" class="button" data-view="dealer">Retail partner inquiry</button>
       <button type="button" class="secondary" data-view="affiliate">Affiliate inquiry</button>
@@ -355,6 +340,27 @@ const information = {
       <button type="button" class="secondary" data-view="support">Contact the shop</button>
     </p>`],
 };
+function showPrivacy() {
+  const days = count => `${count} ${count === 1 ? 'day' : 'days'}`;
+  const retention = config.demo ? `<p>
+    Use fictional details. Newsletter signups are saved locally without sending email.
+  </p><p>
+    The demo removes expired sessions and invitations during cleanup. Support inquiries and their status records
+    are eligible for cleanup ${days(config.retention_days.support)} from submission, including open inquiries.
+    Newsletter records are eligible ${days(config.retention_days.newsletter)} from signup, or from upgrade when an
+    older record has no signup date. Cleanup runs periodically while the demo is running and again at startup.
+    Accounts, orders and other inquiry types stay in the active database until the operator removes them or resets
+    the demo. Backups are managed separately.
+  </p>` : '<p>Stripe hosts card entry and receives the receipt email at checkout.</p>';
+  show('Privacy in the preview', `<p>
+    Foam Field stores account emails, password hashes, order and delivery details, newsletter emails,
+    and inquiry emails and messages in its local database. Staff can review inquiries.
+  </p>` + retention + `<p>
+    The browser keeps the cart locally, uses a session cookie for sign-in, and temporarily saves a checkout
+    tracking code in the tab. Sign-in sessions expire after 24 hours. Anyone with a tracking link can see order
+    status. Sign in to the account used for checkout to see recorded delivery details.
+  </p><p>Opening Directions sends the listed store address and postcode to Google Maps.</p>`);
+}
 const inquiries = {
   support: ['Contact the shop', 'How can we help?', 'Send request'],
   register: ['Register a product', 'Product name and order number', 'Register product'],
@@ -414,12 +420,16 @@ async function view(name) {
           escape(product.id) + '">' + escape(product.name) + '</button><b>' + money(product.price) + '</b></div>').join(''));
     case 'checkout': return checkoutView();
     case 'account': case 'staff': return account(name);
+    case 'privacy':
+      if (!config.products) await loadCatalog();
+      return showPrivacy();
     case 'track':
       return show('Track your order', '<p>Enter the private tracking link or code from your order confirmation.</p>' +
         form('track', input('Tracking link or code', 'token'), 'Track order'));
     case 'shipping':
       if (!config.postcodes) await loadCatalog();
       return show('Shipping & local delivery',
+        (config.demo ? '<p>These are sample delivery options and prices for the demo.</p>' : '') +
         '<p>Choose parcel shipping or employee delivery at checkout. Dispatch assigns eligible local orders to a driver. ' +
         'Shipment status appears after staff record the shipment.</p><p>Delivery costs $5.95 locally or $9.95 by parcel. ' +
         'Delivery is free on orders of $100 or more.</p>' +
@@ -429,10 +439,6 @@ async function view(name) {
       return show('Request a return', '<p>Use the private tracking link for your delivered order. The dispatch team reviews the request and records any refund.</p>' +
         form('return', input('Tracking link or code', 'token', 'text', 'value="' + escape(currentTrack) + '"') +
           '<label>Reason<textarea required maxlength="500" name="reason"></textarea></label>', 'Submit request'));
-    case 'search':
-      show('Search the shop', '<label class="sr-only" for="search">Search products</label><p><input id="search" class="field" type="search" placeholder="Search blasters and gear"></p><div id="matches"></div>');
-      document.querySelector('#search').focus();
-      return search('');
     case 'compare':
       if (!config.products) await loadCatalog();
       return show('Compare blasters', `
@@ -449,11 +455,6 @@ async function view(name) {
           </tbody>
         </table>`);
   }
-}
-function search(text) {
-  const matches = products.filter(product => [product.name, product.category, product.description].join(' ').toLowerCase().includes(text.toLowerCase().trim()));
-  document.querySelector('#matches').innerHTML = matches.length ? matches.map(product => '<div class="entry row spread"><button class="name" data-product="' +
-    escape(product.id) + '">' + escape(product.name) + '</button><strong>' + money(product.price) + '</strong></div>').join('') : '<p>No products found.</p>';
 }
 document.addEventListener('click', async event => {
   const button = event.target.closest('button');
@@ -481,12 +482,9 @@ document.addEventListener('click', async event => {
     if (data.qty) { changeCart(data.qty.slice(1), data.qty[0] === '+' ? 1 : -1); return cartView(); }
     if ('auth' in data) { authMode = authMode === 'signup' ? 'login' : 'signup'; return renderAuth('account'); }
     if ('logout' in data) { await api('logout', {}); return dialog.close(); }
-    if (data.track) return location.assign('/tracking?token=' + encodeURIComponent(data.track));
+    if (data.track) return location.assign(trackingPath(data.track));
     if ('refresh' in data) return await track(currentTrack, query.has('track'));
   } catch (error) { show('Something went wrong', '<p class="error">' + escape(error.message) + '</p>'); }
-});
-document.addEventListener('input', event => {
-  if (event.target.id === 'search') search(event.target.value);
 });
 document.addEventListener('submit', async event => {
   const target = event.target;
@@ -500,11 +498,7 @@ document.addEventListener('submit', async event => {
   buttons.forEach(button => { button.disabled = true; });
   output.textContent = '';
   try {
-    if (kind === 'add-variant') {
-      if (!changeCart(data.variant, 1)) throw new Error('No more units available.');
-      dialog.close();
-      toast('Added to your cart');
-    } else if (kind === 'checkout') {
+    if (kind === 'checkout') {
       const result = await api(kind, { ...data, items: cart });
       sessionStorage.setItem('foam-checkout', result.tracking);
       location.assign(result.url);
@@ -552,7 +546,7 @@ document.addEventListener('submit', async event => {
     } else if (kind === 'subscribe') {
       await api(kind, data);
       target.reset();
-      output.textContent = 'You’re signed up.';
+      output.textContent = config.demo ? 'Demo signup saved.' : 'You’re signed up.';
     } else {
       const result = await api(kind, data);
       show('Request received', '<p>Your reference is <b>' + escape(result.id) + '</b>.</p>');

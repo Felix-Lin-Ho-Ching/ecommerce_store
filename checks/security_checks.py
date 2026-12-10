@@ -318,6 +318,9 @@ class SecurityChecks(unittest.TestCase):
         payload = {'id': 'commander', 'action': 'add', 'label': 'Synthetic test photo'}
         self.assertEqual(self.request('/api/manage-gallery', {**payload, 'photo': photo})[0], 403)
         self.assertEqual(self.request('/api/manage-gallery', {**payload, 'photo': invalid}, cookie=admin)[0], 400)
+        variant = {'id': ['commander'], 'product_id': 'commander', 'label': 'Standard',
+                   'sku': 'FF-COMMANDER', 'price': 2495, 'active': True}
+        self.assertEqual(self.request('/api/manage-variant', variant, cookie=admin)[0], 400)
         self.assertEqual(self.request('/api/manage-gallery', {**payload, 'photo': photo}, cookie=admin)[0], 200)
         with closing(self.app.connect()) as db, db:
             gallery = db.execute('SELECT id,photo FROM gallery WHERE label=?', (payload['label'],)).fetchone()
@@ -342,6 +345,12 @@ class SecurityChecks(unittest.TestCase):
             status, headers, _ = self.request(path, cookie=admin)
             self.assertEqual(status, 200)
             self.assertEqual(headers['cache-control'], 'no-store')
+        unreviewed = self.app.PUBLIC / 'private-fixture-packaging.webp'
+        unreviewed.write_bytes(body)
+        status, _, data = self.request('/api/manage-catalog', cookie=admin)
+        self.assertEqual(status, 200)
+        self.assert_absent(data, (unreviewed.name,))
+        self.assertEqual(self.request('/' + unreviewed.name)[0], 404)
 
     def test_database_mode_marker_and_legacy_opt_in(self):
         with closing(self.app.connect()) as db:
@@ -362,10 +371,17 @@ class SecurityChecks(unittest.TestCase):
         self.assertIn('Legacy database has no mode marker', unclassified.stderr)
         classified = self.import_demo(legacy_path, FOAMFIELD_LEGACY_DATABASE_MODE='demo')
         self.assertEqual(classified.returncode, 0, classified.stderr)
+        with closing(sqlite3.connect(legacy_path)) as db, db:
+            db.execute("UPDATE products SET image='/commander.webp',description='Staff-edited copy' WHERE id='commander'")
+            db.execute("UPDATE products SET image='/product-photos/eaglepoint/edited.webp' WHERE id='eaglepoint'")
         self.assertEqual(self.import_demo(legacy_path).returncode, 0)
         with closing(sqlite3.connect(legacy_path)) as db:
             self.assertEqual(db.execute('SELECT mode FROM instance_mode WHERE id=1').fetchone()[0], 'demo')
             self.assertEqual(db.execute('SELECT email FROM subscriptions').fetchone()[0], 'legacy@fixture.test')
+            self.assertEqual(db.execute("SELECT image,description FROM products WHERE id='commander'").fetchone(),
+                             ('/commander-hasbro.webp', 'Staff-edited copy'))
+            self.assertEqual(db.execute("SELECT image FROM products WHERE id='eaglepoint'").fetchone()[0],
+                             '/product-photos/eaglepoint/edited.webp')
 
     def test_startup_migrates_active_legacy_sessions_and_prunes_expired_rows(self):
         path = self.directory / 'legacy-sessions.sqlite3'
@@ -489,6 +505,11 @@ class SecurityChecks(unittest.TestCase):
                 self.assertEqual(db.execute(f'SELECT count(*) FROM {table}').fetchone()[0], 1)
 
     def test_idle_demo_cleanup_retries_and_omits_private_details_from_logs(self):
+        with patch.object(self.app.sqlite3, 'connect') as connect:
+            connect.return_value.execute.side_effect = sqlite3.OperationalError('Synthetic setup failure')
+            with self.assertRaises(sqlite3.OperationalError):
+                self.app.connect()
+            connect.return_value.close.assert_called_once_with()
         path = self.directory / 'idle-cleanup.sqlite3'
         self.assertEqual(self.import_demo(path).returncode, 0)
         with closing(sqlite3.connect(path)) as db, db:
@@ -554,6 +575,11 @@ class SecurityChecks(unittest.TestCase):
         with closing(sqlite3.connect(path)) as db:
             self.assertEqual(db.execute('SELECT email,created FROM subscriptions').fetchall(), [(email, created - 30)])
             self.assertEqual(db.execute('SELECT id FROM requests').fetchall(), [('newer',)])
+        with (patch.object(self.app, 'SUPPORT_RETENTION', 2 * 86400),
+              patch.object(self.app, 'NEWSLETTER_RETENTION', 4 * 86400)):
+            status, _, payload = self.request('/api/catalog')
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(payload)['retention_days'], {'support': 2, 'newsletter': 4})
 
     def test_invalid_demo_retention_configuration_reports_only_the_setting_name(self):
         for key, value in (
@@ -636,6 +662,15 @@ class SecurityChecks(unittest.TestCase):
         self.assert_absent((result.stdout + result.stderr).encode(), (email, active_session, expired_session, active_invite, expired_invite))
         self.assertTrue(original == backup_path.read_bytes(), 'The source snapshot changed')
         self.assertIn('new destination', restore(restored_path).stderr)
+        for suffix in ('-wal', '-shm', '-journal'):
+            sidecar = rejected_path.with_name(rejected_path.name + suffix)
+            sidecar.write_bytes(b'Synthetic leftover SQLite sidecar')
+            try:
+                self.assertIn('sidecar', restore(rejected_path).stderr)
+                self.assertFalse(rejected_path.exists())
+                self.assertEqual(sidecar.read_bytes(), b'Synthetic leftover SQLite sidecar')
+            finally:
+                sidecar.unlink()
         self.assertIn('only in demo mode', restore(rejected_path, DEMO_MODE='0').stderr)
         self.assertIn('outside the public directory', restore(ROOT / 'public' / rejected_path.name).stderr)
         with closing(sqlite3.connect(source_path)) as db, db:

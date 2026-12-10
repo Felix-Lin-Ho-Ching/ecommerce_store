@@ -103,8 +103,8 @@ function cartPage() {
     (lines.length ? '<div class="shop-columns"><section class="shop-box" aria-label="Cart items">' + lines.map(item =>
       '<div class="shop-cart-item"><div><strong>' + escape(item.name) + '</strong><p>' + money(item.price) +
       ' each · ' + item.stock + ' available</p></div><div class="row"><button class="secondary" data-cart-change="-1" data-id="' +
-      escape(item.id) + '" aria-label="Decrease quantity">−</button><strong>' + cart[item.id] + '</strong><button class="secondary" data-cart-change="1" data-id="' +
-      escape(item.id) + '" aria-label="Increase quantity">+</button></div></div>').join('') + '</section><aside class="shop-box shop-side"><h2>Summary</h2>' +
+      escape(item.id) + '" aria-label="Decrease quantity for ' + escape(item.name) + '">−</button><strong>' + cart[item.id] + '</strong><button class="secondary" data-cart-change="1" data-id="' +
+      escape(item.id) + '" aria-label="Increase quantity for ' + escape(item.name) + '">+</button></div></div>').join('') + '</section><aside class="shop-box shop-side"><h2>Summary</h2>' +
       priceRow('Subtotal',cartTotal()) + '<p>Delivery and discounts are calculated at checkout.</p><a class="button" href="/checkout">Checkout →</a></aside></div>'
       : '<p>Your cart is empty.</p><a class="button" href="/collections">Keep shopping</a>');
 }
@@ -147,20 +147,28 @@ async function checkoutPage() {
     page.querySelector('#quote').innerHTML = '<h2>Order summary</h2><p>Details changed. Review your order again.</p>';
   });
 }
+function trackingForm(message = '') {
+  page.innerHTML = crumb('Tracking') + '<h1>Track your order</h1><p>Use the private tracking link or code from checkout.</p>' +
+    routeForm('tracking',input('Tracking code or link','token'),'Track order');
+  page.querySelector('output').textContent = message;
+}
 async function statusPage(confirming) {
-  if (!orderToken) {
-    page.innerHTML = crumb('Tracking') + '<h1>Track your order</h1><p>Use the private tracking link or code from checkout.</p>' +
-      routeForm('tracking',input('Tracking code or link','token'),'Track order');
-    return;
+  if (!orderToken) return trackingForm();
+  if (!validTrackingCode(orderToken)) return trackingForm('Enter a valid tracking link or code.');
+  let order;
+  try {
+    order = await api('track?token=' + encodeURIComponent(orderToken));
+  } catch (error) {
+    if (error.status !== 404) throw error;
+    return trackingForm(error.message);
   }
-  const order = await api('track?token=' + encodeURIComponent(orderToken));
   currentTrack = orderToken;
   if (confirming && order.payment === 'paid' && sessionStorage.getItem('foam-checkout') === orderToken) {
     cart = {};
     saveCart();
     sessionStorage.removeItem('foam-checkout');
   }
-  const tracking = '/tracking?token=' + encodeURIComponent(orderToken);
+  const tracking = trackingPath(orderToken);
   const title = confirming && order.payment === 'paid' ? 'Order confirmed' : 'Track your order';
   page.innerHTML = crumb(title) + '<h1>' + title + '</h1><div class="shop-columns"><section class="shop-box">' +
     orderDetails(order) + (confirming ? '<a class="button" href="' + tracking + '">Track order</a>' :
@@ -189,12 +197,12 @@ page.addEventListener('click', event => {
     page.querySelectorAll('[data-photo]').forEach(item => item.setAttribute('aria-pressed',String(item === button)));
   }
   if (button.dataset.cartChange) {
-    const label = button.getAttribute('aria-label');
-    if (!changeCart(button.dataset.id,Number(button.dataset.cartChange))) toast('No more units available');
-    const itemId = button.dataset.id;
+    const { id, cartChange } = button.dataset;
+    if (!changeCart(id,Number(cartChange))) toast('No more units available');
     cartPage();
-    Array.from(page.querySelectorAll('[data-cart-change]')).find(item =>
-      item.dataset.id === itemId && item.getAttribute('aria-label') === label)?.focus();
+    const controls = Array.from(page.querySelectorAll('[data-cart-change]'));
+    const sameControl = controls.find(item => item.dataset.id === id && item.dataset.cartChange === cartChange);
+    (sameControl || controls[0] || page.querySelector('a[href="/collections"]'))?.focus();
   }
 });
 page.addEventListener('submit', async event => {
@@ -211,10 +219,7 @@ page.addEventListener('submit', async event => {
       output.classList.remove('error');
       output.textContent = 'Added to your cart.';
     } else if (kind === 'tracking') {
-      const raw = data.token.trim();
-      let code = parseTracking(raw);
-      try { code = new URL(raw).searchParams.get('token') || code; } catch {}
-      location.assign('/tracking?token=' + encodeURIComponent(code));
+      location.assign(trackingPath(parseTracking(data.token)));
     } else if (kind === 'review') {
       const payload = {...data,items:cart,address:[data.street,data.suburb,data.state].join(', ')};
       const quote = await api('checkout-quote',payload);
