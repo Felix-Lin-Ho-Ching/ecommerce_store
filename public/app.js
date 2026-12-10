@@ -315,8 +315,9 @@ const information = {
       used for checkout to see recorded delivery details. Share tracking links only with people who need them.
     </p>
     <p>
-      The sign-in session expires after 24 hours. The app has no automatic deletion schedule for demo form
-      submissions or order records. The local demo operator can reset the demo database to remove its records.
+      The sign-in session expires after 24 hours. Demo support inquiries and newsletter signups are removed
+      from the active database after the operator's configured retention period. The defaults are 90 days
+      for support inquiries and 30 days for newsletter signups. The operator can reset the demo database.
     </p>`],
   workshops: ['Play workshops', `
     <p>Ask about a supervised foam-dart play session or apply to host one in your community.</p>
@@ -397,7 +398,7 @@ async function view(name) {
   if (information[name]) return show(...information[name]);
   if (inquiries[name]) {
     const [title, label, submit] = inquiries[name];
-    return show(title, '<p>Staff can review your email and message. In the demo, use fictional details. Leave passwords and payment details out of your message.</p>' +
+    return show(title, '<p>Staff can review your email and message. In the demo, use a fictional .test email and fictional details. Leave passwords and payment details out of your message.</p>' +
       form(name, input('Email', 'email', 'email') + '<label>' + label +
       '<textarea required maxlength="1000" name="detail"></textarea></label>', submit));
   }

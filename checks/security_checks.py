@@ -14,7 +14,8 @@ import sqlite3
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
-from threading import Thread
+from threading import Event, Thread
+import time
 import unittest
 from unittest.mock import patch
 from urllib.parse import urlencode
@@ -27,6 +28,8 @@ ENV = (
     'ADMIN_EMAIL', 'ADMIN_PASSWORD', 'DRIVER_EMAIL', 'DRIVER_PASSWORD', 'DRIVER_ACCOUNTS_JSON',
     'STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET', 'PUBLIC_URL', 'LOCAL_POSTCODES',
     'FOAMFIELD_LEGACY_DATABASE_MODE',
+    'FOAMFIELD_DEMO_CLEANUP_INTERVAL_SECONDS', 'FOAMFIELD_DEMO_SUPPORT_RETENTION_DAYS',
+    'FOAMFIELD_DEMO_NEWSLETTER_RETENTION_DAYS',
 )
 EMAIL = 'violet.example@customer.test'
 PASSWORD = 'fixture-' + secrets.token_hex(16)
@@ -419,6 +422,244 @@ class SecurityChecks(unittest.TestCase):
         self.assertEqual(rejected.returncode, 1)
         self.assertIn('outside the public directory', rejected.stderr)
         self.assertFalse(public_database.exists())
+
+    def test_demo_cleanup_keeps_new_and_unrelated_records_across_repeated_runs(self):
+        path = self.directory / 'retention-boundaries.sqlite3'
+        self.assertEqual(self.import_demo(path).returncode, 0)
+        now = int(time.time())
+        support_cutoff = now - self.app.SUPPORT_RETENTION
+        newsletter_cutoff = now - self.app.NEWSLETTER_RETENTION
+        cases = (('before', -1), ('equal', 0), ('after', 1))
+        with patch.object(self.app, 'DB_PATH', path), closing(self.app.connect()) as db:
+            self.assertEqual(db.execute('PRAGMA secure_delete').fetchone()[0], 1)
+            with db:
+                for label, offset in cases:
+                    email = label + '@retention.fixture.test'
+                    db.execute('INSERT INTO sessions VALUES (?,?,?)', (label, 1, now + offset))
+                    db.execute('INSERT INTO signup_invites VALUES (?,?,?)', (email, label, now + offset))
+                    db.execute('INSERT INTO subscriptions VALUES (?,?)', (email, newsletter_cutoff + offset))
+                    db.execute("INSERT INTO requests VALUES (?,'support',?,?,datetime(?,'unixepoch'))",
+                               (label, email, REQUEST_DETAIL, support_cutoff + offset))
+                    db.execute('INSERT INTO request_updates VALUES (?,?)',
+                               (label, 'Closed' if offset == 0 else 'In review'))
+                db.execute("INSERT INTO requests VALUES ('warranty','warranty',?,?,datetime(?,'unixepoch'))",
+                           (EMAIL, REQUEST_DETAIL, support_cutoff - 1))
+                db.execute("INSERT INTO request_updates VALUES ('warranty','Closed')")
+
+            for _ in range(2):
+                with db:
+                    db.execute('BEGIN IMMEDIATE')
+                    self.app.cleanup_demo_data(db, now)
+                for table, column, expected in (
+                    ('sessions', 'id', ['after']),
+                    ('signup_invites', 'email', ['after@retention.fixture.test']),
+                    ('subscriptions', 'email', ['after@retention.fixture.test']),
+                    ('requests', 'id', ['after', 'warranty']),
+                    ('request_updates', 'id', ['after', 'warranty']),
+                ):
+                    self.assertEqual([row[0] for row in db.execute(f'SELECT {column} FROM {table} ORDER BY 1')], expected)
+            with db:
+                db.execute('BEGIN IMMEDIATE')
+                self.app.cleanup_demo_data(db, now + 1)
+            self.assertEqual([row[0] for row in db.execute('SELECT id FROM requests')], ['warranty'])
+            self.assertEqual([row[0] for row in db.execute('SELECT id FROM request_updates')], ['warranty'])
+
+    def test_demo_cleanup_rolls_back_and_refuses_a_live_database_marker(self):
+        path = self.directory / 'retention-rollback.sqlite3'
+        self.assertEqual(self.import_demo(path).returncode, 0)
+        now = int(time.time())
+        with patch.object(self.app, 'DB_PATH', path), closing(self.app.connect()) as db:
+            db.executescript("""
+                INSERT INTO sessions VALUES ('fixture',1,1);
+                INSERT INTO requests VALUES ('fixture','support','fixture@sample.test','Synthetic detail','2000-01-01 00:00:00');
+                INSERT INTO request_updates VALUES ('fixture','Closed');
+                INSERT INTO subscriptions VALUES ('fixture@sample.test',1);
+                CREATE TRIGGER fail_cleanup BEFORE DELETE ON subscriptions BEGIN SELECT raise(ABORT,'fixture'); END;
+            """)
+            with self.assertRaises(sqlite3.IntegrityError), db:
+                db.execute('BEGIN IMMEDIATE')
+                self.app.cleanup_demo_data(db, now)
+            with db:
+                db.execute('DROP TRIGGER fail_cleanup')
+                db.execute("UPDATE instance_mode SET mode='live' WHERE id=1")
+            with self.assertRaisesRegex(RuntimeError, 'requires a demo database'), db:
+                db.execute('BEGIN IMMEDIATE')
+                self.app.cleanup_demo_data(db, now)
+            for table in ('sessions', 'requests', 'request_updates', 'subscriptions'):
+                self.assertEqual(db.execute(f'SELECT count(*) FROM {table}').fetchone()[0], 1)
+
+    def test_idle_demo_cleanup_retries_and_omits_private_details_from_logs(self):
+        path = self.directory / 'idle-cleanup.sqlite3'
+        self.assertEqual(self.import_demo(path).returncode, 0)
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute('INSERT INTO sessions VALUES (?,?,?)', (self.app.token_verifier(self.app.token()), 1, 1))
+            db.execute('INSERT INTO signup_invites VALUES (?,?,?)', (EMAIL, self.app.token_verifier(self.app.token()), 1))
+            db.execute('INSERT INTO subscriptions VALUES (?,?)', (EMAIL, 1))
+        cleaned = Event()
+        original = self.app.cleanup_demo_data
+        failed = False
+
+        def fail_once(db, now):
+            nonlocal failed
+            if not failed:
+                failed = True
+                raise sqlite3.OperationalError(REQUEST_DETAIL)
+            original(db, now)
+            cleaned.set()
+
+        stream = io.StringIO()
+        with (
+            patch.object(self.app, 'DB_PATH', path),
+            patch.object(self.app, 'CLEANUP_INTERVAL', 1),
+            patch.object(self.app, 'cleanup_demo_data', side_effect=fail_once),
+            redirect_stdout(stream), redirect_stderr(stream), self.assertLogs(level='ERROR') as logs,
+            self.app.StorefrontServer(('127.0.0.1', 0), self.app.Handler) as idle,
+        ):
+            thread = Thread(target=idle.serve_forever, kwargs={'poll_interval': 0.05})
+            thread.start()
+            try:
+                self.assertTrue(cleaned.wait(8), 'Cleanup did not retry on an idle server')
+            finally:
+                idle.shutdown()
+                thread.join(5)
+            self.assertFalse(thread.is_alive())
+        self.assertEqual(logs.output, ['ERROR:root:Demo privacy cleanup failed. It will retry on the next scheduled run.'])
+        self.assert_absent(stream.getvalue().encode(), (EMAIL, REQUEST_DETAIL, 'Traceback'))
+        with closing(sqlite3.connect(path)) as db:
+            for table in ('sessions', 'signup_invites', 'subscriptions'):
+                self.assertEqual(db.execute(f'SELECT count(*) FROM {table}').fetchone()[0], 0)
+
+    def test_startup_applies_configured_demo_retention_and_dates_legacy_signups_once(self):
+        path = self.directory / 'legacy-retention.sqlite3'
+        email = 'legacy-retention@fixture.test'
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute('CREATE TABLE subscriptions(email TEXT PRIMARY KEY)')
+            db.execute('INSERT INTO subscriptions VALUES (?)', (email,))
+        before = int(time.time())
+        classified = self.import_demo(path, FOAMFIELD_LEGACY_DATABASE_MODE='demo')
+        self.assertEqual(classified.returncode, 0, classified.stderr)
+        with closing(sqlite3.connect(path)) as db, db:
+            created = db.execute('SELECT created FROM subscriptions WHERE email=?', (email,)).fetchone()[0]
+            self.assertLessEqual(before, created)
+            self.assertLessEqual(created, int(time.time()))
+            db.execute('UPDATE subscriptions SET created=? WHERE email=?', (created - 30, email))
+            db.execute('INSERT INTO subscriptions VALUES (?,?)', ('older@fixture.test', created - 4 * 86400))
+            db.execute("INSERT INTO requests VALUES ('older','support',?,?,datetime(?,'unixepoch'))",
+                       (EMAIL, REQUEST_DETAIL, created - 3 * 86400))
+            db.execute("INSERT INTO requests VALUES ('newer','support',?,?,datetime(?,'unixepoch'))",
+                       (EMAIL, REQUEST_DETAIL, created - 86400))
+        result = self.import_demo(path, FOAMFIELD_DEMO_SUPPORT_RETENTION_DAYS='2',
+                                  FOAMFIELD_DEMO_NEWSLETTER_RETENTION_DAYS='4')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with closing(sqlite3.connect(path)) as db:
+            self.assertEqual(db.execute('SELECT email,created FROM subscriptions').fetchall(), [(email, created - 30)])
+            self.assertEqual(db.execute('SELECT id FROM requests').fetchall(), [('newer',)])
+
+    def test_invalid_demo_retention_configuration_reports_only_the_setting_name(self):
+        for key, value in (
+            ('FOAMFIELD_DEMO_CLEANUP_INTERVAL_SECONDS', '0'),
+            ('FOAMFIELD_DEMO_SUPPORT_RETENTION_DAYS', REQUEST_DETAIL),
+            ('FOAMFIELD_DEMO_NEWSLETTER_RETENTION_DAYS', '3651'),
+        ):
+            with self.subTest(key=key):
+                path = self.directory / 'invalid-retention.sqlite3'
+                result = self.import_demo(path, **{key: value})
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(key, result.stderr)
+                self.assert_absent((result.stdout + result.stderr).encode(), (REQUEST_DETAIL, 'Traceback'))
+                self.assertFalse(path.exists())
+
+    def test_demo_contact_privacy_and_repeat_subscription_do_not_refresh_retention(self):
+        email = 'demo-contact@retention.fixture.test'
+        outside_demo = 'external-contact@example.com'
+        marker = 'synthetic contact detail ' + secrets.token_hex(12)
+        session = self.sign_in().split(';', 1)[0]
+        tracking = self.app.token()
+        stream = io.StringIO()
+        with redirect_stdout(stream), redirect_stderr(stream), self.assertNoLogs(level='INFO'):
+            status, headers, body = self.request('/api/support', {'email': email, 'detail': marker})
+            self.assertEqual(status, 200)
+            self.assertEqual(headers['cache-control'], 'no-store')
+            ticket = json.loads(body)['id']
+            self.assert_absent(body, (email, marker))
+            status, _, body = self.request('/api/subscribe', {'email': email})
+            self.assertEqual((status, json.loads(body)), (200, {'ok': True}))
+            with closing(self.app.connect()) as db, db:
+                created = db.execute('SELECT created FROM subscriptions WHERE email=?', (email,)).fetchone()[0]
+                db.execute('UPDATE subscriptions SET created=? WHERE email=?', (created - 10, email))
+            self.assertEqual(self.request('/api/subscribe', {'email': email})[0], 200)
+            for route in ('/api/support', '/api/subscribe'):
+                status, _, body = self.request(route, {'email': outside_demo, 'detail': marker})
+                self.assertEqual(status, 400)
+                self.assert_absent(body, (outside_demo, marker))
+            self.assertEqual(self.request('/api/track?' + urlencode({'token': tracking}), cookie=session)[0], 404)
+            self.assertEqual(self.request('/api/request-status', {'id': ticket, 'status': 'Closed'}, cookie=session)[0], 200)
+            with closing(self.app.connect()) as db, db:
+                self.assertEqual(db.execute('SELECT created FROM subscriptions WHERE email=?', (email,)).fetchone()[0], created - 10)
+                self.assertIsNone(db.execute('SELECT 1 FROM subscriptions WHERE email=?', (outside_demo,)).fetchone())
+                self.assertIsNone(db.execute('SELECT 1 FROM requests WHERE email=?', (outside_demo,)).fetchone())
+                db.execute("UPDATE requests SET created='2000-01-01 00:00:00' WHERE id=?", (ticket,))
+                self.app.cleanup_demo_data(db, int(time.time()))
+            self.assertEqual(self.request('/api/request-status', {'id': ticket, 'status': 'Closed'}, cookie=session)[0], 404)
+        self.assert_absent(stream.getvalue().encode(), (email, outside_demo, marker, session, tracking, 'Traceback'))
+        with closing(self.app.connect()) as db:
+            self.assertIsNone(db.execute('SELECT 1 FROM request_updates WHERE id=?', (ticket,)).fetchone())
+
+    def test_isolated_restore_preserves_the_snapshot_and_invalidates_its_credentials(self):
+        source_path = self.directory / 'restore-source.sqlite3'
+        backup_path = self.directory / 'restore-snapshot.sqlite3'
+        restored_path = self.directory / 'restore-destination.sqlite3'
+        rejected_path = self.directory / 'restore-rejected.sqlite3'
+        email = 'restore-contact@fixture.test'
+        active_session, expired_session, active_invite, expired_invite = (self.app.token() for _ in range(4))
+        self.assertEqual(self.import_demo(source_path).returncode, 0)
+        now = int(time.time())
+        with closing(sqlite3.connect(source_path)) as db, closing(sqlite3.connect(backup_path)) as backup:
+            with db:
+                dispatcher = db.execute("SELECT id FROM users WHERE role='admin'").fetchone()[0]
+                for token, expires in ((active_session, now + 300), (expired_session, now - 1)):
+                    db.execute('INSERT INTO sessions VALUES (?,?,?)', (self.app.token_verifier(token), dispatcher, expires))
+                for token, address, expires in ((active_invite, email, now + 300),
+                                                (expired_invite, 'expired-restore@fixture.test', now - 1)):
+                    db.execute('INSERT INTO signup_invites VALUES (?,?,?)', (address, self.app.token_verifier(token), expires))
+                db.execute('INSERT INTO subscriptions VALUES (?,?)', (email, now))
+                db.execute('INSERT INTO subscriptions VALUES (?,?)', ('old-restore@fixture.test', 1))
+            db.backup(backup)
+        original = backup_path.read_bytes()
+
+        def restore(target, *, source=backup_path, **settings):
+            return subprocess.run([sys.executable, '-m', 'checks.demo_restore', str(source), str(target)],
+                                  cwd=ROOT, env=self.env | settings, capture_output=True, text=True, timeout=10)
+
+        result = restore(restored_path)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_absent((result.stdout + result.stderr).encode(), (email, active_session, expired_session, active_invite, expired_invite))
+        self.assertTrue(original == backup_path.read_bytes(), 'The source snapshot changed')
+        self.assertIn('new destination', restore(restored_path).stderr)
+        self.assertIn('only in demo mode', restore(rejected_path, DEMO_MODE='0').stderr)
+        self.assertIn('outside the public directory', restore(ROOT / 'public' / rejected_path.name).stderr)
+        with closing(sqlite3.connect(source_path)) as db, db:
+            db.execute("UPDATE instance_mode SET mode='live' WHERE id=1")
+        self.assertIn('marked as demo', restore(rejected_path, source=source_path).stderr)
+        self.assertFalse(rejected_path.exists())
+
+        self.assertEqual(self.import_demo(restored_path).returncode, 0)
+        with closing(sqlite3.connect(restored_path)) as db:
+            self.assertEqual(db.execute('PRAGMA integrity_check').fetchone(), ('ok',))
+            self.assertEqual(db.execute('SELECT email FROM subscriptions').fetchall(), [(email,)])
+            for table in ('sessions', 'signup_invites'):
+                self.assertEqual(db.execute(f'SELECT count(*) FROM {table}').fetchone()[0], 0)
+        with closing(self.app.connect()) as db:
+            self.assertIsNone(db.execute('SELECT 1 FROM subscriptions WHERE email=?', (email,)).fetchone())
+        with patch.object(self.app, 'DB_PATH', restored_path):
+            for token in (active_session, expired_session):
+                self.assertEqual(self.request('/api/admin-directory', cookie='ff_sess=' + token)[0], 403)
+            for token, address in ((active_invite, email), (expired_invite, 'expired-restore@fixture.test')):
+                status, headers, _ = self.request('/api/signup', {'email': address, 'invite': token, 'password': PASSWORD})
+                self.assertEqual(status, 403)
+                self.assertNotIn('set-cookie', headers)
+            self.assertEqual(self.request('/api/admin-directory', cookie=self.sign_in())[0], 200)
+            self.sign_in(email, PASSWORD, signup=True)
 
 
 if __name__ == '__main__':

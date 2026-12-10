@@ -41,7 +41,15 @@ New databases record their demo or live mode and startup rejects a mode mismatch
 
 To create a fictional customer account, run `python -m checks.demo_invite shopper@example.test` from the repository root with the same `DEMO_MODE` and `DATABASE_PATH` settings as the demo server. Give the code privately to the participant. In **Account → Create an account**, they enter the same address, a new demo password and the invitation. The code expires after 30 minutes or after use. Issuing another code replaces the previous one for that address. Public live signup is disabled pending mailbox verification. Existing customers can still sign in.
 
-Keep demo backups separate from live data and outside `public/`. The app rejects a database path under `public/`. A SQLite backup preserves the database's demo or live marker. Use a protected directory such as `work/backups/` for disposable synthetic snapshots. Operators manage access, encryption, backup expiry and revocations before restoring a copy. Stop older server processes before upgrading an existing demo database so all processes use the new session format. See the [data privacy review](docs/DATA_PRIVACY_REVIEW.md) for the current limits.
+The demo removes expired sessions and invitations and ages out support inquiries and newsletter records at startup and every 15 minutes while the server runs. Support and newsletter submissions require a fictional `.test` email. Retention starts at submission or signup. For existing newsletter entries with no timestamp, the first upgraded startup starts the retention period. Stop older server processes before upgrading a demo database.
+
+| Demo setting | Default | Accepted values |
+| --- | --- | --- |
+| `FOAMFIELD_DEMO_CLEANUP_INTERVAL_SECONDS` | `900` | `1`–`86400` seconds |
+| `FOAMFIELD_DEMO_SUPPORT_RETENTION_DAYS` | `90` | `1`–`3650` days |
+| `FOAMFIELD_DEMO_NEWSLETTER_RETENTION_DAYS` | `30` | `1`–`3650` days |
+
+Keep demo snapshots separate from live data and outside `public/`. Create a consistent snapshot with the SQLite backup API, then restrict access to the service account and authorized operators. For a synthetic restore, with `DEMO_MODE=1`, run `python -m checks.demo_restore work/backups/demo.sqlite3 work/restored/demo.sqlite3`. Create the private destination directory first. The command requires a filesystem with hard-link support and a new destination file. It verifies the demo marker and snapshot integrity, then clears all captured sessions and invitations before publishing the restored file. Start the demo with `DATABASE_PATH` set to the restored file and the intended retention settings. Startup reapplies the retention cutoff before the server accepts requests. Operators manage directory permissions, encryption, backup expiry and reconciliation of records deleted after a snapshot was taken. See the [data privacy review](docs/DATA_PRIVACY_REVIEW.md#sqlite-and-backup-controls) for the current limits.
 
 1. Add a toy to the cart and choose local employee delivery with postcode `2000`.
 2. Try a declined payment, then approve it and keep the private tracking link. You can also cancel and return to your saved cart. No payment credentials are required.
@@ -112,12 +120,12 @@ In Windows PowerShell, use the `npm.cmd` and `npx.cmd` equivalents if script exe
 - `npm run check:static` checks syntax for the public JavaScript files and validates CSS with Stylelint.
 - `npm run check:http` validates served HTML and asset responses without launching a browser. GitHub Actions runs this check and `npm run check:static` on branch pushes and pull requests targeting `main`.
 - `npm run check:browser` includes the HTTP check and runs Playwright and axe on Chromium, Firefox and WebKit at 1440, 768 and 320 CSS pixels. It checks public storefront pages, admin sign-in, informational navigation, catalog links, keyboard focus, reduced motion and browser errors. The test server uses a fresh demo database on loopback.
-- `python checks/security_checks.py` runs defensive HTTP, account, session, upload, logging and backup isolation checks with synthetic fixtures on an ephemeral loopback server. `npx playwright test --project=security` runs the Chromium privacy checks, which are also included in `npm run check:browser`.
+- `python checks/security_checks.py` runs defensive HTTP, account, session, upload, logging, deletion and backup recovery checks with synthetic fixtures on an ephemeral loopback server. `npx playwright test --project=security` runs the Chromium privacy checks, which are also included in `npm run check:browser`.
 - `npm run format` formats the HTML page shells, shared templates and CSS.
 
 The [cross-browser QA report](docs/frontend-qa.md) records the latest test results, GitHub Actions run and coverage limits.
 
-See the [security review](docs/SECURITY_REVIEW.md) and [data privacy review](docs/DATA_PRIVACY_REVIEW.md) for the defensive assessment. Add reviewed static storefront assets to `PUBLIC_FILES` in `server.py` when adding them to `public/`.
+See the [security review](docs/SECURITY_REVIEW.md), [data privacy review](docs/DATA_PRIVACY_REVIEW.md) and [feature status](docs/FEATURE_STATUS.md) for the defensive assessment and current scope. Add reviewed static storefront assets to `PUBLIC_FILES` in `server.py` when adding them to `public/`.
 
 Review dependency changes separately. Update the Pillow pin in `requirements.txt` and verify it in a fresh Python environment. For Node tooling changes, update the relevant dev dependency in `package.json` and commit its lockfile update together.
 

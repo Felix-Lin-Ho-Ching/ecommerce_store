@@ -18,6 +18,7 @@ from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from socket import SOMAXCONN
+from threading import Event, Thread
 
 from PIL import Image, ImageOps, UnidentifiedImageError
 
@@ -53,9 +54,25 @@ EMAIL = re.compile(r'[^@\s]+@[^@\s]+\.[^@\s]+')
 if not DEMO and not (STRIPE_KEY and WEBHOOK_SECRET and BASE.startswith('https://') and os.getenv('ADMIN_PASSWORD') and os.getenv('DRIVER_PASSWORD')):
     raise SystemExit('Live mode requires Stripe credentials, an HTTPS PUBLIC_URL and staff passwords.')
 
+def demo_setting(name, default, maximum):
+    try:
+        value = int(os.getenv(name, str(default)))
+        if 1 <= value <= maximum:
+            return value
+    except ValueError:
+        pass
+    raise SystemExit(f'{name} must be an integer between 1 and {maximum}.')
+
+if DEMO:
+    CLEANUP_INTERVAL = demo_setting('FOAMFIELD_DEMO_CLEANUP_INTERVAL_SECONDS', 900, 86400)
+    SUPPORT_RETENTION = demo_setting('FOAMFIELD_DEMO_SUPPORT_RETENTION_DAYS', 90, 3650) * 86400
+    NEWSLETTER_RETENTION = demo_setting('FOAMFIELD_DEMO_NEWSLETTER_RETENTION_DAYS', 30, 3650) * 86400
+
 def connect():
     db = sqlite3.connect(DB_PATH, timeout=15)
     db.row_factory = sqlite3.Row
+    if DEMO:
+        db.execute('PRAGMA secure_delete=ON')
     return db
 
 def bind_database_mode(db):
@@ -82,6 +99,18 @@ def prune_expired_credentials(db, now):
     db.execute('DELETE FROM sessions WHERE expires<=?', (now,))
     db.execute('DELETE FROM signup_invites WHERE expires<=?', (now,))
 
+def cleanup_demo_data(db, now):
+    """Run under a write transaction so requests and their status rows are removed together."""
+    mode = db.execute('SELECT mode FROM instance_mode WHERE id=1').fetchone()
+    if not DEMO or not mode or mode['mode'] != 'demo':
+        raise RuntimeError('Demo cleanup requires a demo database.')
+    prune_expired_credentials(db, now)
+    cutoff = now - SUPPORT_RETENTION
+    db.execute('''DELETE FROM request_updates WHERE id IN (
+                    SELECT id FROM requests WHERE kind='support' AND created<=datetime(?, 'unixepoch'))''', (cutoff,))
+    db.execute("DELETE FROM requests WHERE kind='support' AND created<=datetime(?, 'unixepoch')", (cutoff,))
+    db.execute('DELETE FROM subscriptions WHERE created<=?', (now - NEWSLETTER_RETENTION,))
+
 def password_hash(password, salt):
     return hashlib.scrypt(password.encode(), salt=bytes.fromhex(salt), n=16384, r=8, p=1).hex()
 
@@ -104,7 +133,7 @@ with closing(connect()) as db, db:
       refund_id TEXT, return_reason TEXT, created TEXT DEFAULT CURRENT_TIMESTAMP
     );
     CREATE TABLE IF NOT EXISTS records(id INTEGER PRIMARY KEY, order_id TEXT, event TEXT, detail TEXT, created TEXT DEFAULT CURRENT_TIMESTAMP);
-    CREATE TABLE IF NOT EXISTS subscriptions(email TEXT PRIMARY KEY);
+    CREATE TABLE IF NOT EXISTS subscriptions(email TEXT PRIMARY KEY, created INTEGER);
     CREATE TABLE IF NOT EXISTS requests(id TEXT PRIMARY KEY, kind TEXT, email TEXT, detail TEXT, created TEXT DEFAULT CURRENT_TIMESTAMP);
     CREATE TABLE IF NOT EXISTS request_updates(id TEXT PRIMARY KEY, status TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS locations(
@@ -132,7 +161,16 @@ with closing(connect()) as db, db:
       active INTEGER NOT NULL DEFAULT 1, photo BLOB
     );
     """)
-    prune_expired_credentials(db, int(time.time()))
+    db.execute('BEGIN IMMEDIATE')
+    now = int(time.time())
+    if 'created' not in {column['name'] for column in db.execute('PRAGMA table_info(subscriptions)')}:
+        db.execute('ALTER TABLE subscriptions ADD COLUMN created INTEGER')
+    if DEMO:
+        # An older subscription has no known signup time. Give it a full retention window from upgrade.
+        db.execute('UPDATE subscriptions SET created=? WHERE created IS NULL', (now,))
+        cleanup_demo_data(db, now)
+    else:
+        prune_expired_credentials(db, now)
     # Older sessions stored the 32-character cookie directly. Keep active cookies valid across the upgrade.
     legacy_sessions = db.execute('SELECT id FROM sessions WHERE length(id)=32').fetchall()
     db.executemany('UPDATE sessions SET id=? WHERE id=?',
@@ -174,9 +212,11 @@ def field(data, key, limit=160):
     require(isinstance(value, str) and 0 < len(value.strip()) <= limit, f'Enter a valid {key}.')
     return value.strip()
 
-def email_field(data):
+def email_field(data, *, demo_address=False):
     email = field(data, 'email', 254).lower()
     require(EMAIL.fullmatch(email), 'Enter a valid email address.')
+    if DEMO and demo_address:
+        require(email.endswith('.test'), 'Use a fictional email address ending in .test in the demo.')
     return email
 
 def issue_demo_invite(address):
@@ -822,8 +862,9 @@ class Handler(BaseHTTPRequestHandler):
                 ticket = field(data, 'id')
                 status = field(data, 'status')
                 require(status in ('New', 'In review', 'Closed'), 'Choose a valid status.')
-                require(db.execute('SELECT 1 FROM requests WHERE id=?', (ticket,)).fetchone(), 'Request not found.', 404)
-                db.execute('INSERT OR REPLACE INTO request_updates VALUES (?,?)', (ticket, status))
+                updated = db.execute('INSERT OR REPLACE INTO request_updates SELECT id,? FROM requests WHERE id=?',
+                                     (status, ticket))
+                require(updated.rowcount, 'Request not found.', 404)
             elif data.get('action') == 'remove':
                 db.execute('DELETE FROM locations WHERE id=?', (field(data, 'id'),))
             else:
@@ -869,12 +910,14 @@ class Handler(BaseHTTPRequestHandler):
             record(db, order['id'], 'Return requested')
             return {'ok': True}
         if route == '/api/subscribe':
-            db.execute('INSERT OR IGNORE INTO subscriptions VALUES (?)', (email_field(data),))
+            db.execute('INSERT OR IGNORE INTO subscriptions(email,created) VALUES (?,?)',
+                       (email_field(data, demo_address=True), int(time.time()) if DEMO else None))
             return {'ok': True}
         if route in ('/api/support', '/api/register', '/api/workshop', '/api/host', '/api/dealer', '/api/affiliate', '/api/warranty'):
             ticket = 'REQ-' + secrets.token_hex(5).upper()
+            email = email_field(data, demo_address=route == '/api/support')
             db.execute('INSERT INTO requests(id,kind,email,detail) VALUES (?,?,?,?)',
-                       (ticket, route.removeprefix('/api/'), email_field(data), field(data, 'detail', 1000)))
+                       (ticket, route.removeprefix('/api/'), email, field(data, 'detail', 1000)))
             return {'id': ticket}
         raise Failure('Page not found.', 404)
 
@@ -895,8 +938,30 @@ class StorefrontServer(ThreadingHTTPServer):
     def handle_error(self, request, client_address):
         logging.error('Storefront request connection failed.')
 
+    def serve_forever(self, poll_interval=0.5):
+        if not DEMO:
+            return super().serve_forever(poll_interval)
+        stop = Event()
+        cleanup = Thread(target=self.run_demo_cleanup, args=(stop,))
+        cleanup.start()
+        try:
+            super().serve_forever(poll_interval)
+        finally:
+            stop.set()
+            cleanup.join()
+
+    def run_demo_cleanup(self, stop):
+        while not stop.wait(CLEANUP_INTERVAL):
+            try:
+                with closing(connect()) as db, db:
+                    db.execute('BEGIN IMMEDIATE')
+                    cleanup_demo_data(db, int(time.time()))
+            except Exception:
+                logging.error('Demo privacy cleanup failed. It will retry on the next scheduled run.')
+
 
 if __name__ == '__main__':
     print('Foam Field listening', flush=True)
     host = '127.0.0.1' if DEMO else '0.0.0.0'
-    StorefrontServer((host, int(os.getenv('PORT', '3000'))), Handler).serve_forever()
+    with StorefrontServer((host, int(os.getenv('PORT', '3000'))), Handler) as server:
+        server.serve_forever()
