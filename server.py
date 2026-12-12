@@ -23,20 +23,26 @@ from threading import Event, Thread
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from auth import password_hash, token, token_verifier
+from mcf import contracts
+from mcf.config import CATEGORIES, Config
+from mcf.service import Service
+from mcf.spapi import Problem
 
 ROOT = Path(__file__).resolve().parent
+LOGGER = logging.getLogger()
 PUBLIC = ROOT / 'public'
 TEMPLATES = ROOT / 'templates'
 STATIC_TYPES = {'.webp': 'image/webp', '.woff2': 'font/woff2'}
 # Publish reviewed files explicitly. Files placed in public/ are private by default.
-PUBLIC_FILES = frozenset('''
-    index.html shop.html admin.html style.css shop.css admin.css app.js shop.js admin.js
-    dm-sans.woff2 barlow-900-italic.woff2 barlow-800.woff2 hero.webp
-    commander.webp commander-packaging.webp commander-hasbro.webp
-    eaglepoint.webp eaglepoint-packaging.webp eaglepoint-hasbro.webp
-    motoblitz.webp motoblitz-packaging.webp motoblitz-hasbro.webp
-    refill.webp refill-packaging.webp refill-hasbro.webp
-'''.split())
+PUBLIC_FILES = frozenset({
+    'index.html', 'shop.html', 'admin.html', 'style.css', 'shop.css', 'admin.css',
+    'app.js', 'shop.js', 'admin.js', 'dm-sans.woff2', 'barlow-900-italic.woff2',
+    'barlow-800.woff2', 'hero.webp',
+    'commander.webp', 'commander-packaging.webp', 'commander-hasbro.webp',
+    'eaglepoint.webp', 'eaglepoint-packaging.webp', 'eaglepoint-hasbro.webp',
+    'motoblitz.webp', 'motoblitz-packaging.webp', 'motoblitz-hasbro.webp',
+    'refill.webp', 'refill-packaging.webp', 'refill-hasbro.webp',
+})
 
 def public_file(filename):
     if filename in PUBLIC_FILES:
@@ -63,6 +69,10 @@ DB_PATH.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
 EMAIL = re.compile(r'[^@\s]+@[^@\s]+\.[^@\s]+')
 if not DEMO and not (STRIPE_KEY and WEBHOOK_SECRET and BASE.startswith('https://') and os.getenv('ADMIN_PASSWORD') and os.getenv('DRIVER_PASSWORD')):
     raise SystemExit('Live mode requires Stripe credentials, an HTTPS PUBLIC_URL and staff passwords.')
+try:
+    MCF_CONFIG = Config.load(DEMO)
+except ValueError as exc:
+    raise SystemExit(str(exc)) from None
 
 def demo_setting(name, default, maximum):
     try:
@@ -97,9 +107,9 @@ def bind_database_mode(db):
         if not saved or saved['mode'] != mode:
             raise SystemExit('Database mode does not match DEMO_MODE. Select a separate database.')
         return
-    if db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*'").fetchone():
-        if os.getenv('FOAMFIELD_LEGACY_DATABASE_MODE') != mode:
-            raise SystemExit('Legacy database has no mode marker. Verify its origin and set FOAMFIELD_LEGACY_DATABASE_MODE to demo or live.')
+    legacy = db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*'").fetchone()
+    if legacy and os.getenv('FOAMFIELD_LEGACY_DATABASE_MODE') != mode:
+        raise SystemExit('Legacy database has no mode marker. Verify its origin and set FOAMFIELD_LEGACY_DATABASE_MODE to demo or live.')
     db.execute("CREATE TABLE instance_mode(id INTEGER PRIMARY KEY CHECK(id=1), mode TEXT NOT NULL CHECK(mode IN ('demo','live')))")
     db.execute('INSERT INTO instance_mode VALUES (1,?)', (mode,))
 
@@ -171,6 +181,7 @@ with closing(connect()) as db, db:
       active INTEGER NOT NULL DEFAULT 1, photo BLOB
     );
     """)
+    db.executescript((ROOT / 'mcf' / 'schema.sql').read_text(encoding='utf-8'))
     db.execute('BEGIN IMMEDIATE')
     now = int(time.time())
     if 'created' not in {column['name'] for column in db.execute('PRAGMA table_info(subscriptions)')}:
@@ -216,6 +227,8 @@ with closing(connect()) as db, db:
             salt = secrets.token_hex(16)
             db.execute('UPDATE users SET salt=?,hash=?,role=? WHERE id=?', (salt, password_hash(password, salt), role, existing['id']))
             db.execute('DELETE FROM sessions WHERE user_id=?', (existing['id'],))
+
+MCF = Service(MCF_CONFIG, connect)
 
 class Failure(Exception):
     def __init__(self, message, status=400):
@@ -358,7 +371,7 @@ def manage_catalog(db, data):
         return {'ok': True}
     require(action == 'save', 'Unknown catalog action.')
     category = field(data, 'category')
-    require(category in ('Blasters', 'Darts & Gear'), 'Choose a product category.')
+    require(category in ('Blasters', 'Darts & Gear', *CATEGORIES), 'Choose a product category.')
     price = field(data, 'price', 9)
     require(re.fullmatch(r'[0-9]{1,6}(\.[0-9]{1,2})?', price), 'Enter a valid AUD price.')
     dollars, _, cents = price.partition('.')
@@ -423,6 +436,9 @@ def summarize(db, row, staff=False):
     if not staff:
         for event in order['history']:
             event.pop('detail')
+    if row['method'] == 'mcf':
+        mcf = db.execute('SELECT shipments FROM mcf_orders WHERE order_id=?', (row['id'],)).fetchone()
+        order['shipments'] = json.loads(mcf[0]) if mcf else []
     return order
 
 def refunded_total(db, order_id):
@@ -436,13 +452,17 @@ def reserve_stock(db, order_id, lines):
                 adjust_stock(db, line['variant'], -line['qty'], 'Order ' + order_id)
 
 def release_stock(db, order):
+    if order['method'] == 'mcf':
+        db.execute("UPDATE mcf_orders SET phase='closed',remote='NOT_SUBMITTED' WHERE order_id=? AND phase='awaiting'",
+                   (order['id'],))
+        return
     released = db.execute('DELETE FROM stock_reservations WHERE order_id=?', (order['id'],))
     if released.rowcount:
         for line in json.loads(order['items']):
             if line.get('variant'):
                 adjust_stock(db, line['variant'], line['qty'], 'Restock ' + order['id'])
 
-def mark_paid(db, row, intent):
+def mark_paid(db, row, intent, *, live=False):
     require(row['session'] is not None or DEMO, 'Checkout is still being linked.', 409)
     updated = db.execute("UPDATE orders SET payment='paid',state='processing',intent=? WHERE id=? AND payment='pending'",
                          (intent, row['id']))
@@ -453,10 +473,15 @@ def mark_paid(db, row, intent):
                     available = db.execute("""SELECT 1 FROM variants JOIN products ON products.id=variants.product_id
                         WHERE variants.id=? AND variants.active=1 AND products.active=1""", (line['variant'],)).fetchone()
                     require(available, 'An item is no longer available. Cancel and update your cart.', 409)
-        reserve_stock(db, row['id'], json.loads(row['items']))
+        if row['method'] == 'mcf':
+            require(not RESTORED_DEMO, 'Amazon delivery is disabled after demo recovery.', 409)
+            require(intent and (DEMO or live), 'Payment verification required.', 409)
+            MCF.paid(db, row['id'], live)
+        else:
+            reserve_stock(db, row['id'], json.loads(row['items']))
         record(db, row['id'], 'Payment confirmed', intent)
 
-def checkout_quote(db, data):
+def checkout_quote(db, data, *, estimate=None):
     offers = {variant['id']: (product, variant) for product in catalog(db) for variant in product['variants']}
     items = data.get('items')
     require(isinstance(items, dict) and 0 < len(items) <= 100, 'Add between 1 and 100 different products to your cart.')
@@ -465,16 +490,24 @@ def checkout_quote(db, data):
         require(product_id in offers, 'A product in your cart is no longer available. Refresh your cart.', 409)
         require(type(qty) is int and 1 <= qty <= 20, 'Invalid cart item quantity.')
         product, variant = offers[product_id]
-        require(variant['stock'] >= qty, f"Insufficient stock for {product['name']} ({variant['label']}).", 409)
+        if data.get('method') != 'mcf':
+            require(variant['stock'] >= qty, f"Insufficient stock for {product['name']} ({variant['label']}).", 409)
         name = product['name'] + (' — ' + variant['label'] if variant['label'] != 'Standard' else '')
         lines.append({'name': name, 'price': variant['price'], 'qty': qty, 'variant': variant['id'], 'sku': variant['sku']})
     postcode = field(data, 'postcode', 4)
     require(re.fullmatch(r'[0-9]{4}', postcode), 'Enter an Australian postcode.')
     method = field(data, 'method')
-    require(method in ('local', 'parcel'), 'Choose a delivery method.')
+    require(method in ('local', 'parcel', 'mcf'), 'Choose a delivery method.')
     require(method != 'local' or postcode in POSTCODES, 'This postcode is outside the local delivery zone.')
     subtotal = sum(line['price'] * line['qty'] for line in lines)
     shipping = 0 if subtotal >= 10000 else (595 if method == 'local' else 995)
+    extra = {}
+    if method == 'mcf':
+        require(not RESTORED_DEMO, 'Amazon delivery is disabled after demo recovery.', 409)
+        if estimate is None:
+            estimate = MCF.quote(db, lines, data)[0]
+        shipping = estimate['fee']
+        extra['estimate'] = estimate
     code = str(data.get('coupon', '')).strip().upper()
     discount = 0
     if code:
@@ -484,18 +517,41 @@ def checkout_quote(db, data):
         discount = subtotal * coupon['percent'] // 100
     total = subtotal + shipping - discount
     return {'items': lines, 'method': method, 'subtotal': subtotal, 'shipping': shipping,
-            'code': code, 'discount': discount, 'total': total}
+            'code': code, 'discount': discount, 'total': total, **extra}
 
 def checkout(db, data, customer):
     email = email_field(data, demo_address=True)
+    # Reprice remotely without holding a SQLite writer lock. Recheck the local cart
+    # and the mapping in the transaction that persists the order.
+    preview = None
+    expected = data.get('expected')
+    if data.get('method') == 'mcf':
+        require(isinstance(expected, dict), 'Review the Amazon delivery quote first.', 409)
+        expected = dict(expected)
+        key = expected.pop('checkoutKey', None)
+        require(isinstance(key, str) and TOKEN_PATTERN.fullmatch(key), 'Review delivery again.', 409)
+        require(isinstance(expected.get('items'), list) and all(isinstance(item, dict) for item in expected['items']),
+                'Review the Amazon delivery quote first.', 409)
+        try:
+            MCF.validate_quote(db, data, expected, key)
+        except contracts.MALFORMED:
+            raise Failure('Review the Amazon delivery quote first.', 409) from None
+        preview = checkout_quote(db, data)
+        bound = MCF.bind(db, preview['items'])
     db.execute('BEGIN IMMEDIATE')
-    quote = checkout_quote(db, data)
+    quote = checkout_quote(db, data, estimate=preview['estimate'] if preview else None)
     lines, method, subtotal, shipping, code, discount, total = (
         quote[key] for key in ('items', 'method', 'subtotal', 'shipping', 'code', 'discount', 'total'))
-    expected = data.get('expected')
     if expected is not None:
         require(expected == quote, 'Your cart or totals changed. Review the updated order summary.', 409)
-    name, address = field(data, 'name'), field(data, 'address', 300)
+    name = field(data, 'name')
+    if method == 'mcf':
+        require(quote == preview and MCF.bind(db, lines) == bound, 'Review the changed cart.', 409)
+        MCF.validate_quote(db, data, quote, key, consume=True)
+        destination = contracts.address(data)
+        address = ', '.join(destination[key] for key in ('addressLine1', 'city', 'stateOrRegion'))
+    else:
+        address = field(data, 'address', 300)
     postcode = field(data, 'postcode', 4)
     order_id, tracking = 'FF-' + secrets.token_hex(6).upper(), token()
     customer_id = customer['id'] if customer and customer['role'] == 'customer' else None
@@ -506,7 +562,11 @@ def checkout(db, data, customer):
     record(db, order_id, 'Order created')
     if discount:
         db.execute('INSERT INTO order_discounts VALUES (?,?,?)', (order_id, code, discount))
-    if not DEMO:
+    if method == 'mcf':
+        inserted = db.execute('INSERT OR IGNORE INTO mcf_checkouts VALUES (?,?)', (token_verifier(key), order_id))
+        require(inserted.rowcount, 'This checkout was already started. Check your orders.', 409)
+        MCF.register(db, order_id, bound, shipping)
+    elif not DEMO:
         reserve_stock(db, order_id, lines)
     db.commit()
     if DEMO:
@@ -534,7 +594,8 @@ def checkout(db, data, customer):
     return {'url': session['url'], 'tracking': tracking}
 
 def webhook(db, raw, signature):
-    require(not DEMO and WEBHOOK_SECRET, 'Webhook unavailable.', 404)
+    if DEMO or not WEBHOOK_SECRET:
+        raise Failure('Webhook unavailable.', 404)
     pairs = [part.partition('=') for part in signature.split(',')]
     timestamp = next((value for key, _, value in pairs if key == 't'), '')
     require(timestamp.isdecimal() and abs(time.time() - int(timestamp)) <= 300, 'Invalid webhook signature.')
@@ -563,7 +624,7 @@ def webhook(db, raw, signature):
     elif obj.get('payment_status') == 'paid':
         require(obj.get('amount_total') == order['total'] and obj.get('currency') == CURRENCY,
                 'Checkout amount mismatch.', 409)
-        mark_paid(db, order, obj['payment_intent'])
+        mark_paid(db, order, obj['payment_intent'], live=event.get('livemode') is True and obj.get('livemode') is True)
     return {'ok': True}
 
 def update_refund(db, order, refund):
@@ -579,6 +640,10 @@ def fulfill(db, user, data):
     order = get_order(db, field(data, 'id'))
     action = field(data, 'action')
     order_id = order['id']
+    if order['method'] == 'mcf':
+        require(user['role'] == 'admin' and action == 'refund' and
+                order['state'] in ('cancelled', 'unfulfillable', 'delivered'),
+                'Use Amazon MCF to manage this shipment.', 409)
     if user['role'] == 'driver':
         require(order['assigned'] == user['id'], 'This delivery is assigned to another employee.', 403)
         require(action in ('out', 'deliver', 'failed'), 'Operation unavailable.', 403)
@@ -586,7 +651,7 @@ def fulfill(db, user, data):
         require(order['payment'] == 'refunded', 'A full refund is required before restocking the entire order.', 409)
         require(db.execute('SELECT 1 FROM stock_reservations WHERE order_id=?', (order_id,)).fetchone(),
                 'Stock was already restored or this order predates inventory tracking.', 409)
-        returned = {}
+        returned: dict[int, int] = {}
         for refund in db.execute('SELECT items FROM refunds WHERE order_id=?', (order_id,)):
             item = json.loads(refund['items'])
             if item.get('restock'):
@@ -622,7 +687,8 @@ def fulfill(db, user, data):
         return {'ok': True}
     if action == 'refund':
         require(order['payment'] in ('paid', 'refund pending', 'refund failed') and
-                (order['return_reason'] or order['state'] in ('processing', 'prepared', 'assigned', 'delivery failed')),
+                (order['return_reason'] or order['state'] in ('processing', 'prepared', 'assigned', 'delivery failed')
+                 or (order['method'] == 'mcf' and order['state'] in ('cancelled', 'unfulfillable'))),
                 'Refunds require a return request or an order that has not shipped.', 409)
         if order['payment'] == 'refund pending':
             refund = stripe('refunds/' + order['refund_id'])
@@ -691,8 +757,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('Content-Security-Policy', "default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'")
         if no_store or content_type == 'application/json' or is_html:
             self.send_header('Cache-Control', 'no-store')
-        if getattr(self, 'cookie', None):
-            self.send_header('Set-Cookie', self.cookie)
+        if cookie := getattr(self, 'cookie', None):
+            self.send_header('Set-Cookie', cookie)
         self.end_headers()
         self.wfile.write(body)
 
@@ -722,7 +788,8 @@ class Handler(BaseHTTPRequestHandler):
             url = urllib.parse.urlsplit(self.path)
             if self.command == 'GET' and url.path.startswith('/gallery-photos/'):
                 media = re.fullmatch(r'/gallery-photos/([A-Za-z0-9_-]{32})\.webp', url.path)
-                require(media, 'Photo not found.', 404)
+                if not media:
+                    raise Failure('Photo not found.', 404)
                 with closing(connect()) as db:
                     row = db.execute('SELECT active,gallery.photo FROM gallery JOIN products ON products.id=product_id WHERE gallery.id=?',
                                      (media[1],)).fetchone()
@@ -755,20 +822,38 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, result)
         except Failure as exc:
             self.send(exc.status, {'error': str(exc)})
+        except Problem as exc:
+            errors = {'address': 'Enter a valid Australian street address, suburb, state and postcode.',
+                      'disabled': 'Amazon delivery is disabled.',
+                      'quote_expired': 'This estimate changed, expired or was already used. Check your orders before reviewing again.',
+                      'stock': 'Insufficient Amazon inventory.',
+                      'ineligible': 'An item is not approved for Amazon delivery.',
+                      'rate_limit': 'Amazon is busy. Please try again later.'}
+            self.send(503 if exc.retry else 409, {'error': errors.get(exc.code, 'Amazon delivery unavailable. Review the order or try later.')})
         except (ValueError, UnicodeError):
             self.send(400, {'error': 'Invalid request.'})
-        except Exception:
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            # A browser that navigated away cannot receive a second response.
+            return
+        except Exception:  # noqa: BLE001 - keep arbitrary request data out of tracebacks
             self.cookie = None
-            logging.error('Storefront request failed.')
+            LOGGER.error('Storefront request failed.')
             self.send(500, {'error': 'Something went wrong. Please try again.'})
 
     def api(self, db, url):
         route = url.path
         user = self.user(db)
+        if route == '/api/mcf':
+            require(user and user['role'] == 'admin', 'Dispatcher sign-in required.', 403)
+            require(not RESTORED_DEMO, 'Amazon delivery is disabled after demo recovery.', 409)
+            if self.command == 'GET':
+                return MCF.dashboard(db)
         query = urllib.parse.parse_qs(url.query)
         if self.command == 'GET':
             if route == '/api/catalog':
                 result = {'products': catalog(db), 'demo': DEMO, 'postcodes': sorted(POSTCODES)}
+                if not RESTORED_DEMO and MCF.cfg.approvals:
+                    MCF.public_availability(db, result['products'])
                 if DEMO:
                     result['restored_demo'] = RESTORED_DEMO
                     result['retention_days'] = {'support': SUPPORT_RETENTION // DAY, 'newsletter': NEWSLETTER_RETENTION // DAY}
@@ -819,6 +904,7 @@ class Handler(BaseHTTPRequestHandler):
                 summary['return_requested'] = order['return_reason'] is not None
                 del summary['tracking']
                 if not user or user['role'] != 'customer' or user['id'] != order['customer_id']:
+                    summary.pop('shipments', None)
                     for key in ('proof', 'carrier', 'return_reason'):
                         del summary[key]
                     if summary['discount']:
@@ -837,6 +923,13 @@ class Handler(BaseHTTPRequestHandler):
                 self.headers.get('Sec-Fetch-Site') != 'cross-site', 'Invalid request origin.', 403)
         data = json.loads(raw)
         require(isinstance(data, dict), 'Invalid request.')
+        if route == '/api/mcf':
+            db.execute('BEGIN IMMEDIATE')
+            current = self.user(db)
+            require(current and current['role'] == 'admin', 'Dispatcher sign-in required.', 403)
+            target = MCF.admin(db, data)
+            audit(db, current, 'MCF ' + data['action'], target)
+            return {'ok': True}
         if route in ('/api/login', '/api/signup'):
             if route == '/api/signup':
                 row = enroll_demo_customer(db, data)
@@ -859,7 +952,12 @@ class Handler(BaseHTTPRequestHandler):
             self.cookie = self.session_cookie('', 0)
             return {'ok': True}
         if route == '/api/checkout-quote':
-            return checkout_quote(db, data)
+            quote = checkout_quote(db, data)
+            if quote['method'] == 'mcf':
+                key = token()
+                MCF.issue_quote(db, data, quote, key)
+                quote['checkoutKey'] = key
+            return quote
         if route == '/api/checkout':
             return checkout(db, data, user)
         if route == '/api/manage-catalog':
@@ -930,6 +1028,8 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 require(order['payment'] == 'pending', 'This checkout is closed.', 409)
                 if outcome == 'cancel':
+                    if order['method'] == 'mcf':
+                        release_stock(db, order)
                     db.execute("UPDATE orders SET payment='cancelled',state='cancelled' WHERE id=?", (order['id'],))
                 record(db, order['id'], 'Test payment declined' if outcome == 'decline' else 'Test checkout cancelled')
             return {'ok': True}
@@ -967,7 +1067,7 @@ def render_public_html(file):
             fragment = (TEMPLATES / f'{name}.html').read_text(encoding='utf-8')
             html = html.replace(marker, fragment.rstrip())
     announcement = ('Storefront demo <span aria-hidden="true">✦</span> Sample prices and delivery areas' if DEMO else
-                    'Free delivery on orders of $100 or more <span aria-hidden="true">✦</span> Local delivery by our team')
+                    'Free local and parcel delivery on orders of $100 or more <span aria-hidden="true">✦</span> Local delivery by our team')
     html = html.replace('<!-- store-announcement -->', announcement)
     return html.encode('utf-8')
 
@@ -977,19 +1077,23 @@ class StorefrontServer(ThreadingHTTPServer):
     request_queue_size = SOMAXCONN
 
     def handle_error(self, request, client_address):
-        logging.error('Storefront request connection failed.')
+        LOGGER.error('Storefront request connection failed.')
 
     def serve_forever(self, poll_interval=0.5):
-        if not DEMO:
-            return super().serve_forever(poll_interval)
         stop = Event()
-        cleanup = Thread(target=self.run_demo_cleanup, args=(stop,))
-        cleanup.start()
+        workers = []
+        if DEMO:
+            workers.append(Thread(target=self.run_demo_cleanup, args=(stop,)))
+        if not RESTORED_DEMO and MCF.cfg.mode != 'disabled':
+            workers.append(Thread(target=MCF.run, args=(stop,)))
+        for worker in workers:
+            worker.start()
         try:
             super().serve_forever(poll_interval)
         finally:
             stop.set()
-            cleanup.join()
+            for worker in workers:
+                worker.join()
 
     def run_demo_cleanup(self, stop):
         while not stop.wait(CLEANUP_INTERVAL):
@@ -997,8 +1101,8 @@ class StorefrontServer(ThreadingHTTPServer):
                 with closing(connect()) as db, db:
                     db.execute('BEGIN IMMEDIATE')
                     cleanup_demo_data(db, int(time.time()))
-            except Exception:
-                logging.error('Demo privacy cleanup failed. It will retry on the next scheduled run.')
+            except Exception:  # noqa: BLE001 - log no private SQLite details and retry
+                LOGGER.error('Demo privacy cleanup failed. It will retry on the next scheduled run.')
 
 
 if __name__ == '__main__':

@@ -9,6 +9,9 @@
     "check:static": "node checks/static.mjs && stylelint public/*.css",
     "check:http": "playwright test --project=http",
     "check:browser": "playwright test",
+    "check:security": "python checks/security_checks.py",
+    "check:mcf": "python checks/mcf_checks.py",
+    "build": "python -m checks.build",
     "format": "prettier --write public/*.css public/*.html templates/*.html"
   },
   "devDependencies": {

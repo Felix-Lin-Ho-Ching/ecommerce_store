@@ -2,7 +2,7 @@ const adminContent = document.querySelector('#admin-content');
 const adminNav = document.querySelector('#admin-nav');
 const signout = document.querySelector('#admin-signout');
 const tabs = new Map([['overview','Overview'],['products','Products'],['inventory','Inventory'],['orders','Orders'],
-  ['delivery','Local delivery'],['customers','Customers'],['discounts','Discounts'],['reports','Reports'],['support','Support']]);
+  ['delivery','Local delivery'],['mcf','Amazon MCF'],['customers','Customers'],['discounts','Discounts'],['reports','Reports'],['support','Support']]);
 let section = tabs.has(query.get('section')) ? query.get('section') : 'overview';
 let detailId = query.get('order') || '', directory = {accounts:[],audit:[]};
 let merchant, storeProducts = [], stockHistory = [], shopOrders = [], shopDrivers = [];
@@ -34,6 +34,88 @@ function listControls(markup, render) {
   };
   toolbar.addEventListener('input', draw);
   draw();
+}
+function renderMCF(data) {
+  const date = t => t ? escape(dates.format(new Date(t * 1000))) : '—';
+  const disabled = data.mode === 'disabled';
+  const ready = data.mappings.filter(item => item.verified);
+  const active = order => order.payment === 'paid' && !['closed','awaiting'].includes(order.phase);
+  const event = data.connection?.event.split(':')[1];
+  const connected = event === 'verified' && ready.length > 0;
+  const status = disabled ? 'Disabled' : data.mode === 'mock' ? 'Offline simulation' :
+    connected ? 'Inventory connected' : event === 'no_mappings' ? 'No mappings enabled' :
+    !event ? 'Awaiting sync' : 'Check connection';
+  const summary = (label,value) => '<div><span>' + escape(label) + '</span><strong>' + escape(value) + '</strong></div>';
+  const tools = '<div class="row">' + actionButton('Refresh','mcf-refresh') +
+    (!disabled && data.mappings.some(item => item.enabled) ? actionButton('Sync inventory','mcf-inventory','',true) : '') + '</div>';
+  const inventory = data.mappings.map(item => [
+    '<strong>' + escape(item.name) + '</strong> · ' + escape(item.label) +
+      '<details><summary>Review identity</summary><code>' + escape(item.variant) + '<br>' +
+      escape(item.fingerprint) + '</code></details>',
+    escape(item.sku),escape(item.sellerSku || 'Awaiting approval'),
+    badge(item.stale ? 'Stale' : item.verified ? 'Verified' : item.enabled ? 'Unverified' : 'Disabled',
+      item.verified ? 'good' : item.enabled ? 'low' : ''),
+    item.verified ? '<strong>' + item.available + '</strong>' : '—',date(item.checked),
+    item.sellerSku ? actionButton(item.enabled ? 'Disable' : 'Enable',
+      item.enabled ? 'mcf-disable' : 'mcf-enable',item.variant) : ''
+  ]);
+  const orders = data.orders.map(order => {
+    const cancelling = order.cancel && active(order);
+    const status = order.error || (order.phase === 'cancel_rejected' ? 'Cancellation rejected' :
+      cancelling ? 'Cancellation requested' : order.pending ? 'Syncing…' :
+      order.state === 'cancelled' && order.payment === 'paid' ? 'Review refund' :
+      order.phase === 'queued' ? 'Queued for submission' : order.phase === 'sending' ? 'Confirming receipt' : '');
+    const tone = order.error || cancelling ? 'low' : ['delivered','shipped'].includes(order.state) ? 'good' : '';
+    const shipments = order.shipments.flatMap(s => s.packages.map(p =>
+      '<div class="mcf-package">' + escape(p.carrier) + ' · ' + escape(p.state.replaceAll('_',' ')) +
+      '<br><code>' + escape(p.number || p.id) + '</code></div>')).join('');
+    return [
+      '<a class="mcf-link" href="/admin?section=orders&amp;order=' + encodeURIComponent(order.order_id) + '">' +
+        escape(order.ref) + '</a><small>Payment ' + escape(order.payment) + '</small>',
+      badge(order.state,tone) + (status ? '<small>' + escape(status.replaceAll('_',' ')) + '</small>' : ''),money(order.fee),
+      shipments || (order.shipments.length ? shipmentDetails(order.shipments) : '—'),date(order.last_sync),
+      active(order) ? '<div class="mcf-actions">' + actionButton('Reconcile','mcf-sync',order.order_id) +
+        (order.cancel || order.state === 'shipped' ? '' : actionButton('Request cancellation','mcf-cancel',order.order_id)) +
+        '</div>' : ''
+    ];
+  });
+  adminContent.innerHTML = '<div class="mcf-panel">' +
+    heading('Amazon MCF',data.mode.toUpperCase() + ' · ' + data.region.toUpperCase() +
+      ' · Marketplace ' + data.marketplace,tools) +
+    '<div class="mcf-summary">' + summary('Amazon connection',status) + summary('Verified SKUs',ready.length) +
+    summary('Open orders',data.orders.filter(active).length) + summary('Failed requests',data.failures.length) + '</div>' +
+    (disabled ? '<p>Amazon delivery is disabled on this server. Local and parcel delivery remain available.</p>' : '') +
+    '<div class="row spread"><h2>SKU mappings and inventory</h2><span class="muted">' +
+    (data.inventoryPending ? 'Syncing inventory…' : data.connection ?
+      'Last check · ' + escape(data.connection.created) + ' UTC' : 'Awaiting inventory sync') + '</span></div>' +
+    (inventory.length ? table(['Toy variant','Store SKU','Amazon SKU','Mapping','Available','Checked (Sydney)',''],inventory) :
+      '<p class="table-card admin-empty">No eligible toy listings. Create a toy in Products for independent review.</p>') +
+    '<h2>Fulfilment orders</h2>' +
+    (orders.length ? table(['Order ID','Status','Fee','Shipment and tracking','Synced (Sydney)','Actions'],orders) :
+      '<p class="table-card admin-empty">Amazon orders will appear here after checkout.</p>') +
+    '<h2>Failed requests</h2>' +
+    (data.failures.length ? table(['Operation','Reference','Error','Attempts','Next retry'],data.failures.map(job =>
+      [escape(job.kind),escape(job.target || 'Inventory'),escape(job.error),job.attempts,date(job.due)])) :
+      '<p class="table-card admin-empty">No outstanding errors.</p>') +
+    '<details class="mcf-history"><summary>Synchronisation history</summary>' +
+    table(['Time (UTC)','Reference','Event'],data.history.map(row =>
+      [escape(row.created),escape(row.target || 'Inventory'),
+        escape(row.event.replace(':',' · ').replaceAll('_',' ').toLowerCase())])) + '</details>' +
+    '<p class="muted">Only independently approved toys can be enabled. Shipment email is ' +
+    (data.email ? 'enabled' : 'off') + '.</p></div>';
+}
+
+async function loadMCF(attempt) {
+  // Follow queued work briefly. Do not re-fetch the customer directory while polling.
+  for (let n = 0; n < 16; n++) {
+    if (attempt !== refreshId || section !== 'mcf') return;
+    const data = await api('mcf');
+    if (attempt !== refreshId) return;
+    const busy = data.inventoryPending || data.orders.some(order => order.pending);
+    if (!n || !busy || n === 15) renderMCF(data);
+    if (!busy) return;
+    await new Promise(resolve => setTimeout(resolve, 750));
+  }
 }
 function renderAdmin(data, coupons) {
   if (section === 'overview') {
@@ -142,6 +224,9 @@ async function refreshAdmin() {
           input('Password','password','password','autocomplete="current-password"'),'Sign in');
       return;
     }
+    adminNav.innerHTML = [...tabs].map(([id,label]) => '<button data-tab="' + id + '"' +
+      (id === section ? ' aria-current="page"' : '') + '>' + label + '</button>').join('');
+    if (section === 'mcf') return await loadMCF(attempt);
     const [productsResult, ordersResult, couponsResult, directoryResult] = await Promise.all([
       api('manage-catalog'),api('orders'),api('coupons'),api('admin-directory')
     ]);
@@ -153,10 +238,9 @@ async function refreshAdmin() {
     shopDrivers = ordersResult.drivers;
     adminRequests = ordersResult.requests;
     adminCoupons = couponsResult.coupons;
-    adminNav.innerHTML = [...tabs].map(([id,label]) => '<button data-tab="' + id + '"' +
-      (id === section ? ' aria-current="page"' : '') + '>' + label + '</button>').join('');
     renderAdmin(ordersResult,adminCoupons);
   } catch (error) {
+    if (attempt !== refreshId) return;
     adminContent.innerHTML = '<p class="error">' + escape(error.message) + '</p>';
   }
 }
@@ -182,6 +266,7 @@ function editVariant(item, productId) {
     '<label>Reason for stock change<input name="reason" placeholder="Stock received or count correction"></label>', 'Save variant'));
 }
 function orderControls(order) {
+  if (order.method === 'mcf') return orderDetails(order,true) + staffActions(order,'admin',shopDrivers);
   const partial = config.demo && order.payment === 'paid' && order.state === 'delivered' && order.return_reason ?
     '<h3>Partial refund</h3>' + adminForm('partial_refund',hidden('id',order.id) +
     '<label>Item<select name="line">' + order.items.map((item,index) =>
@@ -208,6 +293,15 @@ document.addEventListener('click', async event => {
       return await refreshAdmin();
     }
     if (!adminAction) return;
+    if (adminAction.startsWith('mcf-')) {
+      const action = adminAction.slice(4);
+      if (action === 'cancel' && !window.confirm('Request cancellation for ' + id + '? This does not issue a refund.')) return;
+      button.disabled = true;
+      try {
+        if (action !== 'refresh') await api('mcf',{action,id});
+      } finally { button.disabled = false; }
+      return await refreshAdmin();
+    }
     if (adminAction === 'product') return await editProduct(id);
     if (adminAction === 'publish') {
       const item = storeProducts.find(product => product.id === id);

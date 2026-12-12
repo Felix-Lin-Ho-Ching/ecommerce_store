@@ -9,6 +9,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
 if __name__ == '__main__':
+    for name in list(os.environ):
+        if name.upper().startswith('MCF_'):
+            os.environ.pop(name)
     for name in (
         'ADMIN_EMAIL', 'ADMIN_PASSWORD', 'DRIVER_EMAIL', 'DRIVER_PASSWORD',
         'DRIVER_ACCOUNTS_JSON', 'LOCAL_POSTCODES', 'PUBLIC_URL',

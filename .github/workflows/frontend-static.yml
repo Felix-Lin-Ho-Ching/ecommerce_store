@@ -1,4 +1,4 @@
-name: Static frontend validation
+name: Storefront and mock Amazon MCF
 
 on:
   push:
@@ -12,7 +12,11 @@ permissions:
 jobs:
   validate:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
+    env:
+      DEMO_MODE: '1'
+      MCF_MODE: disabled
+      MCF_PRODUCTION_ENABLED: '0'
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -32,5 +36,15 @@ jobs:
           python -m pip install -r requirements.txt
       - name: Validate JavaScript and CSS
         run: npm run check:static
-      - name: Validate served HTML and bundled assets
-        run: npm run check:http
+      - name: Test payments, MCF, fulfilment and access controls offline
+        run: python -m unittest -v checks.mcf_checks checks.security_checks
+      - name: Check SP-API contracts against pinned Amazon models
+        run: |
+          python -m pip install jsonschema==4.26.0
+          python -m checks.mcf_models
+      - name: Install Playwright browsers
+        run: npx playwright install --with-deps chromium firefox webkit
+      - name: Test served assets, storefront and mock MCF in the browser
+        run: npm run check:browser
+      - name: Smoke-test packaged server and migration
+        run: npm run build

@@ -15,6 +15,14 @@ Updated on 12 December 2026 after the [defensive recovery review](SECURITY_REVIE
 | Staff audit and reports | Staff email, action, target reference and timestamp. Order exports include IDs, timestamps, payment and fulfillment status and amounts. | SQLite `admin_audit` and a browser-generated CSV in the staff portal. Downloaded files are controlled by the recipient's device after export. |
 | Browser and public content | Cart item IDs and quantities, checkout tracking token, and optionally store addresses or identifiable details in published photographs. | Cart in `localStorage`, checkout token in `sessionStorage`, bearer link in browser history or wherever it is shared. The public store directory displays name, address, postcode and hours. Clicking Directions sends the listed address and postcode to Google Maps. Product photos are stored in SQLite or shipped as static catalog assets. |
 | External services in source | Live checkout sends a receipt email, order reference, item descriptions and prices to Stripe. Card entry is hosted by Stripe. The manuals link opens Hasbro. | Description from source review only. The demo sent no checkout information to Stripe. Provider retention, transfers and configuration were outside the assessment. |
+| Amazon delivery | Connected modes send the recipient name, AU address, item SKUs and quantities during quote review, before payment. Submission adds the order and line references. | Mock stays local. The server stores the reviewed line identities, fee, remote status, shipment and package references, carrier and tracking number. Only the linked customer and dispatchers receive package data. Raw provider responses, proof images and tracking URLs are discarded. |
+| Shipment email | When explicitly enabled, the SMTP provider sees the checkout email address, generic status and message metadata. | Events reference the order in SQLite. The message omits order IDs, private links, package numbers and street addresses. SMTP is disabled by default. |
+
+## Amazon data handling
+
+The [MCF workflow](../AMAZON_MCF_SETUP.md) stores queued work and events in the same database as orders. Treat references, job history and tracking numbers as linkable records in access reviews, deletion requests, snapshots and backups. Existing demo age limits apply only to support and newsletter data. Define and test retention for orders, jobs, logs and providers before accepting real customers. Confirm consent or other applicable authority, external disclosures, processor terms and region with the operator.
+
+Use only invented recipient details in the Amazon sandbox. Restored demo databases block the MCF dashboard, quotes and worker. Operators must reconcile later payments, submissions, cancellations and email deliveries before any live recovery. Verify that infrastructure logs, traces and exports cannot capture tokens or payloads. Local verification used mocked Amazon and SMTP transports.
 
 ## Findings
 

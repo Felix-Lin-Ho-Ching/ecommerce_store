@@ -15,7 +15,21 @@ export default defineConfig({
   use: { baseURL, trace: 'retain-on-failure' },
   projects: [
     { name: 'http', testMatch: 'http.spec.mjs' },
-    { name: 'security', testMatch: 'security.spec.mjs', use: { browserName: 'chromium' } },
+    {
+      name: 'security',
+      testMatch: 'security.spec.mjs',
+      use: { browserName: 'chromium' },
+    },
+    {
+      name: 'mcf',
+      testMatch: 'mcf.spec.mjs',
+      use: {
+        browserName: 'chromium',
+        baseURL: 'http://127.0.0.1:4318',
+        trace: 'off',
+        viewport: { width: 1440, height: 900 },
+      },
+    },
     ...browsers.flatMap((browserName) =>
       layouts.map(({ name, viewport, hasTouch }) => ({
         name: `${browserName}-${name}`,
@@ -24,10 +38,18 @@ export default defineConfig({
       }))
     ),
   ],
-  webServer: {
-    command: 'python -u checks/serve.py',
-    url: baseURL,
-    env: { FOAMFIELD_QA_PORT: String(port) },
-    reuseExistingServer: false,
-  },
+  webServer: [
+    {
+      command: 'python -u checks/serve.py',
+      url: baseURL,
+      env: { FOAMFIELD_QA_PORT: String(port) },
+      reuseExistingServer: false,
+    },
+    {
+      command: 'python -u -m checks.mcf_demo',
+      url: 'http://127.0.0.1:4318',
+      env: { FOAMFIELD_QA_PORT: '4318' },
+      reuseExistingServer: false,
+    },
+  ],
 });

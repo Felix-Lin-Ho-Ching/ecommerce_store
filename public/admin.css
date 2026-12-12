@@ -197,3 +197,101 @@
 .admin-detail .panel-form input[type='checkbox'] {
   width: auto;
 }
+.mcf-panel h2,
+.mcf-history > summary {
+  font: 750 19px/1.35 'DM Sans', sans-serif;
+  letter-spacing: -0.025em;
+  margin: 12px 0;
+}
+.mcf-panel .button {
+  padding: 9px 15px;
+  font-size: 15px;
+}
+.mcf-summary {
+  display: grid;
+  grid-template-columns: 1.4fr repeat(3, 1fr);
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  margin-bottom: 16px;
+}
+.mcf-summary > div {
+  display: grid;
+  align-content: space-between;
+  gap: 8px;
+  padding: 16px 20px;
+}
+.mcf-summary > div + div {
+  border-left: 1px solid var(--line);
+}
+.mcf-summary strong {
+  font-size: 22px;
+}
+.mcf-summary div:first-child strong {
+  font-size: 16px;
+  color: #2446bd;
+}
+.mcf-summary span,
+.mcf-panel small,
+.mcf-panel .muted {
+  color: #52607c;
+  font-size: 13px;
+}
+.mcf-panel small {
+  display: block;
+  margin-top: 4px;
+}
+.mcf-panel summary {
+  cursor: pointer;
+}
+.mcf-panel td summary,
+.mcf-link {
+  color: #2446bd;
+  font-weight: 650;
+}
+.mcf-link:hover {
+  text-decoration: underline;
+}
+.mcf-panel td summary {
+  font-size: 13px;
+  margin-top: 5px;
+}
+.mcf-panel code {
+  display: inline-block;
+  max-width: 235px;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  font-size: 13px;
+}
+.mcf-package + .mcf-package {
+  margin-top: 8px;
+}
+.mcf-actions {
+  display: grid;
+  gap: 6px;
+}
+.mcf-panel td button {
+  font-size: 13px;
+}
+.mcf-actions [data-admin-action='mcf-cancel'] {
+  color: #a32d26;
+}
+.mcf-panel .admin-empty {
+  margin-top: 0;
+  color: #52607c;
+}
+.mcf-panel .status,
+.mcf-history td:last-child {
+  text-transform: capitalize;
+}
+@media (max-width: 950px) {
+  .mcf-summary {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .mcf-summary > div {
+    padding: 12px;
+  }
+  .mcf-panel .muted {
+    margin-bottom: 10px;
+  }
+}

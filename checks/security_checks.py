@@ -1,27 +1,27 @@
 """Verify defensive response contracts with synthetic data on an ephemeral loopback server."""
 
 import base64
-from contextlib import closing, redirect_stderr, redirect_stdout
-from http.client import HTTPConnection
-import importlib
+import importlib.util
 import io
 import json
 import os
-from pathlib import Path
 import secrets
 import shutil
 import sqlite3
 import subprocess
 import sys
-from tempfile import TemporaryDirectory
-from threading import Event, Thread
 import time
 import unittest
+from contextlib import closing, redirect_stderr, redirect_stdout
+from http.client import HTTPConnection
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event, Thread
+from types import ModuleType
 from unittest.mock import patch
 from urllib.parse import urlencode
 
 from PIL import Image, PngImagePlugin
-
 
 ROOT = Path(__file__).resolve().parents[1]
 ENV = (
@@ -42,19 +42,32 @@ ORDER_PRIVATE = {
 HISTORY_PRIVATE = 'Synthetic internal history note'
 
 
-class SecurityChecks(unittest.TestCase):
+class StorefrontFixture(unittest.TestCase):
+    directory: Path
+    env: dict[str, str]
+    credential_markers: dict[str, str]
+    app: ModuleType
+    private_file_marker: str
+    port: int
+
     @classmethod
     def setUpClass(cls):
         directory = Path(cls.enterClassContext(TemporaryDirectory(prefix='foamfield-security-')))
         cls.directory = directory
-        cls.env = {key: value for key, value in os.environ.items() if key.upper() not in ENV}
+        cls.env = {key: value for key, value in os.environ.items()
+                   if key.upper() not in ENV and not key.upper().startswith('MCF_')}
         cls.env.update(DEMO_MODE='1', DATABASE_PATH=str(directory / 'demo.sqlite3'))
         cls.credential_markers = {
             'ADMIN_EMAIL': 'configured-staff@fixture.test', 'ADMIN_PASSWORD': secrets.token_hex(18),
             'STRIPE_SECRET_KEY': secrets.token_hex(19), 'STRIPE_WEBHOOK_SECRET': secrets.token_hex(20),
         }
+        # Each suite loads a fresh server bound to its own synthetic database.
+        spec = importlib.util.spec_from_file_location('storefront_fixture', ROOT / 'server.py')
+        if not spec or not spec.loader:
+            raise RuntimeError('Cannot load the storefront fixture.')
+        cls.app = importlib.util.module_from_spec(spec)
         with patch.dict(os.environ, cls.env | cls.credential_markers, clear=True):
-            cls.app = importlib.import_module('server')
+            spec.loader.exec_module(cls.app)
         public = directory / 'public'
         shutil.copytree(ROOT / 'public', public)
         cls.private_file_marker = secrets.token_hex(16)
@@ -92,12 +105,14 @@ class SecurityChecks(unittest.TestCase):
     def import_demo(self, path, *, root=ROOT, **settings):
         env = self.env | {'DATABASE_PATH': str(path)} | settings
         return subprocess.run([sys.executable, '-c', 'import server'], cwd=root, env=env,
-                              capture_output=True, text=True, timeout=10)
+                              capture_output=True, check=False, text=True, timeout=10)
 
     def assert_absent(self, body, values):
         for value in values:
             self.assertFalse(value.encode() in body, 'Response or log contained a synthetic private marker')
 
+
+class SecurityChecks(StorefrontFixture):
     def test_only_reviewed_files_are_published(self):
         for path in ('/privacy-draft.html', '/private-export.csv', '/private-config.json', '/requirements.txt',
                      '/server.py', '/templates/panel.html', '/.git/config', '/work/demo.sqlite3'):
@@ -161,9 +176,11 @@ class SecurityChecks(unittest.TestCase):
         registered = 'registered@fixture.test'
         self.sign_in(registered, PASSWORD, signup=True)
         addresses = (registered, 'unregistered@fixture.test', 'dispatch@foamfield.test', 'driver@foamfield.test')
-        cases = (('/api/signup', {}, 403, 'A valid private demo invitation is required.'),
-                 ('/api/signup', {'invite': self.app.token()}, 403, 'A valid private demo invitation is required.'),
-                 ('/api/login', {}, 401, 'Incorrect email or password.'))
+        cases: tuple[tuple[str, dict[str, str], int, str], ...] = (
+            ('/api/signup', {}, 403, 'A valid private demo invitation is required.'),
+            ('/api/signup', {'invite': self.app.token()}, 403, 'A valid private demo invitation is required.'),
+            ('/api/login', {}, 401, 'Incorrect email or password.'),
+        )
         stream = io.StringIO()
         with redirect_stdout(stream), redirect_stderr(stream):
             for route, fields, expected_status, expected_message in cases:
@@ -183,11 +200,11 @@ class SecurityChecks(unittest.TestCase):
     def test_local_demo_invitation_is_private_bound_and_single_use(self):
         address = 'invited@fixture.test'
         command = [sys.executable, '-m', 'checks.demo_invite', address]
-        refused = subprocess.run(command, cwd=ROOT, env=self.env | {'DEMO_MODE': '0'}, capture_output=True,
+        refused = subprocess.run(command, cwd=ROOT, env=self.env | {'DEMO_MODE': '0'}, capture_output=True, check=False,
                                  text=True, timeout=10)
         self.assertEqual(refused.returncode, 2)
         self.assertIn('only in demo mode', refused.stderr)
-        issued = subprocess.run(command, cwd=ROOT, env=self.env, capture_output=True, text=True, timeout=10)
+        issued = subprocess.run(command, cwd=ROOT, env=self.env, capture_output=True, check=False, text=True, timeout=10)
         self.assertEqual(issued.returncode, 0, issued.stderr)
         invite = issued.stdout.strip()
         self.assertIsNotNone(self.app.TOKEN_PATTERN.fullmatch(invite))
@@ -436,6 +453,7 @@ class SecurityChecks(unittest.TestCase):
         self.assert_absent(body, (email,))
         for filename in ('server.py', 'auth.py', 'catalog.json'):
             shutil.copyfile(ROOT / filename, self.directory / filename)
+        shutil.copytree(ROOT / 'mcf', self.directory / 'mcf')
         public_database = self.app.PUBLIC / 'new-demo.sqlite3'
         rejected = self.import_demo(public_database, root=self.directory)
         self.assertEqual(rejected.returncode, 1)
@@ -735,7 +753,7 @@ class SecurityChecks(unittest.TestCase):
         self.assertEqual(self.restore_demo(source, restored).returncode, 0)
         self.assertEqual(self.import_demo(restored).returncode, 0)
         refused = subprocess.run([sys.executable, '-m', 'checks.demo_reactivate', str(restored)],
-                                 cwd=ROOT, env=self.env | {'DEMO_MODE': '0'}, capture_output=True,
+                                 cwd=ROOT, env=self.env | {'DEMO_MODE': '0'}, capture_output=True, check=False,
                                  text=True, timeout=10)
         self.assertEqual(refused.returncode, 2)
         self.assertIn('only in demo mode', refused.stderr)
@@ -828,7 +846,7 @@ class SecurityChecks(unittest.TestCase):
 
     def restore_demo(self, source, target, **settings):
         return subprocess.run([sys.executable, '-m', 'checks.demo_restore', str(source), str(target)],
-                              cwd=ROOT, env=self.env | settings, capture_output=True, text=True, timeout=10)
+                              cwd=ROOT, env=self.env | settings, capture_output=True, check=False, text=True, timeout=10)
 
     def test_isolated_restore_preserves_the_snapshot_and_invalidates_its_credentials(self):
         source_path = self.directory / 'restore-source.sqlite3'

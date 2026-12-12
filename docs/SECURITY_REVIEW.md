@@ -1,5 +1,15 @@
 # FOAMFIELD security review
 
+## Amazon MCF follow-up on 13 December 2026
+
+The [MCF checks](../checks/mcf_checks.py) use temporary SQLite databases, fictional recipients and simulated transports. They cover token renewal, fixed hosts, credential redaction, mode isolation, approval and inventory mismatches, payment replay, concurrent claims, uncertain submission, partial packages, cancellation, administrator-only actions and customer visibility. The [browser test](../checks/mcf.spec.mjs) exercises a synthetic puzzle through the dispatcher and checkout screens. The [contract check](../checks/mcf_models.py) validates seven examples against pinned public Amazon models.
+
+The store defaults to disabled mode. Production needs explicit flags, an independently verified grant fingerprint, active AU marketplace participation, merchant credentials, private approval records, dispatcher enablement, matching inventory and a valid offer. The worker rechecks paid order identity and eligibility before a submission. Unknown submission results use the original reference for reconciliation. A second ambiguous submission followed by a missing reference stops further submission. Only fixed error codes are recorded. See [operations and recovery](../AMAZON_MCF_SETUP.md#troubleshooting-and-recovery).
+
+These checks cannot attest merchant authorisation, physical goods, provider availability, live payment, SMTP delivery, infrastructure controls or production recovery. Authorised sandbox testing, secure operation and commercial acceptance remain open.
+
+## Original review scope
+
 Reviewed on 9 December 2026 on `dev/frontend-maintenance`, starting at `d779c4c0ec60d0bf926940a6faa5346ea97edfa6`. The assessment combined source review, redacted Git history scanning, dependency advisories and defensive checks against a loopback demo. The checks used fresh temporary databases, fictional identities, generated credential markers and inert content. Tracking records were seeded directly for read-only checks. No payment, replenishment, order processing, employee dispatch or shipment endpoint was exercised.
 
 Updated on 12 December 2026. The [recovery and access review](#12-december-recovery-and-access-review) covers the current demo. Earlier results below describe the versions tested on those dates.

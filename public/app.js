@@ -116,6 +116,7 @@ function cartView() {
 async function checkoutView() {
   await loadCatalog();
   if (!cartLines().length) return cartView();
+  if (cartLines().some(item => item.mcf)) return location.assign('/checkout');
   const { user } = await api('me');
   show('Checkout', '<p><b>Subtotal ' + money(cartTotal()) + ' AUD</b></p>' +
     (config.demo ? '<p class="muted">Demo checkout. Use fictional details and an email ending in .test.</p>' : '') +
@@ -128,12 +129,22 @@ async function checkoutView() {
     (config.demo ? '<label>Discount code (optional)<input name="coupon" maxlength="24"></label>' : '') +
     '<small>Local postcodes ' + escape(config.postcodes.join(', ')) + '</small>', config.demo ? 'Open demo payment' : 'Continue to Stripe'));
 }
+function shipmentDetails(shipments = []) {
+  return shipments.map(shipment => '<div class="entry"><b>Shipment · ' + escape(shipment.state) + '</b>' +
+    shipment.items.map(item => '<div>Item ' + escape(item.line) + ' × ' + escape(item.qty) +
+      (item.package ? ' · Package ' + escape(item.package) : '') + '</div>').join('') +
+    shipment.packages.map(box => '<p>Package ' + escape(box.id) + ' · ' + escape(box.state.replaceAll('_',' ')) +
+      '<br>' + escape(box.carrier) + (box.number ? ' · Tracking number <strong>' + escape(box.number) + '</strong>' : '') + '</p>').join('') +
+    '</div>').join('');
+}
 function orderDetails(order, staff = false) {
   const items = order.items.map(line => '<div>' + line.qty + ' × ' + escape(line.name) + ' · ' + money(line.price * line.qty) + '</div>').join('');
   return '<div class="entry"><strong>' + escape(order.id) + '</strong><p>Payment <b>' + escape(order.payment) +
-    '</b> · Delivery <b>' + escape(order.state) + '</b></p><p>' + (order.method === 'local' ? 'Local employee delivery' : 'Parcel delivery') +
+    '</b> · Delivery <b>' + escape(order.state) + '</b></p><p>' +
+    (order.method === 'mcf' ? 'Amazon MCF' : order.method === 'local' ? 'Local employee delivery' : 'Parcel delivery') +
     '</p>' + items + '<p>Delivery fee ' + money(order.shipping) + ' · Total <strong>' + money(order.total) + ' AUD</strong></p>' +
     (staff ? '<p>' + escape(order.name) + ' · ' + escape(order.email) + '</p><p>' + escape(order.address) + ' · ' + escape(order.postcode) + '</p>' : '') +
+    shipmentDetails(order.shipments) +
     (order.proof ? '<p>Delivery note · ' + escape(order.proof) + '</p>' : '') +
     (order.carrier ? '<p>Carrier and tracking · ' + escape(order.carrier) + '</p>' : '') +
     (order.return_reason ? '<p>Return request · ' + escape(order.return_reason) + '</p>' : '') +
@@ -204,6 +215,13 @@ function staffActions(order, role, drivers) {
   const admin = role === 'admin';
   const action = (id, label, controls = '') => form('staff-action',
     '<input type="hidden" name="id" value="' + escape(order.id) + '"><input type="hidden" name="action" value="' + id + '">' + controls, label);
+  if (order.method === 'mcf') {
+    const refundable = ['cancelled', 'unfulfillable'].includes(order.state) ||
+      (order.state === 'delivered' && order.return_reason);
+    return admin && refundable && ['paid','refund pending','refund failed'].includes(order.payment)
+      ? action('refund', order.payment === 'refund pending' ? 'Refresh refund status' : 'Confirm full refund')
+      : '<p>Manage shipments in <a href="/admin?section=mcf">Amazon MCF</a>.</p>';
+  }
   if (order.payment === 'paid') {
     if (admin && order.state === 'processing') fields.push(action('prepare', 'Mark prepared'));
     if (admin && order.method === 'local' && ['processing', 'prepared', 'assigned', 'delivery failed'].includes(order.state) && drivers.length) {
@@ -273,7 +291,7 @@ async function editProduct(id) {
     (item ? '<img class="detail-image" src="' + escape(item.image) + '" alt="Current photo">' : '') +
     form('save-product', '<input type="hidden" name="id" value="' + escape(id) + '">' +
       input('Product name', 'name', 'text', value('name') + ' maxlength="160"') +
-      '<label>Category<select name="category">' + ['Blasters', 'Darts & Gear'].map(category =>
+      '<label>Category<select name="category">' + ['Blasters', 'Darts & Gear', 'Puzzles', 'Building Sets', 'Plush Toys', 'Board Games'].map(category =>
         '<option' + (category === item?.category ? ' selected' : '') + '>' + category + '</option>').join('') + '</select></label>' +
       input('Series', 'series', 'text', value('series') + ' maxlength="40"') +
       input('Price (AUD)', 'price', 'number', 'min="0.01" max="9999.99" step="0.01" value="' +
@@ -366,7 +384,9 @@ function showPrivacy() {
     The browser keeps the cart locally, uses a session cookie for sign-in, and temporarily saves a checkout
     tracking code in the tab. Sign-in sessions expire after 24 hours. Anyone with a tracking link can see order
     status, items, totals and the event timeline. Sign in to the account used for checkout to see recorded delivery details.
-  </p><p>Opening Directions sends the listed store address and postcode to Google Maps.</p>`);
+  </p><p>When you choose Amazon delivery, the store uses your name, delivery address and selected items
+    for Amazon delivery estimates and fulfilment. Shipment updates may be emailed to the checkout address.
+    Opening Directions sends the listed store address and postcode to Google Maps.</p>`);
 }
 const inquiries = {
   support: ['Contact the shop', 'How can we help?', 'Send request'],
@@ -439,7 +459,7 @@ async function view(name) {
         (config.demo ? '<p>These are sample delivery options and prices for the demo.</p>' : '') +
         '<p>Choose parcel shipping or employee delivery at checkout. Dispatch assigns eligible local orders to a driver. ' +
         'Shipment status appears after staff record the shipment.</p><p>Delivery costs $5.95 locally or $9.95 by parcel. ' +
-        'Delivery is free on orders of $100 or more.</p>' +
+        'Local and parcel delivery are free on orders of $100 or more. For eligible toys, Amazon Standard has a separate fee shown at checkout.</p>' +
         form('postcode', input('Check your postcode', 'postcode', 'text', 'inputmode="numeric" pattern="[0-9]{4}"'), 'Check local delivery') +
         '<p><a class="secondary" href="/tracking">Track an order</a></p>');
     case 'returns':

@@ -22,6 +22,10 @@ function collection() {
           <option value="">All gear</option>
           <option>Blasters</option>
           <option>Darts &amp; Gear</option>
+          <option>Puzzles</option>
+          <option>Building Sets</option>
+          <option>Plush Toys</option>
+          <option>Board Games</option>
         </select>
       </label>
       <label>
@@ -95,7 +99,9 @@ function productPage(id) {
       escape(variant.id) + '"' + (variant.stock ? '' : ' disabled') + '>' + escape(variant.label) + ' · ' +
       money(variant.price) + ' · ' + (variant.stock ? variant.stock + ' available' : 'Sold out') + '</option>').join('') +
       '</select></label>', 'Add to cart') : '<p>Sold out</p>') +
-    '<p><a href="/cart">View cart →</a></p><p>Australian parcel delivery. Local employee delivery depends on your postcode.</p></section></div>';
+    '<p><a href="/cart">View cart →</a></p><p>' + (item.variants.some(variant => variant.mcf) ?
+      'Amazon Standard is available for eligible options. Review your delivery fee and dates at checkout.' :
+      'Australian parcel delivery. Local employee delivery depends on your postcode.') + '</p></section></div>';
 }
 function cartPage() {
   const lines = cartLines();
@@ -111,7 +117,8 @@ function cartPage() {
 function summary(quote) {
   return '<h2>Order summary</h2>' + quote.items.map(item => priceRow(item.qty + ' × ' + item.name,item.price * item.qty)).join('') +
     priceRow('Subtotal',quote.subtotal) + priceRow('Discount',-quote.discount) + priceRow('Delivery',quote.shipping) +
-    '<hr>' + priceRow('Total AUD',quote.total);
+    (quote.estimate ? '<p>Amazon Standard · estimated delivery ' + escape(quote.estimate.earliest) +
+      ' to ' + escape(quote.estimate.latest) + ' (UTC)</p>' : '') + '<hr>' + priceRow('Total AUD',quote.total);
 }
 let reviewedOrder;
 async function checkoutPage() {
@@ -135,11 +142,28 @@ async function checkoutPage() {
     '<p>Enter delivery details to see your final total.</p></aside></div>';
   const form = page.querySelector('form');
   const postcode = form.elements.postcode;
+  const select = form.elements.method;
+  const localStock = cartLines().every(item => (item.localStock ?? item.stock) >= cart[item.id]);
+  const amazonStock = cartLines().every(item => item.mcf >= cart[item.id]);
+  if (!localStock && !amazonStock) {
+    form.querySelector('button').disabled = true;
+    page.querySelector('#quote').innerHTML = '<h2>Delivery unavailable</h2><p>No single delivery method covers this cart. ' +
+      '<a href="/cart">Review quantities or order items separately.</a></p>';
+    return;
+  }
+  if (amazonStock) {
+    select.add(new Option('Amazon Standard','mcf'));
+    if (!localStock) select.remove(0);
+    select.closest('label').insertAdjacentHTML('afterend',
+      '<small>Amazon delivery uses your name, address and items to check availability and quote the fee. ' +
+      (config.demo ? 'Use fictional details only.' : 'Amazon receives these details when you review your order.') +
+      (user?.role === 'customer' ? '' : ' Sign in before checkout to see package tracking. Guest links show order status only.') + '</small>');
+  }
   postcode.addEventListener('input', () => {
-    const select = form.elements.method;
-    const eligible = config.postcodes.includes(postcode.value);
-    if (eligible && select.options.length === 1) select.add(new Option('Local employee delivery','local'));
-    if (!eligible && select.options.length > 1) select.remove(1);
+    const eligible = localStock && config.postcodes.includes(postcode.value);
+    const local = select.querySelector('option[value="local"]');
+    if (eligible && !local) select.add(new Option('Local employee delivery','local'));
+    if (!eligible && local) local.remove();
   });
   form.addEventListener('input', () => {
     if (!reviewedOrder) return;

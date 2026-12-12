@@ -8,6 +8,7 @@ A foam-dart toy storefront demo built with Python 3.12, SQLite and browser JavaS
 | --- | --- |
 | `server.py` | Python HTTP server, frontend routes, JSON API and SQLite setup |
 | `auth.py` | Token generation and credential hashing shared with offline recovery |
+| `mcf/` | Amazon SP-API client, offline provider, approval checks, SQLite migration and background jobs |
 | `catalog.json` | Sample product descriptions, prices and image paths used to seed a fresh database |
 | `public/` | Homepage, shop and admin page shells, browser JavaScript, stylesheets, photos and fonts |
 | `templates/` | Shared storefront header, footer and dialog markup inserted by the Python server |
@@ -80,7 +81,13 @@ Set `DEMO_MODE=0` with Stripe test credentials first. Use the deployment's HTTPS
 
 Register `POST /api/stripe/webhook` for `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.expired`, `refund.created`, and `refund.updated`. The server prices cart items, verifies webhook signatures and payment totals, and stores Stripe transaction and refund references. Stripe hosts card entry and receives the customer's receipt email. Confirm receipt delivery, production tax treatment, fulfillment rates and launch catalog details using the merchant's settings.
 
-The Cloud preview is private to the environment owner. Use a public HTTPS deployment for a merchant webhook. The hosted Stripe flow needs merchant credentials and end-to-end testing with a Stripe test checkout before launch. There is no live carrier API, inventory feed or mailing-list service connection. Newsletter, support and registration submissions are stored locally.
+The Cloud preview is private to the environment owner. Use a public HTTPS deployment for a merchant webhook. The hosted Stripe flow needs merchant credentials and end-to-end testing with a Stripe test checkout before launch. Newsletter, support and registration submissions are stored locally.
+
+## Amazon MCF
+
+Read [Amazon MCF setup](AMAZON_MCF_SETUP.md) and [.env.example](.env.example) before configuring a provider. MCF is disabled by default. No seeded listing qualifies. Run `python -m checks.mcf_demo` for an isolated ordinary puzzle checkout on loopback port 4318. Admin → Amazon MCF contains the mapping, availability, reconciliation and cancellation controls. The [implementation report](docs/AMAZON_MCF_IMPLEMENTATION.md) lists changes, verification and launch dependencies.
+
+Australian checkout offers Amazon Standard only for fully eligible carts. It uses the estimated Amazon fee in AUD and keeps FBA inventory separate from local stock. The free shipping threshold covers local and parcel methods. The Amazon client, optional shipment email and credentials require separate merchant verification. No real shipments or messages are part of the local tests.
 
 ## Reference feature audit
 
@@ -94,7 +101,7 @@ The main navigation, footer, collections and linked public pages on [TASER.com](
 | Shipping policies and eligibility | Parcel fees, postcode eligibility, free-shipping threshold and employee dispatch. Staff enter parcel tracking manually. |
 | Return, repair and replacement support | Return requests, full and partial demo refunds, SKU-level restocking and a warranty inquiry that staff can review. No automatic replacement guarantee or repair logistics. |
 | Product registration and product resources | Registration intake, manufacturer manual search, FAQ and play guides. |
-| Content hub, company pages and newsletter | Play and shopping guides, company and preview privacy information, and saved newsletter sign-ups. No publishing CMS, press feed or email provider. |
+| Content hub, company pages and newsletter | Play and shopping guides, company and preview privacy information, and saved newsletter sign-ups. No publishing CMS, press feed or newsletter delivery provider. |
 | Training and trainer resources | Workshop requests and host applications. No booking calendar or attendance system. |
 | Find a store | Staff-managed store directory with postcode and suburb search, opening hours and directions. Starts empty until staff publish locations. |
 | Dealer, affiliate and restricted external purchasing programmes | Staff-reviewed retail and affiliate inquiries. Partner accounts, commission tracking and external purchase programmes are outside this preview. |
@@ -124,6 +131,9 @@ Activate the Python 3.12 virtual environment and install `requirements.txt` firs
 npm ci
 npx playwright install chromium firefox webkit
 npm run check
+npm run check:security
+npm run check:mcf
+npm run build
 ```
 
 In Windows PowerShell, use the `npm.cmd` and `npx.cmd` equivalents if script execution is disabled. On Linux, use `npx playwright install --with-deps chromium firefox webkit` if browser system dependencies are missing.
@@ -132,6 +142,8 @@ In Windows PowerShell, use the `npm.cmd` and `npx.cmd` equivalents if script exe
 - `npm run check:http` validates served HTML and asset responses without launching a browser. It checks image and font hashes against the [licensing register](docs/ASSET_LICENSING_REGISTER.md). Review the source, licence and hash together whenever a file changes. GitHub Actions runs this check and `npm run check:static` on branch pushes and pull requests targeting `main`.
 - `npm run check:browser` includes the HTTP check and runs Playwright and axe on Chromium, Firefox and WebKit at 1440, 768 and 320 CSS pixels. It checks public storefront pages, admin sign-in, informational navigation, catalog links, keyboard focus, reduced motion and browser errors. The test server uses a fresh demo database on loopback.
 - `python checks/security_checks.py` runs defensive HTTP, account, session, upload, logging, deletion and backup recovery checks with synthetic fixtures on an ephemeral loopback server. `npx playwright test --project=security` runs the Chromium privacy checks, which are also included in `npm run check:browser`.
+- `npm run check:mcf` runs offline Python integration tests. GitHub Actions also runs the backend security suite, pinned Amazon model checks, browser projects and build smoke test. `npx playwright test --project=mcf` selects the Chromium puzzle workflow from the full suite. [API schema validation](AMAZON_MCF_SETUP.md#contract-and-sandbox-testing) uses a separate development dependency.
+- `npm run build` packages the Python runtime source, schema, templates, reviewed public file list and font notices into `dist/foamfield.zip` and checks the extracted demo. The archive includes images still awaiting publication rights.
 - `npm run format` formats the HTML page shells, shared templates and CSS.
 
 The [cross-browser QA report](docs/frontend-qa.md) records the latest test results, GitHub Actions run and coverage limits.
