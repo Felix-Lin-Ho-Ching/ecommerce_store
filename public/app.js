@@ -118,7 +118,7 @@ async function checkoutView() {
   if (!cartLines().length) return cartView();
   const { user } = await api('me');
   show('Checkout', '<p><b>Subtotal ' + money(cartTotal()) + ' AUD</b></p>' +
-    (config.demo ? '<p class="muted">Demo checkout. Use sample contact and address details.</p>' : '') +
+    (config.demo ? '<p class="muted">Demo checkout. Use fictional details and an email ending in .test.</p>' : '') +
     form('checkout', input('Full name', 'name', 'text', 'autocomplete="name"') +
     input('Email', 'email', 'email', 'autocomplete="email" value="' + escape(user?.role === 'customer' ? user.email : '') + '"') +
     input('Street address, suburb and state', 'address', 'text', 'autocomplete="street-address"') +
@@ -137,7 +137,8 @@ function orderDetails(order, staff = false) {
     (order.proof ? '<p>Delivery note · ' + escape(order.proof) + '</p>' : '') +
     (order.carrier ? '<p>Carrier and tracking · ' + escape(order.carrier) + '</p>' : '') +
     (order.return_reason ? '<p>Return request · ' + escape(order.return_reason) + '</p>' : '') +
-    (order.discount ? '<p>Discount ' + escape(order.discount.code) + ' · −' + money(order.discount.amount) + '</p>' : '') +
+    (order.discount ? '<p>Discount' + (order.discount.code ? ' ' + escape(order.discount.code) : '') +
+      ' · −' + money(order.discount.amount) + '</p>' : '') +
     (order.refunded ? '<p>Refunded ' + money(order.refunded) + '</p>' : '') +
     (staff && order.intent ? '<p class="muted">Transaction ' + escape(order.intent) + '</p>' : '') +
     (staff && order.refund_id ? '<p class="muted">Refund ' + escape(order.refund_id) + '</p>' : '') +
@@ -190,7 +191,7 @@ function renderAuth(target) {
   const signup = !staff && config.demo && authMode === 'signup';
   const mode = signup ? 'signup' : 'login';
   show(staff ? 'Staff sign-in' : 'Your account',
-    (staff && config.demo ? '<p class="muted">Demo dispatcher <b>dispatch@foamfield.test</b> / <b>demo-dispatch</b><br>Demo driver <b>driver@foamfield.test</b> / <b>demo-driver</b></p>' : '') +
+    (staff && config.demo && !config.restored_demo ? '<p class="muted">Demo dispatcher <b>dispatch@foamfield.test</b> / <b>demo-dispatch</b><br>Demo driver <b>driver@foamfield.test</b> / <b>demo-driver</b></p>' : '') +
     (signup ? '<p>Use the fictional email and private invitation from the demo operator. Choose a password for this demo.</p>' : '') +
     form(mode, input('Email', 'email', 'email', 'autocomplete="username"') +
       input('Password', 'password', 'password', signup ? 'autocomplete="new-password"' : 'autocomplete="current-password"') +
@@ -224,6 +225,11 @@ function staffActions(order, role, drivers) {
   }
   return fields.join('');
 }
+function deliveryDetails(order) {
+  return '<div class="entry"><strong>' + escape(order.id) + '</strong><p>Delivery <b>' + escape(order.state) +
+    '</b></p><p>' + escape(order.name) + '</p><p>' + escape(order.address) + ' · ' + escape(order.postcode) +
+    '</p>' + order.items.map(line => '<div>' + escape(line.qty) + ' × ' + escape(line.name) + '</div>').join('') + '</div>';
+}
 async function account(target) {
   const { user } = await api('me');
   if (!user) return renderAuth(target);
@@ -236,7 +242,8 @@ async function account(target) {
     '<div class="row spread entry"><span>' + escape(user.email) + '</span><button class="secondary" data-logout>Sign out</button></div>' +
     (user.role === 'admin' ? '<p class="row"><button class="button" data-view="manage-catalog">Manage products</button>' +
       '<button class="secondary" data-view="manage-locations">Manage store locations</button></p>' : '') +
-    (orders.length ? orders.map(order => '<section class="entry">' + orderDetails(order, staff) +
+    (orders.length ? orders.map(order => '<section class="entry">' +
+      (user.role === 'driver' ? deliveryDetails(order) : orderDetails(order, staff)) +
       (staff ? staffActions(order, user.role, drivers) :
         '<button class="secondary" data-track="' + escape(order.tracking) + '">Track order</button>') + '</section>').join('') : '<p>No orders yet.</p>') +
     (user.role === 'admin' && requests.length ? '<h3>Customer and partner requests</h3>' + requests.map(ticket =>
@@ -343,7 +350,7 @@ const information = {
 function showPrivacy() {
   const days = count => `${count} ${count === 1 ? 'day' : 'days'}`;
   const retention = config.demo ? `<p>
-    Use fictional details. Newsletter signups are saved locally without sending email.
+    Use fictional details and an email ending in .test. Newsletter signups are saved locally without sending email.
   </p><p>
     The demo removes expired sessions and invitations during cleanup. Support inquiries and their status records
     are eligible for cleanup ${days(config.retention_days.support)} from submission, including open inquiries.
@@ -358,7 +365,7 @@ function showPrivacy() {
   </p>` + retention + `<p>
     The browser keeps the cart locally, uses a session cookie for sign-in, and temporarily saves a checkout
     tracking code in the tab. Sign-in sessions expire after 24 hours. Anyone with a tracking link can see order
-    status. Sign in to the account used for checkout to see recorded delivery details.
+    status, items, totals and the event timeline. Sign in to the account used for checkout to see recorded delivery details.
   </p><p>Opening Directions sends the listed store address and postcode to Google Maps.</p>`);
 }
 const inquiries = {

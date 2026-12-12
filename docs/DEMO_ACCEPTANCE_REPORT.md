@@ -4,6 +4,8 @@ Reviewed on 10 December 2026 on `dev/frontend-maintenance`. The review started a
 
 The corrected branch is ready to freeze for the isolated demonstration. Public release still depends on image reuse rights, hosting controls and commercial verification. The [feature status](FEATURE_STATUS.md) records which capabilities are verified and which require further evidence.
 
+**12 December follow-up.** The results below describe the 10 December acceptance run. The [recovery and access review](SECURITY_REVIEW.md#12-december-recovery-and-access-review) supersedes the password and tracking-link limitation for restores made with the updated demo utility. The [asset licensing register](ASSET_LICENSING_REGISTER.md) records the current publication holds. Commercial acceptance remains open.
+
 ## Findings and corrections
 
 | Area | Observed defect and correction |

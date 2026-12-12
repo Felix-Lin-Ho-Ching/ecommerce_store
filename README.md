@@ -1,12 +1,13 @@
 # Foam Field
 
-A foam-dart toy storefront demo built with Python 3.12, SQLite and browser JavaScript. It uses sample AUD prices, stock and delivery options for six Sydney postcodes. Nerf is a Hasbro trademark. Main catalog photos are credited to Hasbro, and the banner image is illustrative. [Demo acceptance and image provenance](docs/DEMO_ACCEPTANCE_REPORT.md#catalog-and-image-provenance)
+A foam-dart toy storefront demo built with Python 3.12, SQLite and browser JavaScript. It uses sample AUD prices, stock and delivery options for six Sydney postcodes. Nerf is a Hasbro trademark. Main catalog photos are credited to Hasbro, and the banner image is illustrative. Commercial clearance is outstanding for all 13 images. See the [asset licensing register](docs/ASSET_LICENSING_REGISTER.md) and [nine open requirements](docs/FEATURE_STATUS.md#outstanding-commercial-requirements).
 
 ## Project structure
 
 | Path | Contents |
 | --- | --- |
 | `server.py` | Python HTTP server, frontend routes, JSON API and SQLite setup |
+| `auth.py` | Token generation and credential hashing shared with offline recovery |
 | `catalog.json` | Sample product descriptions, prices and image paths used to seed a fresh database |
 | `public/` | Homepage, shop and admin page shells, browser JavaScript, stylesheets, photos and fonts |
 | `templates/` | Shared storefront header, footer and dialog markup inserted by the Python server |
@@ -14,7 +15,7 @@ A foam-dart toy storefront demo built with Python 3.12, SQLite and browser JavaS
 | `checks/` and `playwright.config.mjs` | Local static and browser checks |
 | `requirements.txt` and `package-lock.json` | Pinned Python runtime dependency and locked Node development dependencies |
 
-The browser loads product images from the catalog and picks up approved packaging images by product ID. On startup, the demo replaces references to the four original product illustrations with the corresponding `*-hasbro.webp` catalog photos and preserves staff-uploaded photos and edited listing text. The original files remain available for legacy links.
+The browser loads product images from the catalog and finds allowlisted packaging files by product ID. On startup, the demo replaces references to the four original product illustrations with the corresponding `*-hasbro.webp` catalog photos and preserves staff-uploaded photos and edited listing text. The original files remain available for legacy links.
 
 ## Preview
 
@@ -41,7 +42,7 @@ New databases record their demo or live mode and startup rejects a mode mismatch
 
 To create a fictional customer account, run `python -m checks.demo_invite shopper@example.test` from the repository root with the same `DEMO_MODE` and `DATABASE_PATH` settings as the demo server. Give the code privately to the participant. In **Account → Create an account**, they enter the same address, a new demo password and the invitation. The code expires after 30 minutes or after use. Issuing another code replaces the previous one for that address. Public live signup is disabled pending mailbox verification. Existing customers can still sign in.
 
-The demo removes expired sessions and invitations and ages out support inquiries and newsletter records at startup and every 15 minutes while the server runs. Support and newsletter submissions require a fictional `.test` email. Retention starts at submission or signup. For existing newsletter entries with no timestamp, the first upgraded startup starts the retention period. Stop older server processes before upgrading a demo database.
+The demo removes expired sessions and invitations and ages out support inquiries and newsletter records at startup and every 15 minutes while the server runs. All seven inquiry forms, newsletter signup and demo checkout require a fictional `.test` email. Use fictional details in every field. The support and newsletter cutoffs run from submission or signup. For existing newsletter entries with no timestamp, the first upgraded startup starts the retention period. Stop older server processes before upgrading a demo database.
 
 | Demo setting | Default | Accepted values |
 | --- | --- | --- |
@@ -49,7 +50,17 @@ The demo removes expired sessions and invitations and ages out support inquiries
 | `FOAMFIELD_DEMO_SUPPORT_RETENTION_DAYS` | `90` | `1`–`3650` days |
 | `FOAMFIELD_DEMO_NEWSLETTER_RETENTION_DAYS` | `30` | `1`–`3650` days |
 
-Keep demo snapshots separate from live data and outside `public/`. Create a consistent snapshot with the SQLite backup API, then restrict access to the service account and authorized operators. For a synthetic restore, with `DEMO_MODE=1`, run `python -m checks.demo_restore work/backups/demo.sqlite3 work/restored/demo.sqlite3`. Create the private destination directory first. The command requires hard-link support and a destination filename with no existing SQLite database, WAL, shared-memory or rollback-journal files. It verifies the demo marker and snapshot integrity, then clears all captured sessions and invitations before publishing the restored file. Start the demo with `DATABASE_PATH` set to the restored file and the intended retention settings. Startup reapplies the retention cutoff before the server accepts requests. Operators manage directory permissions, encryption, backup expiry and reconciliation of records deleted after a snapshot was taken. [Data privacy review](docs/DATA_PRIVACY_REVIEW.md#sqlite-and-backup-controls)
+### Restore a synthetic demo
+
+**Never start the server on a raw backup.** A snapshot can still contain old passwords in hashed form, working links, contact details and records deleted later. A direct file copy bypasses credential invalidation. For a clean demo with standard sample logins, use a new database.
+
+1. Use a trusted synthetic snapshot created with the SQLite backup API in a private directory. Close the backup and keep it unchanged. If WAL, shared-memory or journal files remain, make a new consistent backup. Keep all copies outside `public/` and separate from live data.
+2. Set `DEMO_MODE=1`. Create the private destination directory first. Run `python -m checks.demo_restore work/backups/demo.sqlite3 work/restored/demo.sqlite3`. The destination must support hard links and have no existing database or sidecars at that name. The utility checks mode and integrity, locks **every** copied account, removes sessions and invitations, rotates order links and rebuilds the copy before publishing it. The original snapshot stays private and unchanged.
+3. Keep the restored file offline. Reconcile later deletions, closures, role changes and withdrawals using independent records. Review previously published uploads and locations. If the intended access or data cannot be verified, leave the account locked or use a fresh demo.
+4. For each approved existing fictional account, run `python -m checks.demo_reactivate work/restored/demo.sqlite3` in a private terminal. Enter the fictional email and a **new unique** password of 15–128 characters at the hidden prompts. The operator must verify the saved role first. The command only unlocks the selected account. It cannot check password reuse against discarded history. The sample staff passwords below stay disabled on restores.
+5. Set `DATABASE_PATH` to the restored file, check retention settings and start the demo on loopback. Startup applies age cutoffs. Newly invited accounts use the normal invitation process. Reactivated customers can access new links in their order history. Guest links have no self-service reissue path. Protect and expire all copies separately. See [backup controls](docs/DATA_PRIVACY_REVIEW.md#sqlite-and-backup-controls).
+
+### Walk through a fresh demo
 
 1. Add a toy to the cart and choose local employee delivery with postcode `2000`.
 2. Try a declined payment, then approve it and keep the private tracking link. You can also cancel and return to your saved cart. No payment credentials are required.
@@ -103,7 +114,7 @@ Discounts creates percentage codes for mock checkout. Overview reports order tot
 
 The storefront links to `/collections`, `/products/<id>`, `/cart`, `/checkout`, `/confirmation` and `/tracking`. Confirmation and tracking use a private order token. Checkout validates an Australian postcode, shows eligible delivery methods and obtains a server-calculated quote. The server compares the quote with current prices, stock and discounts before creating the order. Demo approval and stock changes are transactional.
 
-The admin includes Customers and Reports, plus order detail URLs that require an admin session. Product galleries support verified catalog packaging photos and additional uploaded images. The Reports section includes stock and catalog related staff activity in the audit history and an order CSV export. Preview payments and refunds remain simulated. Live payments, automated email and live carrier services require separate merchant integrations.
+The admin includes Customers and Reports, plus order detail URLs that require an admin session. Drivers see only their active, assigned, paid local deliveries. Product galleries support bundled packaging photos and additional uploaded images. The Reports section includes stock and catalog related staff activity in the audit history and an order CSV export. Preview payments and refunds remain simulated. Live payments, automated email and live carrier services require separate merchant integrations.
 
 ## Development checks
 
@@ -118,7 +129,7 @@ npm run check
 In Windows PowerShell, use the `npm.cmd` and `npx.cmd` equivalents if script execution is disabled. On Linux, use `npx playwright install --with-deps chromium firefox webkit` if browser system dependencies are missing.
 
 - `npm run check:static` checks syntax for the public JavaScript files and validates CSS with Stylelint.
-- `npm run check:http` validates served HTML and asset responses without launching a browser. GitHub Actions runs this check and `npm run check:static` on branch pushes and pull requests targeting `main`.
+- `npm run check:http` validates served HTML and asset responses without launching a browser. It checks image and font hashes against the [licensing register](docs/ASSET_LICENSING_REGISTER.md). Review the source, licence and hash together whenever a file changes. GitHub Actions runs this check and `npm run check:static` on branch pushes and pull requests targeting `main`.
 - `npm run check:browser` includes the HTTP check and runs Playwright and axe on Chromium, Firefox and WebKit at 1440, 768 and 320 CSS pixels. It checks public storefront pages, admin sign-in, informational navigation, catalog links, keyboard focus, reduced motion and browser errors. The test server uses a fresh demo database on loopback.
 - `python checks/security_checks.py` runs defensive HTTP, account, session, upload, logging, deletion and backup recovery checks with synthetic fixtures on an ephemeral loopback server. `npx playwright test --project=security` runs the Chromium privacy checks, which are also included in `npm run check:browser`.
 - `npm run format` formats the HTML page shells, shared templates and CSS.

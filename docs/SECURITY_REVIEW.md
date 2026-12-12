@@ -2,11 +2,11 @@
 
 Reviewed on 9 December 2026 on `dev/frontend-maintenance`, starting at `d779c4c0ec60d0bf926940a6faa5346ea97edfa6`. The assessment combined source review, redacted Git history scanning, dependency advisories and defensive checks against a loopback demo. The checks used fresh temporary databases, fictional identities, generated credential markers and inert content. Tracking records were seeded directly for read-only checks. No payment, replenishment, order processing, employee dispatch or shipment endpoint was exercised.
 
-Updated on 10 December 2026 after checking invitation-gated demo enrollment, scheduled retention, application logs, and database isolation and restore with synthetic fixtures. See the follow-up results below.
+Updated on 12 December 2026. The [recovery and access review](#12-december-recovery-and-access-review) covers the current demo. Earlier results below describe the versions tested on those dates.
 
 ## Findings
 
-The two reviews record 1 High, 7 Medium and 3 Low findings, with zero Critical findings. The [data privacy review](DATA_PRIVACY_REVIEW.md) includes the three `PRIV` findings and cross-references the security findings without counting them again.
+The initial two reviews recorded 1 High, 7 Medium and 3 Low findings, with zero Critical findings. The [data privacy review](DATA_PRIVACY_REVIEW.md) includes the three `PRIV` findings and cross-references the security findings without counting them again.
 
 | ID and severity | Affected component and evidence | Impact | Remediation status and remaining limits |
 | --- | --- | --- | --- |
@@ -66,3 +66,28 @@ All runtime tests stayed on loopback. No payment, commercial order processing or
 | Redacted Gitleaks and staged diff review | Zero matches in the staged changes or locally reachable history. The staged data fixtures use fictional addresses and generate credential markers at runtime. |
 
 Review the open hosting-level encryption, permissions and recovery requirements in the [data privacy review](DATA_PRIVACY_REVIEW.md#open-hosting-and-recovery-requirements). Commercial requirements and the associated external dependencies are tracked in [feature status](FEATURE_STATUS.md#outstanding-commercial-requirements).
+
+## 12 December recovery and access review
+
+The review started at `21f96e4` on `dev/frontend-maintenance`. All runtime checks used disposable, synthetic loopback fixtures. Four focused checks failed before correction and passed afterwards.
+
+| Finding | Before correction | Verified outcome and limits |
+| --- | --- | --- |
+| SEC-09 · Restored passwords | A customer signed up with a generated password. After backup, the test replaced the source salt and hash and invalidated its session directly in the fixture. The source rejected the old password. Restoring the snapshot and starting twice brought back a 200 login with that password. | **Fixed in the demo utility.** Restored accounts retain IDs and roles but lose their salts and hashes. Both customer passwords and both default staff passwords returned generic 401 responses without a cookie. The unchanged source still accepted the later password. Sessions and invitations are removed. Missing staff are not reseeded. |
+| SEC-10 · Copied order links | A pre-restore bearer link still returned 200 on the copy. Bearer summaries included discount codes. | **Mitigated.** Restored guest and account links returned 404. Distinct new tokens returned 200, preserved account associations and omitted tokens and contact details from summaries. Non-owners see the discount amount only. General expiry, guest reissue and revocation across independent copies remain open. |
+| SEC-11 · Driver data exposure | The assigned-order response included completed and parcel records and used the dispatcher serializer. An unrecognised role fell through to the all-orders query. | **Fixed for the orders read route.** Only active paid local assignments and delivery fields reach the driver. The synthetic unknown role received 403. Dispatcher and customer controls passed. No dispatch or shipment action was submitted. |
+| SEC-12 · Demo contact intake | Inquiry forms requested fictional details, but several accepted external email domains. | **Mitigated.** All seven inquiry routes and newsletter signup reject outside domains in demo mode. A direct validation check rejected the same address before demo checkout touched the database. Free text and uploads can still contain identifying material. |
+
+The [restore command](../checks/demo_restore.py) works on a closed synthetic snapshot. It refuses unexpected triggers, checks credential removal and integrity, and publishes only the finished file. Source and destination sidecar tests preserved the fixture files. A deliberate missing table caused a clean failure with no destination. The old hash and bearer markers were absent from the tested copy. These checks cannot establish secure erasure of earlier files or protection of raw backups.
+
+The [offline reactivation command](../checks/demo_reactivate.py) accepts only a locked fictional account on a marked demo restore. The operator must verify the saved role and eligibility independently. Tests used mocked hidden prompts and generated credentials. The approved customer could log in after restart and could not access the dispatcher directory. A separately approved dispatcher regained access with a fresh password. The command refused live mode, a live marker, a regular demo, unknown addresses and repeat activation. The public signup path cannot reclaim an existing account. See [OWASP authentication guidance](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html#authentication-responses) and [least privilege](https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html#enforce-least-privileges).
+
+### Verification on 12 December
+
+| Check | Observed result |
+| --- | --- |
+| `python checks/security_checks.py` | 25/25 passed on Windows with Python 3.12.13. Five additional tests cover changed passwords, selective reactivation, restore failures, link rotation and driver access. |
+| `npm run check` | JavaScript syntax and Stylelint passed. Playwright passed 71/71 across 63 storefront checks, 7 Chromium privacy and regression checks and 1 HTTP contract check. The HTTP check included eight routes, 22 assets and the 16 image and font hashes in the [register](ASSET_LICENSING_REGISTER.md). |
+| Redacted Gitleaks 8.30.1 and personal data review | No secret findings in local history or the staged changes. Text and path checks covered email addresses, Australian phone and street patterns, home paths, bearer links, card-like values and data or secret files. Contact matches were fictional fixtures. The original commits contain contributor email metadata. The documented staff passwords are public demo fixtures. |
+
+Scanning is heuristic. The checks excluded private configuration, ignored operator data, hosted logs, remote secrets and external backups. No production service, payment gateway, fulfilment or distribution integration was activated. See [backup privacy and remaining requirements](DATA_PRIVACY_REVIEW.md#sqlite-and-backup-controls).

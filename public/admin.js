@@ -137,7 +137,7 @@ async function refreshAdmin() {
     if (!merchant) {
       adminNav.innerHTML = '';
       adminContent.innerHTML = heading('Store admin','Sign in with a dispatcher account.') +
-        (config.demo ? '<p>Demo account <strong>dispatch@foamfield.test</strong> / <strong>demo-dispatch</strong></p>' : '') +
+        (config.demo && !config.restored_demo ? '<p>Demo account <strong>dispatch@foamfield.test</strong> / <strong>demo-dispatch</strong></p>' : '') +
         adminForm('login',input('Email','email','email','autocomplete="username"') +
           input('Password','password','password','autocomplete="current-password"'),'Sign in');
       return;

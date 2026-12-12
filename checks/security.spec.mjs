@@ -58,6 +58,46 @@ test('demo enrollment requires a private invitation and shows a generic denial',
   await expect(page).toHaveURL('/');
 });
 
+test('a restored demo omits public staff password hints on both sign-in screens', async ({ page }) => {
+  await page.route('**/api/catalog', async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ json: { ...await response.json(), restored_demo: true } });
+  });
+  await page.goto('/');
+  await expect(page.locator('#products article').first()).toBeVisible();
+  await page.getByRole('button', { name: 'Staff portal' }).click();
+  const panel = page.getByRole('dialog');
+  await expect(panel.getByLabel('Password')).toBeVisible();
+  await expect(panel).not.toContainText(/demo-dispatch|demo-driver/);
+  await page.goto('/admin');
+  await expect(page.getByLabel('Password')).toBeVisible();
+  await expect(page.locator('body')).not.toContainText(/demo-dispatch|demo-driver/);
+});
+
+test('driver view renders the reduced active delivery response', async ({ page }) => {
+  await page.route('**/api/me', (route) => route.fulfill({
+    json: { user: { role: 'driver', email: 'driver@fixture.test' } },
+  }));
+  await page.route('**/api/orders', (route) => route.fulfill({
+    json: {
+      orders: [{
+        id: 'FF-DRIVER-ACTIVE', method: 'local', payment: 'paid', state: 'assigned',
+        name: 'Fictional Recipient', address: '9 Imaginary Lane', postcode: '2000',
+        items: [{ name: 'Sample pack', qty: 2 }],
+      }],
+      drivers: [], requests: [],
+    },
+  }));
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Staff portal' }).click();
+  const panel = page.getByRole('dialog');
+  await expect(panel).toHaveAccessibleName('My deliveries');
+  await expect(panel).toContainText('9 Imaginary Lane');
+  await expect(panel).toContainText('2 × Sample pack');
+  await expect(panel).not.toContainText(/undefined|NaN|Transaction|Order history/);
+  await expect(panel.getByRole('button', { name: 'Mark out for delivery' })).toBeVisible();
+});
+
 test('tracking accepts both link formats and keeps invalid input out of the URL', async ({
   page,
   baseURL,
@@ -72,6 +112,7 @@ test('tracking accepts both link formats and keeps invalid input out of the URL'
     method: 'parcel',
     items: [],
     shipping: 0,
+    discount: { amount: 50 },
     total: 0,
     history: [],
     return_requested: false,
@@ -104,6 +145,7 @@ test('tracking accepts both link formats and keeps invalid input out of the URL'
   await page.getByRole('button', { name: 'Track order', exact: true }).click();
   await expect(page).toHaveURL(currentLink);
   await expect(page.getByText(lookup.id)).toBeVisible();
+  await expect(page.getByText(/Discount · −\$0.50/)).toBeVisible();
 
   await page.getByRole('button', { name: 'Request a return' }).click();
   const panel = page.getByRole('dialog');

@@ -39,6 +39,15 @@ work/
 *.sqlite-*
 *.sqlite3-*
 *.db-*
+*.backup
+*.snapshot
+*.dump
+*.sql
+*.sqlite*.gz
+*.db.gz
+*.sql.gz
+*.sqlite*.zip
+*.db.zip
 *.csv
 
 # OS and temporary files

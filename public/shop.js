@@ -118,7 +118,7 @@ async function checkoutPage() {
   if (!cartLines().length) return cartPage();
   const {user} = await api('me');
   page.innerHTML = crumb('Checkout') + '<h1>Checkout</h1>' +
-    (config.demo ? '<p class="demo-note">Demo checkout. No card or bank details are collected.</p>' : '') +
+    (config.demo ? '<p class="demo-note">Demo checkout. Use fictional details and an email ending in .test. No card or bank details are collected.</p>' : '') +
     '<div class="shop-columns"><section class="shop-box">' +
     (user?.role === 'customer' ? '<p>Checking out as ' + escape(user.email) + '</p>' :
       '<p>Checkout as a guest or <button class="name" data-view="account">sign in</button>.</p>') +

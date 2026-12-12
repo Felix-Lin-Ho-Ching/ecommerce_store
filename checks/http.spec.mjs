@@ -1,4 +1,5 @@
-import { readdir } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { readdir, readFile } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
 import { HtmlValidate } from 'html-validate';
 
@@ -45,12 +46,27 @@ test('served HTML passes validation and bundled assets are available', async ({
     woff2: /^font\/woff2/,
   };
   const files = await readdir('public');
+  const register = await readFile('docs/ASSET_LICENSING_REGISTER.md', 'utf8');
+  const reviewed = new Map(
+    Array.from(
+      register.matchAll(/^\| `public\/([^`]+)` .* `([a-f0-9]{64})` \|$/gm),
+      ([, file, digest]) => [file, digest]
+    )
+  );
+  const media = files.filter((file) => /\.(webp|woff2)$/.test(file));
+  expect([...reviewed.keys()].sort(), 'Registered media').toEqual(media.sort());
   for (const file of files.filter((name) => !name.endsWith('.html'))) {
     const response = await request.get('/' + file);
     expect(response.ok(), file).toBe(true);
     expect(response.headers()['content-type'], file).toMatch(
       mimeTypes[file.split('.').at(-1)]
     );
-    expect((await response.body()).length, file).toBeGreaterThan(0);
+    const body = await response.body();
+    expect(body.length, file).toBeGreaterThan(0);
+    if (reviewed.has(file)) {
+      expect(createHash('sha256').update(body).digest('hex'), file).toBe(
+        reviewed.get(file)
+      );
+    }
   }
 });

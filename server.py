@@ -22,6 +22,8 @@ from threading import Event, Thread
 
 from PIL import Image, ImageOps, UnidentifiedImageError
 
+from auth import password_hash, token, token_verifier
+
 ROOT = Path(__file__).resolve().parent
 PUBLIC = ROOT / 'public'
 TEMPLATES = ROOT / 'templates'
@@ -57,7 +59,7 @@ POSTCODES = set(os.getenv('LOCAL_POSTCODES', '2000,2007,2008,2009,2010,2011').sp
 DB_PATH = Path(os.getenv('DATABASE_PATH', str(ROOT / ('work/store.sqlite3' if DEMO else 'work/live.sqlite3')))).resolve()
 if DB_PATH.is_relative_to(PUBLIC.resolve()):
     raise SystemExit('Keep the database and backups outside the public directory.')
-DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+DB_PATH.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
 EMAIL = re.compile(r'[^@\s]+@[^@\s]+\.[^@\s]+')
 if not DEMO and not (STRIPE_KEY and WEBHOOK_SECRET and BASE.startswith('https://') and os.getenv('ADMIN_PASSWORD') and os.getenv('DRIVER_PASSWORD')):
     raise SystemExit('Live mode requires Stripe credentials, an HTTPS PUBLIC_URL and staff passwords.')
@@ -101,12 +103,6 @@ def bind_database_mode(db):
     db.execute("CREATE TABLE instance_mode(id INTEGER PRIMARY KEY CHECK(id=1), mode TEXT NOT NULL CHECK(mode IN ('demo','live')))")
     db.execute('INSERT INTO instance_mode VALUES (1,?)', (mode,))
 
-def token():
-    return secrets.token_urlsafe(24)
-
-def token_verifier(value):
-    return hashlib.sha256(value.encode()).hexdigest()
-
 def prune_expired_credentials(db, now):
     db.execute('DELETE FROM sessions WHERE expires<=?', (now,))
     db.execute('DELETE FROM signup_invites WHERE expires<=?', (now,))
@@ -123,14 +119,16 @@ def cleanup_demo_data(db, now):
     db.execute("DELETE FROM requests WHERE kind='support' AND created<=datetime(?, 'unixepoch')", (cutoff,))
     db.execute('DELETE FROM subscriptions WHERE created<=?', (now - NEWSLETTER_RETENTION,))
 
-def password_hash(password, salt):
-    return hashlib.scrypt(password.encode(), salt=bytes.fromhex(salt), n=16384, r=8, p=1).hex()
-
 def add_user(db, email, password, role):
     salt = secrets.token_hex(16)
     db.execute('INSERT INTO users(email,salt,hash,role) VALUES (?,?,?,?)',
                (email, salt, password_hash(password, salt), role))
 
+# SQLite otherwise creates the main file using the process's default permissions.
+try:
+    DB_PATH.touch(mode=0o600, exist_ok=False)
+except FileExistsError:
+    pass
 with closing(connect()) as db, db:
     bind_database_mode(db)
     db.executescript("""
@@ -195,7 +193,12 @@ with closing(connect()) as db, db:
                        ((item['image'], item['id'], f"/{item['id']}.webp") for item in CATALOG))
     db.execute("""INSERT OR IGNORE INTO variants(id,product_id,label,sku,price,stock)
                   SELECT id,id,'Standard','FF-' || upper(id),price,? FROM products""", (25 if DEMO else 0,))
-    if DEMO:
+    # Never seed public demo passwords into a recovered database, even for missing staff.
+    instance = db.execute('SELECT * FROM instance_mode WHERE id=1').fetchone()
+    RESTORED_DEMO = DEMO and bool(dict(instance).get('restored'))
+    if RESTORED_DEMO:
+        staff = []
+    elif DEMO:
         staff = [('admin', 'dispatch@foamfield.test', 'demo-dispatch'),
                  ('driver', 'driver@foamfield.test', 'demo-driver')]
     else:
@@ -484,6 +487,7 @@ def checkout_quote(db, data):
             'code': code, 'discount': discount, 'total': total}
 
 def checkout(db, data, customer):
+    email = email_field(data, demo_address=True)
     db.execute('BEGIN IMMEDIATE')
     quote = checkout_quote(db, data)
     lines, method, subtotal, shipping, code, discount, total = (
@@ -491,7 +495,6 @@ def checkout(db, data, customer):
     expected = data.get('expected')
     if expected is not None:
         require(expected == quote, 'Your cart or totals changed. Review the updated order summary.', 409)
-    email = email_field(data)
     name, address = field(data, 'name'), field(data, 'address', 300)
     postcode = field(data, 'postcode', 4)
     order_id, tracking = 'FF-' + secrets.token_hex(6).upper(), token()
@@ -704,7 +707,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def user(self, db):
         return db.execute('''SELECT users.id,email,role FROM users JOIN sessions ON users.id=sessions.user_id
-                             WHERE sessions.id=? AND expires>?''', (self.session_id(), int(time.time()))).fetchone()
+                             WHERE sessions.id=? AND expires>? AND hash IS NOT NULL AND salt IS NOT NULL''',
+                          (self.session_id(), int(time.time()))).fetchone()
 
     def do_GET(self):
         self.handle_request()
@@ -766,6 +770,7 @@ class Handler(BaseHTTPRequestHandler):
             if route == '/api/catalog':
                 result = {'products': catalog(db), 'demo': DEMO, 'postcodes': sorted(POSTCODES)}
                 if DEMO:
+                    result['restored_demo'] = RESTORED_DEMO
                     result['retention_days'] = {'support': SUPPORT_RETENTION // DAY, 'newsletter': NEWSLETTER_RETENTION // DAY}
                 return result
             if route == '/api/manage-catalog':
@@ -789,10 +794,19 @@ class Handler(BaseHTTPRequestHandler):
                 if user['role'] == 'customer':
                     rows = db.execute('SELECT * FROM orders WHERE customer_id=? ORDER BY rowid DESC', (user['id'],))
                 elif user['role'] == 'driver':
-                    rows = db.execute("SELECT * FROM orders WHERE assigned=? AND payment='paid' ORDER BY rowid DESC", (user['id'],))
-                else:
+                    rows = db.execute("""SELECT id,items,method,state,payment,name,address,postcode
+                                         FROM orders WHERE assigned=? AND method='local' AND payment='paid'
+                                         AND state IN ('assigned','out for delivery') ORDER BY rowid DESC""", (user['id'],))
+                    orders = []
+                    for row in rows:
+                        items = [{'name': line['name'], 'qty': line['qty']} for line in json.loads(row['items'])]
+                        orders.append(dict(row) | {'items': items})
+                    return {'orders': orders, 'drivers': [], 'requests': []}
+                elif user['role'] == 'admin':
                     rows = db.execute('SELECT * FROM orders ORDER BY rowid DESC')
-                orders = [summarize(db, row, user['role'] != 'customer') for row in rows]
+                else:
+                    raise Failure('Order access denied.', 403)
+                orders = [summarize(db, row, user['role'] == 'admin') for row in rows]
                 drivers = [dict(row) for row in db.execute("SELECT id,email FROM users WHERE role='driver'")] if user['role'] == 'admin' else []
                 requests = [dict(row) for row in db.execute("""SELECT requests.*, COALESCE(request_updates.status,'New') AS status
                     FROM requests LEFT JOIN request_updates USING(id) ORDER BY requests.rowid DESC""")] if user['role'] == 'admin' else []
@@ -804,9 +818,11 @@ class Handler(BaseHTTPRequestHandler):
                 summary = summarize(db, order)
                 summary['return_requested'] = order['return_reason'] is not None
                 del summary['tracking']
-                if not user or user['id'] != order['customer_id']:
+                if not user or user['role'] != 'customer' or user['id'] != order['customer_id']:
                     for key in ('proof', 'carrier', 'return_reason'):
                         del summary[key]
+                    if summary['discount']:
+                        del summary['discount']['code']
                 return summary
             raise Failure('Page not found.', 404)
         length = int(self.headers.get('Content-Length', '0'))
@@ -826,7 +842,8 @@ class Handler(BaseHTTPRequestHandler):
                 row = enroll_demo_customer(db, data)
             else:
                 email, password = email_field(data), field(data, 'password', 128)
-                row = db.execute('SELECT id,salt,hash,role FROM users WHERE email=?', (email,)).fetchone()
+                row = db.execute('''SELECT id,salt,hash,role FROM users WHERE email=?
+                                    AND salt IS NOT NULL AND hash IS NOT NULL''', (email,)).fetchone()
                 salt = row['salt'] if row else '0' * 32
                 digest = password_hash(password, salt)
                 require(row and hmac.compare_digest(digest, row['hash']), 'Incorrect email or password.', 401)
@@ -936,7 +953,7 @@ class Handler(BaseHTTPRequestHandler):
             return {'ok': True}
         if route in ('/api/support', '/api/register', '/api/workshop', '/api/host', '/api/dealer', '/api/affiliate', '/api/warranty'):
             ticket = 'REQ-' + secrets.token_hex(5).upper()
-            email = email_field(data, demo_address=route == '/api/support')
+            email = email_field(data, demo_address=True)
             db.execute('INSERT INTO requests(id,kind,email,detail) VALUES (?,?,?,?)',
                        (ticket, route.removeprefix('/api/'), email, field(data, 'detail', 1000)))
             return {'id': ticket}

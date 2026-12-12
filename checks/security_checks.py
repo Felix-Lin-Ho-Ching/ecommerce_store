@@ -236,13 +236,15 @@ class SecurityChecks(unittest.TestCase):
                             reason, ORDER_PRIVATE['intent']))
                 db.execute('INSERT INTO records(order_id,event,detail) VALUES (?,?,?)',
                            (order_id, 'Delivered', HISTORY_PRIVATE))
+                db.execute('INSERT INTO order_discounts VALUES (?,?,?)', (order_id, 'PRIVATE-FIXTURE', 50))
         for token, cookie, return_requested in ((order_token, None, True), (order_token, unrelated, True),
                                                  (guest_token, owner, False)):
             status, headers, body = self.request('/api/track?' + urlencode({'token': token}), cookie=cookie)
             self.assertEqual(status, 200)
             self.assertEqual(headers['cache-control'], 'no-store')
-            self.assert_absent(body, [*ORDER_PRIVATE.values(), HISTORY_PRIVATE, token])
+            self.assert_absent(body, [*ORDER_PRIVATE.values(), HISTORY_PRIVATE, token, 'PRIVATE-FIXTURE'])
             order = json.loads(body)
+            self.assertEqual(order['discount'], {'amount': 50})
             self.assertEqual(set(order), {'id', 'items', 'subtotal', 'shipping', 'total', 'payment', 'state',
                                            'method', 'created', 'discount', 'refunded', 'restocked', 'history',
                                            'return_requested'})
@@ -251,6 +253,7 @@ class SecurityChecks(unittest.TestCase):
             self.assertEqual(set(order['history'][0]), {'event', 'created'})
         status, _, body = self.request('/api/track?' + urlencode({'token': order_token}), cookie=owner)
         self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)['discount']['code'], 'PRIVATE-FIXTURE')
         for key in ('proof', 'carrier', 'return_reason'):
             self.assertEqual(json.loads(body)[key], ORDER_PRIVATE[key])
         self.assertEqual(self.request('/api/track?token=unknown-fixture')[0], 404)
@@ -431,7 +434,7 @@ class SecurityChecks(unittest.TestCase):
         status, _, body = self.request('/' + misplaced.name)
         self.assertEqual(status, 404)
         self.assert_absent(body, (email,))
-        for filename in ('server.py', 'catalog.json'):
+        for filename in ('server.py', 'auth.py', 'catalog.json'):
             shutil.copyfile(ROOT / filename, self.directory / filename)
         public_database = self.app.PUBLIC / 'new-demo.sqlite3'
         rejected = self.import_demo(public_database, root=self.directory)
@@ -614,10 +617,13 @@ class SecurityChecks(unittest.TestCase):
                 created = db.execute('SELECT created FROM subscriptions WHERE email=?', (email,)).fetchone()[0]
                 db.execute('UPDATE subscriptions SET created=? WHERE email=?', (created - 10, email))
             self.assertEqual(self.request('/api/subscribe', {'email': email})[0], 200)
-            for route in ('/api/support', '/api/subscribe'):
-                status, _, body = self.request(route, {'email': outside_demo, 'detail': marker})
+            for kind in ('support', 'register', 'workshop', 'host', 'dealer', 'affiliate', 'warranty', 'subscribe'):
+                status, _, body = self.request('/api/' + kind, {'email': outside_demo, 'detail': marker})
                 self.assertEqual(status, 400)
                 self.assert_absent(body, (outside_demo, marker))
+            # The demo must reject the contact field before using a database or creating an order.
+            with self.assertRaisesRegex(self.app.Failure, 'fictional email'):
+                self.app.checkout(None, {'email': outside_demo}, None)
             self.assertEqual(self.request('/api/track?' + urlencode({'token': tracking}), cookie=session)[0], 404)
             self.assertEqual(self.request('/api/request-status', {'id': ticket, 'status': 'Closed'}, cookie=session)[0], 200)
             with closing(self.app.connect()) as db, db:
@@ -630,6 +636,199 @@ class SecurityChecks(unittest.TestCase):
         self.assert_absent(stream.getvalue().encode(), (email, outside_demo, marker, session, tracking, 'Traceback'))
         with closing(self.app.connect()) as db:
             self.assertIsNone(db.execute('SELECT 1 FROM request_updates WHERE id=?', (ticket,)).fetchone())
+
+    def test_driver_receives_only_active_delivery_data_and_unknown_roles_are_denied(self):
+        driver = self.sign_in('driver@foamfield.test', 'demo-driver')
+        dispatcher = self.sign_in()
+        tracking, refund = self.app.token(), self.app.token()
+        with closing(self.app.connect()) as db, db:
+            driver_id = db.execute("SELECT id FROM users WHERE role='driver'").fetchone()[0]
+            for suffix, assigned, method, payment, state in (
+                ('ACTIVE', driver_id, 'local', 'paid', 'assigned'),
+                ('OTHER', None, 'local', 'paid', 'assigned'),
+                ('DONE', driver_id, 'local', 'paid', 'delivered'),
+                ('PARCEL', driver_id, 'parcel', 'paid', 'shipped'),
+                ('PENDING', driver_id, 'local', 'pending', 'assigned'),
+            ):
+                db.execute('''INSERT INTO orders(id,tracking,assigned,method,payment,state,name,address,postcode,
+                              email,items,proof,carrier,return_reason,intent,refund_id)
+                              VALUES (?,?,?,?,?,?,?,?,'2000',?,?,?,?,?,?,?)''',
+                           ('FF-DRIVER-' + suffix, tracking if suffix == 'ACTIVE' else self.app.token(),
+                            assigned, method, payment, state, ORDER_PRIVATE['name'], ORDER_PRIVATE['address'],
+                            ORDER_PRIVATE['email'], json.dumps([{'name': 'Sample', 'qty': 1, 'price': 400}]),
+                            ORDER_PRIVATE['proof'], ORDER_PRIVATE['carrier'],
+                            ORDER_PRIVATE['return_reason'], ORDER_PRIVATE['intent'], refund))
+            db.execute("INSERT INTO records(order_id,event,detail) VALUES ('FF-DRIVER-ACTIVE','Assigned',?)",
+                       (HISTORY_PRIVATE,))
+        status, _, body = self.request('/api/orders', cookie=driver)
+        self.assertEqual(status, 200)
+        data = json.loads(body)
+        self.assertEqual([order['id'] for order in data['orders']], ['FF-DRIVER-ACTIVE'])
+        self.assertEqual(data['orders'][0]['address'], ORDER_PRIVATE['address'])
+        self.assertEqual(data['orders'][0]['name'], ORDER_PRIVATE['name'])
+        self.assertEqual(data['orders'][0]['items'], [{'name': 'Sample', 'qty': 1}])
+        self.assertEqual((data['drivers'], data['requests']), ([], []))
+        self.assert_absent(body, (tracking, refund, HISTORY_PRIVATE, *(ORDER_PRIVATE[key] for key in
+                                  ('email', 'proof', 'carrier', 'return_reason', 'intent'))))
+        status, _, body = self.request('/api/orders', cookie=dispatcher)
+        self.assertEqual(status, 200)
+        self.assertIn(HISTORY_PRIVATE.encode(), body)
+        with closing(self.app.connect()) as db, db:
+            db.execute("UPDATE users SET role='unknown' WHERE id=?", (driver_id,))
+        try:
+            status, _, body = self.request('/api/orders', cookie=driver)
+            self.assertEqual(status, 403)
+            self.assert_absent(body, ORDER_PRIVATE.values())
+        finally:
+            with closing(self.app.connect()) as db, db:
+                db.execute("UPDATE users SET role='driver' WHERE id=?", (driver_id,))
+
+    def test_restore_rejects_superseded_passwords_after_restart(self):
+        source = self.directory / 'password-source.sqlite3'
+        snapshot = self.directory / 'password-snapshot.sqlite3'
+        restored = self.directory / 'password-restored.sqlite3'
+        self.assertEqual(self.import_demo(source).returncode, 0)
+        email = 'formerly-active@fixture.test'
+        old, changed = self.app.token(), self.app.token()
+        with patch.object(self.app, 'DB_PATH', source):
+            cookie = self.sign_in(email, old, signup=True)
+            with closing(self.app.connect()) as db, closing(sqlite3.connect(snapshot)) as backup:
+                db.backup(backup)
+                old_hash = db.execute('SELECT hash FROM users WHERE email=?', (email,)).fetchone()[0]
+                # Model a later password change without adding a public password reset route.
+                salt = secrets.token_hex(16)
+                with db:
+                    db.execute('UPDATE users SET salt=?,hash=? WHERE email=?',
+                               (salt, self.app.password_hash(changed, salt), email))
+                    db.execute('DELETE FROM sessions')
+            self.assertEqual(self.request('/api/login', {'email': email, 'password': old})[0], 401)
+            self.sign_in(email, changed)
+        result = self.restore_demo(snapshot, restored)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_absent((result.stdout + result.stderr).encode(), (email, old, changed, old_hash, cookie))
+        for _ in range(2):
+            self.assertEqual(self.import_demo(restored).returncode, 0)
+        with patch.object(self.app, 'DB_PATH', restored):
+            for account, password in ((email, old), (email, changed), ('dispatch@foamfield.test', 'demo-dispatch'),
+                                      ('driver@foamfield.test', 'demo-driver')):
+                status, headers, body = self.request('/api/login', {'email': account, 'password': password})
+                self.assertEqual(status, 401)
+                self.assertEqual(json.loads(body), {'error': 'Incorrect email or password.'})
+                self.assertNotIn('set-cookie', headers)
+            self.assertIsNone(json.loads(self.request('/api/me', cookie=cookie)[2])['user'])
+            self.assert_absent(restored.read_bytes(), (old_hash,))
+            with self.assertRaises(self.app.Failure):
+                self.app.issue_demo_invite(email)
+        with patch.object(self.app, 'DB_PATH', source):
+            self.sign_in(email, changed)
+
+    def test_only_approved_locked_demo_accounts_can_be_reactivated_offline(self):
+        from checks import demo_reactivate
+
+        source = self.directory / 'reissue-source.sqlite3'
+        restored = self.directory / 'reissue-restored.sqlite3'
+        email, fresh = 'approved@fixture.test', self.app.token()
+        self.assertEqual(self.import_demo(source).returncode, 0)
+        with closing(sqlite3.connect(source)) as db, db:
+            self.app.add_user(db, email, PASSWORD, 'customer')
+            db.execute("DELETE FROM users WHERE role='driver'")
+        self.assertEqual(self.restore_demo(source, restored).returncode, 0)
+        self.assertEqual(self.import_demo(restored).returncode, 0)
+        refused = subprocess.run([sys.executable, '-m', 'checks.demo_reactivate', str(restored)],
+                                 cwd=ROOT, env=self.env | {'DEMO_MODE': '0'}, capture_output=True,
+                                 text=True, timeout=10)
+        self.assertEqual(refused.returncode, 2)
+        self.assertIn('only in demo mode', refused.stderr)
+        with patch.dict(os.environ, self.env, clear=True):
+            for path, address in ((source, email), (restored, 'other@fixture.test'), (restored, 'user@example.org')):
+                with self.assertRaises(ValueError):
+                    demo_reactivate.reactivate(path, address, fresh)
+            with patch.dict(os.environ, DEMO_MODE='0'), self.assertRaises(ValueError):
+                demo_reactivate.reactivate(restored, email, fresh)
+            with closing(sqlite3.connect(restored)) as db, db:
+                self.assertIsNone(db.execute("SELECT id FROM users WHERE role='driver'").fetchone())
+                db.execute("UPDATE instance_mode SET mode='live'")
+            with self.assertRaises(ValueError):
+                demo_reactivate.reactivate(restored, email, fresh)
+            with closing(sqlite3.connect(restored)) as db, db:
+                db.execute("UPDATE instance_mode SET mode='demo'")
+            output = io.StringIO()
+            with (patch.object(sys, 'argv', ['demo_reactivate', str(restored)]),
+                  patch.object(demo_reactivate, 'getpass', side_effect=[email, fresh, fresh]),
+                  redirect_stdout(output), redirect_stderr(output)):
+                demo_reactivate.main()
+            self.assert_absent(output.getvalue().encode(), (email, fresh))
+            with self.assertRaises(ValueError):
+                demo_reactivate.reactivate(restored, email, PASSWORD)
+        self.assertEqual(self.import_demo(restored).returncode, 0)
+        with patch.object(self.app, 'DB_PATH', restored):
+            self.assertEqual(self.request('/api/login', {'email': email, 'password': PASSWORD})[0], 401)
+            cookie = self.sign_in(email, fresh)
+            self.assertEqual(self.request('/api/admin-directory', cookie=cookie)[0], 403)
+            self.assertEqual(self.request('/api/orders', cookie=cookie)[0], 200)
+            self.assertEqual(self.request('/api/login', {'email': 'driver@foamfield.test', 'password': 'demo-driver'})[0], 401)
+
+    def test_restore_failure_leaves_no_partial_copy_or_source_sidecars(self):
+        source = self.directory / 'closed-backup.sqlite3'
+        destination = self.directory / 'never-published.sqlite3'
+        self.assertEqual(self.import_demo(source).returncode, 0)
+        with closing(sqlite3.connect(source)) as db, db:
+            db.execute('CREATE TRIGGER fixture BEFORE UPDATE ON users BEGIN SELECT RAISE(IGNORE); END')
+        self.assertIn('custom triggers', self.restore_demo(source, destination).stderr)
+        self.assertFalse(destination.exists())
+        with closing(sqlite3.connect(source)) as db, db:
+            db.execute('DROP TRIGGER fixture')
+            db.execute('DROP TABLE orders')
+        original = source.read_bytes()
+        for suffix in ('-wal', '-shm', '-journal'):
+            sidecar = Path(str(source) + suffix)
+            sidecar.write_bytes(b'fixture')
+            try:
+                self.assertIn('standalone backup', self.restore_demo(source, destination).stderr)
+                self.assertEqual(sidecar.read_bytes(), b'fixture')
+            finally:
+                sidecar.unlink()
+        result = self.restore_demo(source, destination)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn('Traceback', result.stderr)
+        self.assertFalse(destination.exists())
+        self.assertFalse(list(self.directory.glob('foamfield-restore-*')))
+        self.assertFalse(list(self.directory.glob(source.name + '-*')))
+        self.assertTrue(original == source.read_bytes(), 'The source snapshot changed')
+
+    def test_restore_rotates_tracking_links_and_preserves_order_ownership(self):
+        source = self.directory / 'tracking-source.sqlite3'
+        restored = self.directory / 'tracking-restored.sqlite3'
+        self.assertEqual(self.import_demo(source).returncode, 0)
+        links = [self.app.token(), self.app.token()]
+        with closing(sqlite3.connect(source)) as db, db:
+            self.app.add_user(db, 'linked@fixture.test', PASSWORD, 'customer')
+            owner = db.execute("SELECT id FROM users WHERE role='customer'").fetchone()[0]
+            for index, link in enumerate(links):
+                db.execute('''INSERT INTO orders(id,tracking,customer_id,items,state,email)
+                              VALUES (?,?,?,'[]','assigned',?)''',
+                           (f'FF-RESTORE-{index}', link, owner if index == 0 else None, EMAIL))
+        result = self.restore_demo(source, restored)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_absent((result.stdout + result.stderr).encode(), [*links, EMAIL])
+        with patch.object(self.app, 'DB_PATH', restored):
+            for link in links:
+                self.assertEqual(self.request('/api/track?token=' + link)[0], 404)
+            self.assert_absent(restored.read_bytes(), links)
+            with closing(self.app.connect()) as db:
+                rows = db.execute('SELECT tracking,customer_id FROM orders ORDER BY id').fetchall()
+            self.assertEqual([row['customer_id'] for row in rows], [owner, None])
+            self.assertEqual(len({row['tracking'] for row in rows}), 2)
+            for row in rows:
+                link = row['tracking']
+                self.assertTrue(self.app.TOKEN_PATTERN.fullmatch(link) is not None)
+                status, _, body = self.request('/api/track?token=' + link)
+                self.assertEqual(status, 200)
+                self.assert_absent(body, (EMAIL, link))
+
+    def restore_demo(self, source, target, **settings):
+        return subprocess.run([sys.executable, '-m', 'checks.demo_restore', str(source), str(target)],
+                              cwd=ROOT, env=self.env | settings, capture_output=True, text=True, timeout=10)
 
     def test_isolated_restore_preserves_the_snapshot_and_invalidates_its_credentials(self):
         source_path = self.directory / 'restore-source.sqlite3'
@@ -654,8 +853,7 @@ class SecurityChecks(unittest.TestCase):
         original = backup_path.read_bytes()
 
         def restore(target, *, source=backup_path, **settings):
-            return subprocess.run([sys.executable, '-m', 'checks.demo_restore', str(source), str(target)],
-                                  cwd=ROOT, env=self.env | settings, capture_output=True, text=True, timeout=10)
+            return self.restore_demo(source, target, **settings)
 
         result = restore(restored_path)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -693,7 +891,11 @@ class SecurityChecks(unittest.TestCase):
                 status, headers, _ = self.request('/api/signup', {'email': address, 'invite': token, 'password': PASSWORD})
                 self.assertEqual(status, 403)
                 self.assertNotIn('set-cookie', headers)
-            self.assertEqual(self.request('/api/admin-directory', cookie=self.sign_in())[0], 200)
+            from checks.demo_reactivate import reactivate
+            fresh = self.app.token()
+            with patch.dict(os.environ, DEMO_MODE='1'):
+                reactivate(restored_path, 'dispatch@foamfield.test', fresh)
+            self.assertEqual(self.request('/api/admin-directory', cookie=self.sign_in(password=fresh))[0], 200)
             self.sign_in(email, PASSWORD, signup=True)
 
 
