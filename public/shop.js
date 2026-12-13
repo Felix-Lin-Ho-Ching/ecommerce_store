@@ -102,6 +102,8 @@ let reviewedOrder;
 async function checkoutPage() {
   if (!cartLines().length) return cartPage();
   const {user} = await api('me');
+  // Finish autofill before exposing fields so a late response cannot erase user input.
+  const profile = user?.role === 'customer' ? await api('profile') : null;
   page.innerHTML = crumb('Checkout') + '<h1>Checkout</h1>' +
     (config.demo ? '<p class="demo-note">Demo checkout. Use fictional details and an email ending in .test. No card or bank details are collected.</p>' : '') +
     '<div class="shop-columns"><section class="shop-box">' +
@@ -120,8 +122,7 @@ async function checkoutPage() {
     '<p>Enter delivery details to see your final total.</p></aside></div>';
   const form = page.querySelector('form');
   const postcode = form.elements.postcode;
-  if (user?.role === 'customer') {
-    const profile = await api('profile');
+  if (profile) {
     form.elements.namedItem('name').value = profile.name;
     for (const address of profile.addresses) {
       const button = document.createElement('button');

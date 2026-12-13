@@ -179,7 +179,26 @@ test('desktop administrator and mobile customer complete a synthetic sale and re
     await mobile.goto('/cart');
     await expect(mobile.locator('main')).toContainText('Paper puzzle');
     await mobile.locator('[data-cart-change="1"]').click();
-    await mobile.goto('/checkout');
+    // Keep autofill pending so a slow profile response cannot overwrite typed input.
+    const { promise: profileReady, resolve: releaseProfile } =
+      Promise.withResolvers();
+    await mobile.route(
+      '**/api/profile',
+      async (route) => {
+        await profileReady;
+        await route.continue();
+      },
+      { times: 1 }
+    );
+    try {
+      await Promise.all([
+        mobile.waitForRequest('**/api/profile'),
+        mobile.goto('/checkout'),
+      ]);
+      await expect(mobile.locator('main input[name=name]')).toHaveCount(0);
+    } finally {
+      releaseProfile();
+    }
     await click(mobile, 'Use 1 Sample St, Example');
     await expect(mobile.locator('main [name=name]')).toHaveValue('Sam Example');
     await click(mobile, 'Review order');
