@@ -20,9 +20,6 @@ from . import mail
 from .common import valid
 
 PUBLIC = Path(__file__).resolve().parents[1] / "public"
-SCHEMA = """CREATE TABLE maintenance(id INTEGER PRIMARY KEY CHECK(id=1),backup TEXT,failed INTEGER DEFAULT 0);
-INSERT INTO maintenance(id) VALUES(1);
-CREATE TABLE recovered_customers(user_id INTEGER PRIMARY KEY)"""
 
 
 class Log(logging.Formatter):

@@ -1,9 +1,12 @@
 """Apply append-only migrations in the caller's startup transaction."""
 
-from . import accounts, finance, mail, marketing, ops, parcels, payments, tax, team
+from . import accounts, finance, mail, marketing, parcels, payments, tax, team
 from .common import Invalid as Invalid
 from .common import check
 
+MAINTENANCE_SCHEMA = """CREATE TABLE maintenance(id INTEGER PRIMARY KEY CHECK(id=1),backup TEXT,failed INTEGER DEFAULT 0);
+INSERT INTO maintenance(id) VALUES(1);
+CREATE TABLE recovered_customers(user_id INTEGER PRIMARY KEY)"""
 MIGRATIONS = (
     mail.SCHEMA,
     accounts.SCHEMA,
@@ -13,7 +16,7 @@ MIGRATIONS = (
     payments.SCHEMA,
     finance.SCHEMA,
     marketing.SCHEMA,
-    ops.SCHEMA,
+    MAINTENANCE_SCHEMA,
     team.SIGNINS,
 )
 ADMIN = {

@@ -23,7 +23,7 @@ from threading import Event, Thread
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 import cms
-import store
+import store.ops
 from auth import password_hash, token, token_verifier
 from cms.content import Invalid, original
 from cms.render import storefront

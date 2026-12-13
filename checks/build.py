@@ -154,6 +154,26 @@ def main():
                 env=env,
                 check=True,
             )
+            # Exercise the operator CLI on the synthetic deployment database.
+            for action, source, target in (
+                ("backup", "release.sqlite3", "archive.sqlite3"),
+                ("restore", "archive.sqlite3", "recovered.sqlite3"),
+            ):
+                subprocess.run(
+                    [
+                        sys.executable,
+                        "-W",
+                        "error::RuntimeWarning",
+                        "-m",
+                        "store.ops",
+                        action,
+                        source,
+                        target,
+                    ],
+                    cwd=tmp,
+                    env=env,
+                    check=True,
+                )
             archive.replace(dest / archive.name)
         print(
             f"Built and smoke-tested dist/foamfield.zip ({len(files)} runtime files)."
