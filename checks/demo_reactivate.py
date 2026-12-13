@@ -1,13 +1,13 @@
 """Set a fresh password for one operator-approved account in an offline demo restore."""
 
 import argparse
-from contextlib import closing
-from getpass import getpass, GetPassWarning
 import os
-from pathlib import Path
 import secrets
 import sqlite3
 import warnings
+from contextlib import closing
+from getpass import GetPassWarning, getpass
+from pathlib import Path
 
 from auth import password_hash
 from checks.demo_restore import PUBLIC

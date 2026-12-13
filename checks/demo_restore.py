@@ -1,14 +1,13 @@
 """Restore a synthetic SQLite snapshot to a new, private demo database."""
 
 import argparse
-from contextlib import closing
 import os
-from pathlib import Path
 import sqlite3
+from contextlib import closing
+from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from auth import token
-
 
 PUBLIC = Path(__file__).resolve().parents[1] / 'public'
 
