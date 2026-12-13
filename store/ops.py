@@ -1,0 +1,241 @@
+"""Private SQLite maintenance and safe process-level diagnostics."""
+
+import argparse
+import json
+import logging
+import os
+import re
+import sqlite3
+import threading
+import time
+from contextlib import closing
+from datetime import UTC, datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from urllib.parse import urlsplit
+
+from auth import token
+
+from . import mail
+from .common import valid
+
+PUBLIC = Path(__file__).resolve().parents[1] / "public"
+SCHEMA = """CREATE TABLE maintenance(id INTEGER PRIMARY KEY CHECK(id=1),backup TEXT,failed INTEGER DEFAULT 0);
+INSERT INTO maintenance(id) VALUES(1);
+CREATE TABLE recovered_customers(user_id INTEGER PRIMARY KEY)"""
+
+
+class Log(logging.Formatter):
+    def format(self, record):
+        return json.dumps(
+            {
+                "timestamp": datetime.now(UTC).isoformat(),
+                "level": record.levelname,
+                "event": record.getMessage(),
+                "component": record.name,
+            }
+        )
+
+
+def configure(demo, base):
+    if os.getenv("DEMO_MODE", "1") not in ("0", "1"):
+        raise SystemExit("Select DEMO_MODE 0 or 1 explicitly")
+    parsed = urlsplit(base)
+    if base and (
+        parsed.scheme not in ("http", "https")
+        or not parsed.hostname
+        or parsed.username
+        or parsed.path
+        or parsed.query
+        or parsed.fragment
+        or not re.fullmatch(r"https?://[A-Za-z0-9.:\[\]-]+", base)
+    ):
+        raise SystemExit("PUBLIC_URL must be a single origin")
+    if demo:
+        return
+    if not (
+        base.startswith("https://")
+        and os.getenv("DATABASE_PATH")
+        and os.getenv("BACKUP_DIR")
+        and os.getenv("INVOICE_ISSUER")
+        and os.getenv("STRIPE_WEBHOOK_SECRET", "").startswith("whsec_")
+        and len(os.getenv("ACCOUNT_SECRET", "")) >= 32
+        and mail.configured()
+    ):
+        raise SystemExit("Missing deployment configuration. See docs/DEPLOYMENT.md")
+    if (
+        not os.getenv("MAIL_PORT", "465").isdigit()
+        or not 1 <= int(os.getenv("MAIL_PORT", "465")) <= 65535
+    ):
+        raise SystemExit("Invalid SMTP port.")
+    if Path(os.environ["BACKUP_DIR"]).resolve().is_relative_to(PUBLIC.resolve()):
+        raise SystemExit("Backups must be private.")
+    accounts = [
+        (os.getenv(role + "_EMAIL", ""), os.getenv(role + "_PASSWORD", ""))
+        for role in ("ADMIN", "DRIVER")
+    ]
+    accounts += list(json.loads(os.getenv("DRIVER_ACCOUNTS_JSON", "{}")).items())
+    if any(
+        not valid(address) or len(password) < 14 for address, password in accounts
+    ) or len({e.lower() for e, p in accounts}) != len(accounts):
+        raise SystemExit("Configure distinct staff accounts with long passwords.")
+
+
+class Monitor:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.window = 0
+        self.clients: dict[str, int] = {}
+        self.count = self.errors = self.blocked = 0
+        self.start = time.monotonic()
+
+    def admit(self, client):
+        with self.lock:
+            minute = int(time.monotonic() // 60)
+            if self.window != minute:
+                self.clients.clear()
+                self.window = minute
+            self.count += 1
+            self.clients[client] = self.clients.get(client, 0) + 1
+            if self.clients[client] > 600:
+                self.blocked += 1
+                return False
+            return True
+
+    def stats(self, db):
+        return {
+            "requests": self.count,
+            "errors": self.errors,
+            "limited": self.blocked,
+            "uptime": int(time.monotonic() - self.start),
+            "backup": dict(
+                db.execute("SELECT backup,failed FROM maintenance").fetchone()
+            ),
+            "mail": dict(
+                db.execute("SELECT status,count(*) FROM outbox GROUP BY status")
+            ),
+        }
+
+
+def checked(db, mode):
+    if db.execute("SELECT mode FROM instance_mode WHERE id=1").fetchone()[0] != mode:
+        raise ValueError("Database mode mismatch")
+    if (
+        db.execute("PRAGMA integrity_check").fetchone()[0] != "ok"
+        or db.execute("PRAGMA foreign_key_check").fetchone()
+    ):
+        raise ValueError("Snapshot consistency check failed")
+
+
+def copy_database(source, destination, mode, recovery=False):
+    source = Path(source).resolve()
+    destination = Path(destination)
+    if destination.is_symlink() or any(
+        p.resolve().is_relative_to(PUBLIC.resolve()) for p in (source, destination)
+    ):
+        raise ValueError("Use private storage outside public")
+    destination = destination.resolve()
+
+    def available():
+        if any(
+            os.path.lexists(str(destination) + suffix)
+            for suffix in ("", "-wal", "-shm", "-journal")
+        ):
+            raise ValueError("Use a new destination")
+
+    available()
+    if recovery and (
+        mode != "live"
+        or any(
+            os.path.lexists(str(source) + suffix)
+            for suffix in ("-wal", "-shm", "-journal")
+        )
+    ):
+        raise ValueError("Choose a closed live snapshot")
+    destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=destination.parent) as temp:
+        staging = Path(temp) / "snapshot"
+        url = source.as_uri() + "?mode=ro" + ("&immutable=1" if recovery else "")
+        with (
+            closing(sqlite3.connect(url, uri=True)) as db,
+            closing(sqlite3.connect(staging)) as copy,
+        ):
+            db.backup(copy, pages=256)
+            copy.execute("PRAGMA journal_mode=DELETE")
+            checked(copy, mode)
+            if recovery:
+                if copy.execute(
+                    "SELECT 1 FROM sqlite_schema WHERE type='trigger'"
+                ).fetchone():
+                    raise ValueError("Unexpected triggers")
+                copy.execute("PRAGMA secure_delete=ON")
+                copy.create_function("rotate_link", 0, token)
+                with copy:
+                    for table in (
+                        "sessions",
+                        "challenges",
+                        "signup_invites",
+                        "bootstrap",
+                        "consent",
+                        "subscriptions",
+                    ):
+                        copy.execute(f"DELETE FROM {table}")
+                    copy.execute(
+                        "INSERT OR IGNORE INTO recovered_customers SELECT id FROM users WHERE role='customer'"
+                    )
+                    copy.execute("UPDATE users SET salt=NULL,hash=NULL")
+                    copy.execute("UPDATE orders SET tracking=rotate_link()")
+                    copy.execute(
+                        "UPDATE outbox SET status='suppressed' WHERE status IN ('queued','sending','failed')"
+                    )
+                copy.execute("VACUUM")
+                checked(copy, mode)
+        staging.chmod(0o600)
+        available()
+        os.link(staging, destination)
+
+
+def backup(path, folder, mode):
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%f")
+    dest = Path(folder) / f"foamfield-{mode}-{stamp}.sqlite3"
+    copy_database(path, dest, mode)
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("UPDATE maintenance SET backup=CURRENT_TIMESTAMP,failed=0")
+    return dest
+
+
+def run(connect, path, stop):
+    while not stop.is_set():
+        interval = 86400
+        try:
+            backup(path, os.environ["BACKUP_DIR"], "live")
+        except (OSError, sqlite3.Error, ValueError):
+            logging.getLogger(__name__).error("Backup failed")
+            interval = 300
+            try:
+                with closing(connect()) as db, db:
+                    db.execute("UPDATE maintenance SET failed=1")
+            except sqlite3.Error:
+                logging.getLogger(__name__).error("Maintenance status unavailable")
+        stop.wait(interval)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("backup", "restore"))
+    parser.add_argument("source", type=Path)
+    parser.add_argument("destination", type=Path)
+    args = parser.parse_args()
+    if os.getenv("DEMO_MODE") != "0":
+        parser.error("For synthetic databases use checks.demo_restore")
+    try:
+        copy_database(args.source, args.destination, "live", args.action == "restore")
+    except (ValueError, OSError, sqlite3.Error) as exc:
+        raise SystemExit(
+            "Maintenance failed. Check mode, storage and integrity."
+        ) from exc
+    print("Database verified. Review provider activity before restarting workers.")
+
+
+if __name__ == "__main__":
+    main()

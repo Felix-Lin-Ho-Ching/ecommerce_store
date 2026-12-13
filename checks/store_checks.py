@@ -64,7 +64,7 @@ class StoreChecks(StorefrontFixture):
         )
         order = self.order()
         self.call("demo-pay", {"token": order["tracking"]})
-        inbox = []
+        inbox: list = []
         self.assertTrue(mail.process(self.app.connect, True, "", inbox.append))
         self.assertIn(order["id"], inbox[0]["Subject"])
 
@@ -416,3 +416,70 @@ class StoreChecks(StorefrontFixture):
         )
         self.assertIsNone(marketing.content(self.db, row, True, "", values))
         self.assertEqual(self.ops("marketing")["subscribers"], [])
+
+    def test_maintenance(self):
+        import sqlite3
+
+        from store import ops
+
+        self.assertEqual(self.request("/healthz")[0], 200)
+        self.assertEqual(self.request("/readyz")[0], 200)
+        self.call("metrics", status=403)
+        self.assertIn("mail", self.call("metrics", cookie=self.admin))
+        self.assertEqual(
+            self.request(
+                "/api/operations/mail",
+                {},
+                cookie=self.admin,
+                headers={"Origin": "https://unrelated.test"},
+            )[0],
+            403,
+        )
+        self.paid()
+        backup = ops.backup(self.path, self.directory, "demo")
+        with self.assertRaises(ValueError):
+            ops.copy_database(backup, self.directory / "wrong.sqlite3", "live", True)
+        with closing(sqlite3.connect(backup)) as db, db:
+            self.assertEqual(
+                db.execute("SELECT count(*) FROM documents").fetchone()[0], 1
+            )
+            db.execute("UPDATE instance_mode SET mode='live'")
+        restored = self.directory / "isolated-recovery.sqlite3"
+        ops.copy_database(backup, restored, "live", True)
+        with closing(sqlite3.connect(restored)) as db:
+            self.assertEqual(
+                db.execute("SELECT count(*) FROM sessions").fetchone()[0], 0
+            )
+            self.assertEqual(db.execute("SELECT count(*) FROM orders").fetchone()[0], 1)
+            self.assertIsNone(
+                db.execute("SELECT hash FROM users LIMIT 1").fetchone()[0]
+            )
+        with self.assertRaises(ValueError):
+            ops.copy_database(backup, restored, "live", True)
+        self.assertEqual(self.import_demo(self.path).returncode, 0)
+        self.assertEqual(
+            self.db.execute("SELECT count(*) FROM store_migrations").fetchone()[0], 9
+        )
+        self.assertEqual(self.db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+
+    def test_upgrade(self):
+        import sqlite3
+
+        path = self.directory / "old.sqlite3"
+        with closing(sqlite3.connect(path)) as db, db:
+            db.executescript(
+                "CREATE TABLE instance_mode(id,mode);INSERT INTO instance_mode VALUES(1,'demo');CREATE TABLE subscriptions(email TEXT PRIMARY KEY);INSERT INTO subscriptions VALUES('old@store.test');"
+            )
+        for _ in range(2):
+            result = self.import_demo(path)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        with closing(sqlite3.connect(path)) as db:
+            self.assertEqual(
+                db.execute("SELECT count(*) FROM store_migrations").fetchone()[0], 9
+            )
+            self.assertEqual(
+                db.execute("SELECT count(*) FROM subscriptions").fetchone()[0], 1
+            )
+            self.assertEqual(
+                db.execute("SELECT count(*) FROM consent").fetchone()[0], 0
+            )

@@ -72,7 +72,16 @@ def request(db, demo, data):
         ).fetchone()
     ):
         return {"ok": True}
-    if (kind == "verify" and not user) or (kind == "reset" and user and user["hash"]):
+    if (kind == "verify" and not user) or (
+        kind == "reset"
+        and user
+        and (
+            user["hash"]
+            or db.execute(
+                "SELECT 1 FROM recovered_customers WHERE user_id=?", (user["id"],)
+            ).fetchone()
+        )
+    ):
         issue(db, email, kind)
     return {"ok": True}
 
@@ -124,7 +133,7 @@ def consume(db, demo, data):
             check(row["kind"] == "reset")
         check(
             db.execute(
-                "UPDATE users SET salt=?,hash=? WHERE email=? AND hash IS NOT NULL",
+                "UPDATE users SET salt=?,hash=? WHERE email=? AND (hash IS NOT NULL OR id IN (SELECT user_id FROM recovered_customers))",
                 (salt, digest, email),
             ).rowcount
         )
@@ -132,6 +141,10 @@ def consume(db, demo, data):
             "DELETE FROM sessions WHERE user_id=(SELECT id FROM users WHERE email=?)",
             (email,),
         )
+    db.execute(
+        "DELETE FROM recovered_customers WHERE user_id=(SELECT id FROM users WHERE email=?)",
+        (email,),
+    )
     db.execute("DELETE FROM challenges WHERE email=?", (email,))
     db.execute("DELETE FROM signup_invites WHERE email=?", (email,))
     return {"ok": True}

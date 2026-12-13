@@ -55,7 +55,7 @@ def period(query):
 def dashboard(db, user, demo, query):
     start, end, kind = period(query)
     bounds = (start, end + " 23:59:59")
-    sales = {}
+    sales: dict = {}
     gross = discounts = tax = refunds = captured = shipping = cost = 0
     missing = False
     for doc in db.execute(

@@ -79,6 +79,9 @@ try:
 except ValueError as exc:
     raise SystemExit(str(exc)) from None
 
+store.ops.configure(DEMO, BASE)
+MONITOR = store.ops.Monitor()
+
 def demo_setting(name, default, maximum):
     try:
         value = int(os.getenv(name, str(default)))
@@ -218,6 +221,10 @@ with closing(connect()) as db, db:
     instance = db.execute('SELECT * FROM instance_mode WHERE id=1').fetchone()
     RESTORED_DEMO = DEMO and bool(dict(instance).get('restored'))
     if RESTORED_DEMO:
+        db.execute("DELETE FROM challenges")
+        db.execute("DELETE FROM consent")
+        db.execute("DELETE FROM outbox WHERE kind IN ('verify','reset','invite','newsletter','campaign')")
+        db.execute("UPDATE demo_key SET secret=hex(randomblob(32))")
         staff = []
     elif DEMO:
         staff = [('admin', 'dispatch@foamfield.test', 'demo-dispatch'),
@@ -780,6 +787,7 @@ def fulfill(db, user, data):
     return {'ok': True}
 
 class Handler(BaseHTTPRequestHandler):
+    timeout = 30
     server_version = 'FoamField'
     sys_version = ''
 
@@ -798,6 +806,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Referrer-Policy', 'no-referrer')
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('X-Frame-Options', 'DENY')
+        self.send_header('Permissions-Policy', 'camera=(), microphone=(), geolocation=()')
+        if not DEMO:
+            self.send_header('Strict-Transport-Security','max-age=31536000')
         is_html = content_type.startswith('text/html')
         if is_html:
             self.send_header('Content-Security-Policy', "default-src 'self'; base-uri 'none'; object-src 'none'; "
@@ -833,6 +844,17 @@ class Handler(BaseHTTPRequestHandler):
         self.cookie = None
         try:
             url = urllib.parse.urlsplit(self.path)
+            if self.command == 'GET' and url.path == '/healthz':
+                self.send(200, {'ok': True})
+                return
+            if self.command == 'GET' and url.path == '/readyz':
+                with closing(connect()) as db:
+                    ready = db.execute('SELECT count(*) FROM store_migrations').fetchone()[0] == len(store.MODULES)
+                    ready = ready and not db.execute('SELECT failed FROM maintenance').fetchone()[0]
+                self.send(200 if ready else 503, {'ok': ready})
+                return
+            if url.path.startswith('/api/') and url.path != '/api/stripe/webhook':
+                require(MONITOR.admit(self.client_address[0]), 'Try again later.', 429)
             document = re.fullmatch(r'/api/invoices/([0-9]{1,16})\.pdf', url.path)
             if self.command == 'GET' and url.path == '/api/finance.csv':
                 with closing(connect()) as db:
@@ -916,6 +938,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         except Exception:  # noqa: BLE001 - keep arbitrary request data out of tracebacks
             self.cookie = None
+            MONITOR.errors += 1
             LOGGER.error('Storefront request failed.')
             self.send(500, {'error': 'Something went wrong. Please try again.'})
 
@@ -942,6 +965,9 @@ class Handler(BaseHTTPRequestHandler):
             if route.startswith('/api/operations/'):
                 db.execute('BEGIN')
                 return store.admin(db, self.user(db), DEMO, route, query)
+            if route == '/api/metrics':
+                require(user and user['role'] == 'admin', 'Administrator required.',403)
+                return MONITOR.stats(db)
             if route == '/api/catalog':
                 result = {'products': catalog(db), 'demo': DEMO, 'postcodes': sorted(POSTCODES)}
                 if not RESTORED_DEMO and MCF.cfg.approvals:
@@ -1018,6 +1044,9 @@ class Handler(BaseHTTPRequestHandler):
             return webhook(db, raw, self.headers.get('Stripe-Signature', ''))
         require(self.headers.get_content_type() == 'application/json' and
                 self.headers.get('Sec-Fetch-Site') != 'cross-site', 'Invalid request origin.', 403)
+        origin = self.headers.get('Origin')
+        expected_origin = BASE or 'http://' + self.headers.get('Host', '')
+        require(not origin or origin == expected_origin, 'Invalid request origin.',403)
         data = json.loads(raw)
         require(isinstance(data, dict), 'Invalid request.')
         if route in ('/api/login', '/api/signup', '/api/access', '/api/password', '/api/profile'):
@@ -1244,6 +1273,8 @@ class StorefrontServer(ThreadingHTTPServer):
             workers.append(Thread(target=store.mail.run, args=(connect, DEMO, SITE_URL, stop)))
         if DEMO:
             workers.append(Thread(target=self.run_demo_cleanup, args=(stop,)))
+        else:
+            workers.append(Thread(target=store.ops.run,args=(connect,DB_PATH,stop)))
         if not RESTORED_DEMO and MCF.cfg.mode != 'disabled':
             workers.append(Thread(target=MCF.run, args=(stop,)))
         for worker in workers:
@@ -1266,7 +1297,10 @@ class StorefrontServer(ThreadingHTTPServer):
 
 
 if __name__ == '__main__':
-    print('Foam Field listening', flush=True)
-    host = '127.0.0.1' if DEMO else '0.0.0.0'
+    handler = logging.StreamHandler()
+    handler.setFormatter(store.ops.Log())
+    logging.basicConfig(handlers=[handler], level=logging.INFO)
+    LOGGER.info('Foam Field listening')
+    host = '127.0.0.1'
     with StorefrontServer((host, int(os.getenv('PORT', '3000'))), Handler) as server:
         server.serve_forever()
