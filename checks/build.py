@@ -18,6 +18,7 @@ def main():
         "store/__init__.py",
         "store/common.py",
         "store/mail.py",
+        "store/accounts.py",
         "requirements.txt",
         "catalog.json",
         "cms/__init__.py",

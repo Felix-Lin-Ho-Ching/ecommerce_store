@@ -222,6 +222,8 @@ function renderAuth(target) {
       input('Password', 'password', 'password', signup ? 'autocomplete="new-password"' : 'autocomplete="current-password"') +
       (signup ? input('Private invitation', 'invite', 'password', 'autocomplete="off"') : ''),
       signup ? 'Create account' : 'Sign in') +
+    (!config.restored_demo && !signup ? '<p class="row">' + (!staff ? '<button class="secondary" data-view="verify">Register by email</button>' : '') +
+      '<button class="secondary" data-view="reset">Forgot password?</button></p>' : '') +
     (!staff && config.demo ? '<p><button class="secondary" data-auth>' + (signup ? 'Sign in instead' : 'Create an account') + '</button></p>' : ''));
 }
 function staffActions(order, role, drivers) {
@@ -274,6 +276,7 @@ async function account(target) {
     '<div class="row spread entry"><span>' + escape(user.email) + '</span><button class="secondary" data-logout>Sign out</button></div>' +
     (user.role === 'admin' ? '<p class="row"><button class="button" data-view="manage-catalog">Manage products</button>' +
       '<button class="secondary" data-view="manage-locations">Manage store locations</button></p>' : '') +
+    (!staff ? '<button class="secondary" data-view="profile">Profile & privacy</button>' : '') +
     (orders.length ? orders.map(order => '<section class="entry">' +
       (user.role === 'driver' ? deliveryDetails(order) : orderDetails(order, staff)) +
       (staff ? staffActions(order, user.role, drivers) :
@@ -450,6 +453,11 @@ async function view(name) {
       '<textarea required maxlength="1000" name="detail"></textarea></label>', submit));
   }
   switch (name) {
+    case 'reset': case 'verify':
+      return show(name === 'verify' ? 'Register by email' : 'Password recovery',
+        (config.demo ? '<p>Use a fictional .test address. Ask the local operator for the mock email.</p>' : '') +
+        form('access', hiddenAction(name) + input('Email','email','email'),'Send link'));
+    case 'profile': return profilePage();
     case 'browse': dialog.close(); location.assign(document.querySelector('#shop') ? '/#shop' : '/collections'); return;
     case 'cart': await loadCatalog(); return cartView();
     case 'manage-catalog': return manageProducts();
@@ -539,7 +547,20 @@ document.addEventListener('submit', async event => {
   buttons.forEach(button => { button.disabled = true; });
   output.textContent = '';
   try {
-    if (kind === 'checkout') {
+    if (kind === 'profile') {
+      if (['delete','remove'].includes(data.action) && !confirm('Permanently remove this ' + (data.action === 'delete' ? 'account' : 'address') + '?')) return;
+      await api(kind,data);
+      if (data.action === 'delete') {dialog.close(); toast('Account deleted');}
+      else await profilePage();
+    } else if (kind === 'access') {
+      await api(kind,data);
+      show('Check your email','<p>If eligible, you’ll receive a single-use link valid for 30 minutes.</p>');
+    } else if (kind === 'password') {
+      await api(kind,data);
+      authMode = 'login';
+      renderAuth('account');
+      toast('Password saved. Sign in to continue.');
+    } else if (kind === 'checkout') {
       const result = await api(kind, { ...data, items: cart });
       sessionStorage.setItem('foam-checkout', result.tracking);
       location.assign(result.url);
@@ -607,6 +628,13 @@ async function loadCatalog() {
   if (document.querySelector('#admin-root, .shop-page')) return;
   try {
     await loadCatalog();
+    if (location.hash.startsWith('#access=')) {
+      const link = location.hash.slice(8);
+      history.replaceState(null,'','/');
+      show('Set your password',form('password', '<input type="hidden" name="link" value="' + escape(link) + '">' +
+        input('New password · 12 or more characters','password','password','minlength="12" maxlength="128" autocomplete="new-password"'),'Confirm email and password'));
+      return;
+    }
     if (query.has('demo')) await demoPay(query.get('demo'));
     if (query.has('track')) await track(query.get('track'), true);
     if (query.has('cancel')) {
@@ -615,3 +643,19 @@ async function loadCatalog() {
     }
   } catch (error) { toast(error.message); }
 })();
+
+function hiddenAction(action) {
+  return '<input type="hidden" name="action" value="' + escape(action) + '">';
+}
+async function profilePage() {
+  const {name, addresses} = await api('profile');
+  show('Profile & privacy',
+    form('profile', hiddenAction('name') + input('Full name','name','text','value="' + escape(name) + '"'),'Save name') +
+    '<h3>Delivery addresses</h3>' + addresses.map(a => form('profile', hiddenAction('remove') +
+      '<input type="hidden" name="id" value="' + a.id + '"><p>' + escape([a.street,a.suburb,a.state,a.postcode].join(', ')) + '</p>', 'Remove address')).join('') +
+    form('profile', hiddenAction('address') + input('Street','street') + input('Suburb','suburb') +
+      input('State code','state') + input('Postcode','postcode'), 'Save address') +
+    '<details><summary>Delete account</summary><p>Your sign-in, profile, saved addresses and subscriptions will be removed. We retain order and support records separately.</p>' +
+    form('profile', hiddenAction('delete') + input('Confirm password','password','password','autocomplete="current-password"'),'Delete permanently') +
+    '</details><button class="secondary" data-view="account">Back to orders</button>');
+}

@@ -142,6 +142,21 @@ async function checkoutPage() {
     '<p>Enter delivery details to see your final total.</p></aside></div>';
   const form = page.querySelector('form');
   const postcode = form.elements.postcode;
+  if (user?.role === 'customer') {
+    const profile = await api('profile');
+    form.elements.namedItem('name').value = profile.name;
+    for (const address of profile.addresses) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'secondary';
+      button.textContent = 'Use ' + address.street + ', ' + address.suburb;
+      button.onclick = () => {
+        for (const key of ['street','suburb','state','postcode']) form.elements[key].value = address[key];
+        postcode.dispatchEvent(new Event('input',{bubbles:true}));
+      };
+      form.prepend(button);
+    }
+  }
   const select = form.elements.method;
   const localStock = cartLines().every(item => (item.localStock ?? item.stock) >= cart[item.id]);
   const amazonStock = cartLines().every(item => item.mcf >= cart[item.id]);

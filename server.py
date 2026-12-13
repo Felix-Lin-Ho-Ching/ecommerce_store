@@ -908,6 +908,8 @@ class Handler(BaseHTTPRequestHandler):
                 accounts = [row['email'] for row in db.execute("SELECT email FROM users WHERE role='customer' ORDER BY email")]
                 history = [dict(row) for row in db.execute('SELECT actor,action,target,created FROM admin_audit ORDER BY id DESC LIMIT 100')]
                 return {'accounts': accounts, 'audit': history}
+            if route == '/api/profile':
+                return store.accounts.profile(db,user)
             if route == '/api/me':
                 return {'user': dict(user) if user else None}
             if route == '/api/locations':
@@ -961,6 +963,21 @@ class Handler(BaseHTTPRequestHandler):
                 self.headers.get('Sec-Fetch-Site') != 'cross-site', 'Invalid request origin.', 403)
         data = json.loads(raw)
         require(isinstance(data, dict), 'Invalid request.')
+        if route in ('/api/login', '/api/signup', '/api/access', '/api/password', '/api/profile'):
+            store.accounts.limit(db, route + self.client_address[0], 100)
+            if route in ('/api/access', '/api/login'):
+                store.accounts.limit(db, route + email_field(data), 6 if route == '/api/access' else 15)
+        if route in ('/api/access', '/api/password', '/api/profile'):
+            db.execute('BEGIN IMMEDIATE')
+            if route == '/api/profile':
+                result = store.accounts.profile(db, self.user(db), data)
+                if data['action'] == 'delete':
+                    self.cookie = self.session_cookie('', 0)
+                return result
+            require(not RESTORED_DEMO, 'Links disabled after recovery.', 403)
+            if route == '/api/access':
+                return store.accounts.request(db, DEMO, data)
+            return store.accounts.consume(db, DEMO, data)
         if route.startswith('/api/operations/'):
             db.execute('BEGIN IMMEDIATE')
             return store.admin(db, self.user(db), DEMO, route, query, data)
@@ -991,11 +1008,13 @@ class Handler(BaseHTTPRequestHandler):
                 row = enroll_demo_customer(db, data)
             else:
                 email, password = email_field(data), field(data, 'password', 128)
+                db.execute('BEGIN IMMEDIATE')
                 row = db.execute('''SELECT id,salt,hash,role FROM users WHERE email=?
                                     AND salt IS NOT NULL AND hash IS NOT NULL''', (email,)).fetchone()
                 salt = row['salt'] if row else '0' * 32
                 digest = password_hash(password, salt)
                 require(row and hmac.compare_digest(digest, row['hash']), 'Incorrect email or password.', 401)
+                db.execute('DELETE FROM throttle WHERE bucket=?',(token_verifier(route + email),))
             sid = token()
             now = int(time.time())
             prune_expired_credentials(db, now)

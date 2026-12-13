@@ -1,10 +1,10 @@
 """Apply append-only migrations in the caller's startup transaction."""
 
-from . import mail
+from . import accounts, mail
 from .common import Invalid as Invalid
 from .common import check
 
-MODULES = (mail,)
+MODULES = (mail, accounts)
 ADMIN = {"mail": mail}
 
 

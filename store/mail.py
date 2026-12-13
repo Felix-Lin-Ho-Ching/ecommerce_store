@@ -155,7 +155,12 @@ def compose(db, row, demo, base):
     msg["From"] = "mail@local.test" if demo else os.environ["MAIL_FROM"]
     msg["To"] = row["recipient"]
     msg["Subject"] = " ".join(fill(subject).splitlines())
-    msg.set_content(fill(body))
+    content = fill(body)
+    if "challenge" in values:
+        from .accounts import signed
+
+        content += "\n\n" + base + "/#access=" + signed(db, demo, values["challenge"])
+    msg.set_content(content)
     return msg
 
 

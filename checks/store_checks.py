@@ -81,3 +81,50 @@ class StoreChecks(StorefrontFixture):
         self.assertEqual((receipt["kind"], receipt["status"]), ("receipt", "failed"))
         self.ops("mail", {"action": "retry", "id": receipt["id"]})
         self.assertEqual(self.ops("mail")["messages"][0]["status"], "queued")
+
+    def link(self, email=EMAIL):
+        from store.accounts import signed
+
+        key = self.db.execute(
+            "SELECT id FROM challenges WHERE email=?", (email,)
+        ).fetchone()[0]
+        return signed(self.db, True, key)
+
+    def test_account(self):
+        self.call("access", {"action": "verify", "email": EMAIL})
+        link = self.link()
+        self.call("login", {"email": EMAIL, "password": PASSWORD}, status=401)
+        self.call("password", {"link": link, "password": PASSWORD})
+        self.call("password", {"link": link, "password": PASSWORD}, status=403)
+        cookie = self.sign_in(EMAIL, PASSWORD)
+        self.call("profile", {"action": "name", "name": "Sam"}, cookie)
+        self.call(
+            "profile",
+            {
+                "action": "address",
+                "street": "Example",
+                "suburb": "Town",
+                "state": "NSW",
+                "postcode": "2000",
+            },
+            cookie,
+        )
+        self.assertEqual(
+            self.call("profile", cookie=cookie)["addresses"][0]["street"], "Example"
+        )
+        self.order(cookie)
+        self.assertEqual(len(self.call("orders", cookie=cookie)["orders"]), 1)
+        self.call("access", {"action": "reset", "email": EMAIL})
+        self.call("password", {"link": self.link(), "password": PASSWORD + "x"})
+        self.call("profile", cookie=cookie, status=403)
+        cookie = self.sign_in(EMAIL, PASSWORD + "x")
+        self.call("profile", {"action": "delete", "password": PASSWORD + "x"}, cookie)
+        self.assertIsNone(self.call("me", cookie=cookie)["user"])
+        self.assertEqual(
+            self.db.execute("SELECT count(*) FROM addresses").fetchone()[0], 0
+        )
+        for _ in range(6):
+            self.call("access", {"email": "other@example.test", "action": "reset"})
+        self.call(
+            "access", {"email": "other@example.test", "action": "reset"}, status=429
+        )
