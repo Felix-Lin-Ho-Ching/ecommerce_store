@@ -10,6 +10,7 @@
     "check:http": "playwright test --project=http",
     "check:browser": "playwright test",
     "check:security": "python checks/security_checks.py",
+    "check:cms": "python -m unittest -v checks.cms_checks && playwright test --project=cms",
     "check:mcf": "python checks/mcf_checks.py",
     "build": "python -m checks.build",
     "format": "prettier --write public/*.css public/*.html templates/*.html"

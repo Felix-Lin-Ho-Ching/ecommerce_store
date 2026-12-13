@@ -22,7 +22,10 @@ from threading import Event, Thread
 
 from PIL import Image, ImageOps, UnidentifiedImageError
 
+import cms
 from auth import password_hash, token, token_verifier
+from cms.content import Invalid, original
+from cms.render import storefront
 from mcf import contracts
 from mcf.config import CATEGORIES, Config
 from mcf.service import Service
@@ -36,7 +39,7 @@ STATIC_TYPES = {'.webp': 'image/webp', '.woff2': 'font/woff2'}
 # Publish reviewed files explicitly. Files placed in public/ are private by default.
 PUBLIC_FILES = frozenset({
     'index.html', 'shop.html', 'admin.html', 'style.css', 'shop.css', 'admin.css',
-    'app.js', 'shop.js', 'admin.js', 'dm-sans.woff2', 'barlow-900-italic.woff2',
+    'app.js', 'shop.js', 'admin.js', 'cms.js', 'cms.css', 'dm-sans.woff2', 'barlow-900-italic.woff2',
     'barlow-800.woff2', 'hero.webp',
     'commander.webp', 'commander-packaging.webp', 'commander-hasbro.webp',
     'eaglepoint.webp', 'eaglepoint-packaging.webp', 'eaglepoint-hasbro.webp',
@@ -182,7 +185,7 @@ with closing(connect()) as db, db:
     );
     """)
     db.executescript((ROOT / 'mcf' / 'schema.sql').read_text(encoding='utf-8'))
-    db.execute('BEGIN IMMEDIATE')
+    cms.migrate(db)
     now = int(time.time())
     if 'created' not in {column['name'] for column in db.execute('PRAGMA table_info(subscriptions)')}:
         db.execute('ALTER TABLE subscriptions ADD COLUMN created INTEGER')
@@ -342,17 +345,23 @@ def manage_variant(db, data):
         adjust_stock(db, variant_id, change, field(data, 'reason', 200))
     return {'ok': True}
 
-def product_photo(encoded):
+def product_photo(encoded, *, transparent=False):
     require(isinstance(encoded, str) and len(encoded) <= ((MAX_PHOTO + 2) // 3) * 4, 'Photo must be at most 5 MB.')
     try:
         raw = base64.b64decode(encoded, validate=True)
         require(len(raw) <= MAX_PHOTO, 'Photo must be at most 5 MB.')
         with Image.open(io.BytesIO(raw), formats=('JPEG', 'PNG', 'WEBP')) as photo:
             require(photo.width * photo.height <= 24_000_000, 'Photo must be at most 24 megapixels.')
+            if transparent:
+                require(not getattr(photo, 'is_animated', False), 'Upload a still image.')
             resized = ImageOps.exif_transpose(photo).convert('RGBA')
             resized.thumbnail((1200, 1200))
-            canvas = Image.new('RGB', resized.size, 'white')
-            canvas.paste(resized, mask=resized.getchannel('A'))
+            if transparent:
+                canvas = Image.new('RGBA', resized.size)
+                canvas.paste(resized)
+            else:
+                canvas = Image.new('RGB', resized.size, 'white')
+                canvas.paste(resized, mask=resized.getchannel('A'))
             output = io.BytesIO()
             canvas.save(output, format='WEBP', quality=88)
             return output.getvalue()
@@ -744,7 +753,7 @@ class Handler(BaseHTTPRequestHandler):
         # The stdlib's request-derived error messages can reflect sensitive input.
         super().send_error(code)
 
-    def send(self, status, payload, content_type='application/json', *, no_store=False):
+    def send(self, status, payload, content_type='application/json', *, no_store=False, nonce=None):
         body = json.dumps(payload).encode() if content_type == 'application/json' else payload
         self.send_response(status)
         self.send_header('Content-Type', content_type)
@@ -754,7 +763,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('X-Frame-Options', 'DENY')
         is_html = content_type.startswith('text/html')
         if is_html:
-            self.send_header('Content-Security-Policy', "default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'")
+            self.send_header('Content-Security-Policy', "default-src 'self'; base-uri 'none'; object-src 'none'; "
+                             f"frame-ancestors 'none'; form-action 'self'; style-src 'self' 'nonce-{nonce}'")
         if no_store or content_type == 'application/json' or is_html:
             self.send_header('Cache-Control', 'no-store')
         if cookie := getattr(self, 'cookie', None):
@@ -786,6 +796,17 @@ class Handler(BaseHTTPRequestHandler):
         self.cookie = None
         try:
             url = urllib.parse.urlsplit(self.path)
+            if self.command == 'GET' and url.path.startswith('/cms-media/'):
+                media = re.fullmatch(r'/cms-media/([1-9][0-9]{0,15})(-thumb)?\.webp', url.path)
+                if not media:
+                    raise Failure('Image not found.', 404)
+                with closing(connect()) as db, db:
+                    db.execute('BEGIN')
+                    user = self.user(db)
+                    photo = cms.photo(db, int(media[1]), bool(media[2]), user and user['role'] == 'admin', DEMO)
+                require(photo, 'Image not found.', 404)
+                self.send(200, photo, 'image/webp', no_store=True)
+                return
             if self.command == 'GET' and url.path.startswith('/gallery-photos/'):
                 media = re.fullmatch(r'/gallery-photos/([A-Za-z0-9_-]{32})\.webp', url.path)
                 if not media:
@@ -812,7 +833,8 @@ class Handler(BaseHTTPRequestHandler):
                 file = public_file(filename)
                 require(file, 'Page not found.', 404)
                 if file.suffix == '.html':
-                    self.send(200, render_public_html(file), 'text/html; charset=utf-8')
+                    nonce = secrets.token_urlsafe(24)
+                    self.send(200, render_public_html(file, nonce), 'text/html; charset=utf-8', nonce=nonce)
                 else:
                     content_type = STATIC_TYPES.get(file.suffix) or mimetypes.guess_type(file)[0]
                     self.send(200, file.read_bytes(), content_type or 'application/octet-stream')
@@ -820,7 +842,7 @@ class Handler(BaseHTTPRequestHandler):
             with closing(connect()) as db, db:
                 result = self.api(db, url)
             self.send(200, result)
-        except Failure as exc:
+        except (Failure, Invalid) as exc:
             self.send(exc.status, {'error': str(exc)})
         except Problem as exc:
             errors = {'address': 'Enter a valid Australian street address, suburb, state and postcode.',
@@ -830,7 +852,7 @@ class Handler(BaseHTTPRequestHandler):
                       'ineligible': 'An item is not approved for Amazon delivery.',
                       'rate_limit': 'Amazon is busy. Please try again later.'}
             self.send(503 if exc.retry else 409, {'error': errors.get(exc.code, 'Amazon delivery unavailable. Review the order or try later.')})
-        except (ValueError, UnicodeError):
+        except (ValueError, UnicodeError, RecursionError):
             self.send(400, {'error': 'Invalid request.'})
         except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
             # A browser that navigated away cannot receive a second response.
@@ -843,6 +865,16 @@ class Handler(BaseHTTPRequestHandler):
     def api(self, db, url):
         route = url.path
         user = self.user(db)
+        if route == '/api/cms':
+            require(user and user['role'] == 'admin', 'Administrator sign-in required.', 403)
+            db.execute('PRAGMA foreign_keys=ON')
+            if self.command == 'GET':
+                db.execute('BEGIN')
+                return cms.dashboard(db, DEMO)
+            origin = self.headers.get('Origin')
+            expected = BASE or 'http://' + self.headers.get('Host', '')
+            require(self.headers.get('Sec-Fetch-Site', 'same-origin') == 'same-origin'
+                    and (not origin or origin == expected), 'Invalid request origin.', 403)
         if route == '/api/mcf':
             require(user and user['role'] == 'admin', 'Dispatcher sign-in required.', 403)
             require(not RESTORED_DEMO, 'Amazon delivery is disabled after demo recovery.', 409)
@@ -914,7 +946,7 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get('Content-Length', '0'))
         if route in ('/api/manage-catalog', '/api/manage-gallery'):
             require(user and user['role'] == 'admin', 'Dispatcher sign-in required.', 403)
-        max_length = ((MAX_PHOTO + 2) // 3) * 4 + 16384 if route in ('/api/manage-catalog', '/api/manage-gallery') else 262144
+        max_length = ((MAX_PHOTO + 2) // 3) * 4 + 16384 if route in ('/api/manage-catalog', '/api/manage-gallery', '/api/cms') else 262144
         require(0 < length <= max_length, 'Invalid request size.', 413)
         raw = self.rfile.read(length)
         if route == '/api/stripe/webhook':
@@ -923,6 +955,18 @@ class Handler(BaseHTTPRequestHandler):
                 self.headers.get('Sec-Fetch-Site') != 'cross-site', 'Invalid request origin.', 403)
         data = json.loads(raw)
         require(isinstance(data, dict), 'Invalid request.')
+        if route == '/api/cms':
+            action = data.get('action')
+            if action == 'preview':
+                cms.review(db, data.get('document'))
+                return {'html': render_public_html(PUBLIC / 'index.html', 'preview', data['document']).decode()}
+            upload = cms.thumbnail(product_photo(data.get('photo'), transparent=True)) if action == 'upload' else None
+            db.execute('BEGIN IMMEDIATE')
+            current = self.user(db)
+            require(current and current['role'] == 'admin', 'Administrator sign-in required.', 403)
+            target = cms.change(db, data, current['email'], DEMO, upload)
+            audit(db, current, 'CMS ' + action, target)
+            return cms.dashboard(db, DEMO) | {'target': int(target)}
         if route == '/api/mcf':
             db.execute('BEGIN IMMEDIATE')
             current = self.user(db)
@@ -1059,16 +1103,27 @@ class Handler(BaseHTTPRequestHandler):
             return {'id': ticket}
         raise Failure('Page not found.', 404)
 
-def render_public_html(file):
+def render_public_html(file, nonce='', preview=None):
     html = file.read_text(encoding='utf-8')
     for name in ('store-header', 'store-footer', 'panel'):
         marker = f'<!-- {name} -->'
+        if name == 'panel' and preview is not None:
+            html = html.replace(marker, '')
+            continue
         if marker in html:
             fragment = (TEMPLATES / f'{name}.html').read_text(encoding='utf-8')
             html = html.replace(marker, fragment.rstrip())
     announcement = ('Storefront demo <span aria-hidden="true">✦</span> Sample prices and delivery areas' if DEMO else
                     'Free local and parcel delivery on orders of $100 or more <span aria-hidden="true">✦</span> Local delivery by our team')
     html = html.replace('<!-- store-announcement -->', announcement)
+    if file.name == 'admin.html':
+        html = html.replace('src="/cms.js"', f'src="/cms.js" nonce="{nonce}"')
+    else:
+        doc = preview
+        if doc is None:
+            with closing(connect()) as db:
+                doc = cms.applied(db) if DEMO else original()
+        html = storefront(html, doc, nonce, preview is not None)
     return html.encode('utf-8')
 
 

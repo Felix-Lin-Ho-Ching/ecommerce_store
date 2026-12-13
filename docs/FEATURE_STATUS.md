@@ -2,6 +2,12 @@
 
 Reviewed on 13 December 2026 for `dev/frontend-maintenance`. The [demo acceptance report](DEMO_ACCEPTANCE_REPORT.md) covers the isolated, non-transactional preview. **All nine commercial requirements remain open.** Separate MCF checks used synthetic orders, simulated payment, mocked providers and published API models. No live or authorised sandbox transactions, deployments or commercial acceptances were performed.
 
+## Module 02 · Storefront Editor
+
+**Implemented and tested in the local demo.** Administrators can edit homepage content and the responsive banner, manage design tokens and section layouts, and maintain an image library with provenance and usage records. Saving and restoring create private versions. An administrator confirms each application to the demo. The CMS cannot publish to a live store.
+
+The [implementation guide](CMS_IMPLEMENTATION.md) includes screenshots, migration details and test commands. [HTTP integration tests](../checks/cms_checks.py) cover access, draft isolation, validation, media, audit and rollback. The [Chromium workflow](../checks/cms.spec.mjs) checks responsive previews, keyboard and pointer reordering, the applied storefront and recovery. Uploaded images require documented permission for demo use. The CMS does not establish commercial clearance for any assets.
+
 ## Outstanding commercial requirements
 
 | Requirement | Actual implementation | Available evidence | What remains before acceptance |
@@ -20,7 +26,7 @@ Reviewed on 13 December 2026 for `dev/frontend-maintenance`. The [demo acceptanc
 
 | Feature | Verified behavior |
 | --- | --- |
-| Storefront and public navigation | The homepage, collections, product pages, guide and footer dialogs, tracking entry, and public admin sign-in render across Chromium, Firefox and WebKit at three sizes. HTTP checks cover eight served routes and 22 bundled assets. |
+| Storefront and public navigation | The homepage, collections, product pages, guide and footer dialogs, tracking entry, and public admin sign-in render across Chromium, Firefox and WebKit at three sizes. HTTP checks cover eight served routes and 24 bundled assets. |
 | Catalog, search, comparison, gift guide and gallery | The browser checks cover seeded product links, search and category controls, comparison and gallery images. The demo upgrades known legacy image references, preserves uploaded images and advertises packaging assets that can be served. |
 | Cart navigation and keyboard focus | Adding an item and removing the last item work in the browser. Focus moves to Keep shopping after removal. The catalog and current-page cart work with browser storage writes blocked. |
 | Authentication and read-only tracking | Local invitation-gated customer enrollment, sign-in, session expiry, role boundaries and private tracking responses are covered by defensive checks. The tracking form supports old and current links and offers a retry for an unknown code. |

@@ -1,0 +1,22 @@
+<section data-block="$index" class="newsletter">
+  <div class="wrap">
+    <div>
+      <h2>$heading</h2>
+      <p id="subscribe-help">$description</p>
+    </div>
+    <form id="subscribe" method="post" action="/api/subscribe">
+      <label class="sr-only" for="subscribeEmail">Email</label>
+      <input
+        id="subscribeEmail"
+        type="email"
+        autocomplete="email"
+        aria-describedby="subscribe-help"
+        name="email"
+        required
+        placeholder="Email address"
+      />
+      <button type="submit" class="button orange">Sign up →</button>
+      <output></output>
+    </form>
+  </div>
+</section>

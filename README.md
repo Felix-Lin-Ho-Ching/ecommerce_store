@@ -8,6 +8,7 @@ A foam-dart toy storefront demo built with Python 3.12, SQLite and browser JavaS
 | --- | --- |
 | `server.py` | Python HTTP server, frontend routes, JSON API and SQLite setup |
 | `auth.py` | Token generation and credential hashing shared with offline recovery |
+| `cms/` | Storefront Editor migration, version and media storage, content validation and rendering |
 | `mcf/` | Amazon SP-API client, offline provider, approval checks, SQLite migration and background jobs |
 | `catalog.json` | Sample product descriptions, prices and image paths used to seed a fresh database |
 | `public/` | Homepage, shop and admin page shells, browser JavaScript, stylesheets, photos and fonts |
@@ -117,6 +118,17 @@ Orders and Local delivery provide searchable queues and order detail. Orders sna
 
 Discounts creates percentage codes for mock checkout. Overview reports order totals net of refunds and exports transaction and fulfillment status to CSV. Inventory is tracked at a single stock location. Live carrier labels, mail automation and merchant settlement remain external integrations.
 
+### Module 02 · Storefront Editor
+
+In the local demo, sign in as an administrator and open **Storefront Editor** or go to `/admin?section=editor`. The first startup adds the CMS tables and records the original design as version 1. Back up an existing private demo database before upgrading.
+
+1. Edit **Homepage**, **Banners** and **Branding**. In **Layout**, drag a section or use its up and down buttons. Switch devices to change spacing and columns for each screen size.
+2. Add cleared images in **Media Library**. Record the source, permission and alternative text. Unverified uploads stay private. Library edits save immediately. Save the draft to retain changes to image placements.
+3. Check **Preview**, then choose **Save draft**. Visitors see the last applied design until an administrator confirms **Apply to demo**.
+4. In **Version History**, restore a saved design or reset to the original. Both create a draft for review.
+
+See the [implementation guide and screenshots](docs/CMS_IMPLEMENTATION.md) for migration behaviour, permissions, media limits and verification. Applying a design is restricted to demo mode. The [bundled image rights](docs/ASSET_LICENSING_REGISTER.md) remain unresolved.
+
 ## Shopping pages and admin links
 
 The storefront links to `/collections`, `/products/<id>`, `/cart`, `/checkout`, `/confirmation` and `/tracking`. Confirmation and tracking use a private order token. Checkout validates an Australian postcode, shows eligible delivery methods and obtains a server-calculated quote. The server compares the quote with current prices, stock and discounts before creating the order. Demo approval and stock changes are transactional.
@@ -133,6 +145,7 @@ npx playwright install chromium firefox webkit
 npm run check
 npm run check:security
 npm run check:mcf
+python -m unittest checks.cms_checks
 npm run build
 ```
 
@@ -142,6 +155,7 @@ In Windows PowerShell, use the `npm.cmd` and `npx.cmd` equivalents if script exe
 - `npm run check:http` validates served HTML and asset responses without launching a browser. It checks image and font hashes against the [licensing register](docs/ASSET_LICENSING_REGISTER.md). Review the source, licence and hash together whenever a file changes. GitHub Actions runs this check and `npm run check:static` on branch pushes and pull requests targeting `main`.
 - `npm run check:browser` includes the HTTP check and runs Playwright and axe on Chromium, Firefox and WebKit at 1440, 768 and 320 CSS pixels. It checks public storefront pages, admin sign-in, informational navigation, catalog links, keyboard focus, reduced motion and browser errors. The test server uses a fresh demo database on loopback.
 - `python checks/security_checks.py` runs defensive HTTP, account, session, upload, logging, deletion and backup recovery checks with synthetic fixtures on an ephemeral loopback server. `npx playwright test --project=security` runs the Chromium privacy checks, which are also included in `npm run check:browser`.
+- `npm run check:cms` runs the CMS integration suite and its Chromium workflow on temporary databases. The browser workflow uses a separate demo on loopback port 4319. It is included in `npm run check:browser`.
 - `npm run check:mcf` runs offline Python integration tests. GitHub Actions also runs the backend security suite, pinned Amazon model checks, browser projects and build smoke test. `npx playwright test --project=mcf` selects the Chromium puzzle workflow from the full suite. [API schema validation](AMAZON_MCF_SETUP.md#contract-and-sandbox-testing) uses a separate development dependency.
 - `npm run build` packages the Python runtime source, schema, templates, reviewed public file list and font notices into `dist/foamfield.zip` and checks the extracted demo. The archive includes images still awaiting publication rights.
 - `npm run format` formats the HTML page shells, shared templates and CSS.

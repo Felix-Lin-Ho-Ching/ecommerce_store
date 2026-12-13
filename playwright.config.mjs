@@ -16,6 +16,16 @@ export default defineConfig({
   projects: [
     { name: 'http', testMatch: 'http.spec.mjs' },
     {
+      name: 'cms',
+      testMatch: 'cms.spec.mjs',
+      use: {
+        browserName: 'chromium',
+        baseURL: 'http://127.0.0.1:4319',
+        viewport: { width: 1520, height: 1020 },
+        trace: 'off',
+      },
+    },
+    {
       name: 'security',
       testMatch: 'security.spec.mjs',
       use: { browserName: 'chromium' },
@@ -39,6 +49,12 @@ export default defineConfig({
     ),
   ],
   webServer: [
+    {
+      command: 'python -u checks/serve.py',
+      url: 'http://127.0.0.1:4319',
+      env: { FOAMFIELD_QA_PORT: '4319' },
+      reuseExistingServer: false,
+    },
     {
       command: 'python -u checks/serve.py',
       url: baseURL,

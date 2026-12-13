@@ -1,6 +1,7 @@
 const dialog = document.querySelector('#panel');
 const body = document.querySelector('#panel-body');
 const query = new URLSearchParams(location.search);
+const siteName = document.body.dataset.site || 'Foam Field';
 const currency = new Intl.NumberFormat('en-AU', { style: 'currency', currency: 'AUD' });
 const dates = new Intl.DateTimeFormat('en-AU', { timeZone: 'Australia/Sydney', dateStyle: 'medium', timeStyle: 'short' });
 const money = cents => currency.format(cents / 100);
@@ -324,9 +325,9 @@ const information = {
       For a target challenge, set up cardboard targets and take turns scoring points with foam darts.
       Pause play before retrieving darts.
     </p>`],
-  about: ['About Foam Field', `
+  about: ['About ' + siteName, `
     <p>
-      Foam Field is a storefront demonstration for Nerf foam-dart toys and accessories.
+      ${escape(siteName)} is a storefront demonstration for Nerf foam-dart toys and accessories.
       Prices, stock, parcel shipping and local delivery are examples. Nerf is a Hasbro trademark.
     </p>`],
   workshops: ['Play workshops', `
@@ -378,7 +379,7 @@ function showPrivacy() {
     the demo. Backups are managed separately.
   </p>` : '<p>Stripe hosts card entry and receives the receipt email at checkout.</p>';
   show('Privacy in the preview', `<p>
-    Foam Field stores account emails, password hashes, order and delivery details, newsletter emails,
+    ${escape(siteName)} stores account emails, password hashes, order and delivery details, newsletter emails,
     and inquiry emails and messages in its local database. Staff can review inquiries.
   </p>` + retention + `<p>
     The browser keeps the cart locally, uses a session cookie for sign-in, and temporarily saves a checkout
@@ -436,7 +437,7 @@ async function view(name) {
       '<textarea required maxlength="1000" name="detail"></textarea></label>', submit));
   }
   switch (name) {
-    case 'browse': dialog.close(); location.assign('/#shop'); return;
+    case 'browse': dialog.close(); location.assign(document.querySelector('#shop') ? '/#shop' : '/collections'); return;
     case 'cart': await loadCatalog(); return cartView();
     case 'manage-catalog': return manageProducts();
     case 'locations': case 'manage-locations': return storeLocations(name === 'manage-locations');

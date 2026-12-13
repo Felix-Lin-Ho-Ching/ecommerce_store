@@ -453,7 +453,8 @@ class SecurityChecks(StorefrontFixture):
         self.assert_absent(body, (email,))
         for filename in ('server.py', 'auth.py', 'catalog.json'):
             shutil.copyfile(ROOT / filename, self.directory / filename)
-        shutil.copytree(ROOT / 'mcf', self.directory / 'mcf')
+        for folder in ('mcf', 'cms', 'templates'):
+            shutil.copytree(ROOT / folder, self.directory / folder)
         public_database = self.app.PUBLIC / 'new-demo.sqlite3'
         rejected = self.import_demo(public_database, root=self.directory)
         self.assertEqual(rejected.returncode, 1)

@@ -17,6 +17,16 @@ def main():
         "auth.py",
         "requirements.txt",
         "catalog.json",
+        "cms/__init__.py",
+        "cms/content.py",
+        "cms/render.py",
+        "cms/schema.sql",
+        "templates/home/banner.html",
+        "templates/home/perks.html",
+        "templates/home/catalog.html",
+        "templates/home/guides.html",
+        "templates/home/newsletter.html",
+        "templates/home/info.html",
         "mcf/__init__.py",
         "mcf/config.py",
         "mcf/contracts.py",
@@ -66,6 +76,7 @@ def main():
                         "import server; from contextlib import closing\n"
                         "with closing(server.connect()) as db:\n"
                         '    assert server.catalog(db) and server.MCF.dashboard(db)["mode"]=="mock"\n'
+                        '    assert server.cms.dashboard(db, True)["draft"] == 1\n'
                         "assert all(server.public_file(name) for name in server.PUBLIC_FILES)\n"
                         'assert server.render_public_html(server.PUBLIC/"index.html")\n'
                     ),

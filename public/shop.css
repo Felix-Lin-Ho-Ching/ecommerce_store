@@ -1,11 +1,9 @@
 .shop-page {
-  padding: 32px 0 65px;
+  padding: calc(var(--space) * 2) 0 65px;
   min-height: 62vh;
 }
 .shop-page h1 {
-  font:
-    800 clamp(40px, 6vw, 72px)/1 'Barlow Condensed',
-    sans-serif;
+  font: 800 clamp(40px, 6vw, 72px)/1 var(--heading);
   margin: 0 0 16px;
 }
 .shop-page h2 {
@@ -43,7 +41,7 @@
 .shop-box {
   background: #fff;
   border: 1px solid #e0e6f3;
-  border-radius: 12px;
+  border-radius: calc(var(--radius) * 2.4);
   padding: 20px;
   min-width: 0;
 }
@@ -56,7 +54,7 @@
   object-fit: contain;
   aspect-ratio: 1.25;
   background: #fff;
-  border-radius: 10px;
+  border-radius: calc(var(--radius) * 2);
 }
 .gallery-buttons {
   display: flex;
@@ -67,7 +65,7 @@
 .gallery-buttons button {
   background: white;
   border: 1px solid #d8dff2;
-  border-radius: 8px;
+  border-radius: calc(var(--radius) * 1.6);
   padding: 4px;
 }
 .gallery-buttons button[aria-pressed='true'] {

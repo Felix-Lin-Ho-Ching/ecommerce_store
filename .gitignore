@@ -47,6 +47,7 @@ work/
 *.dump
 *.sql
 !/mcf/schema.sql
+!/cms/schema.sql
 *.sqlite*.gz
 *.db.gz
 *.sql.gz
