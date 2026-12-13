@@ -1,11 +1,12 @@
 """Apply append-only migrations in the caller's startup transaction."""
 
-from . import accounts, mail, parcels, payments, tax, team
+from . import accounts, finance, mail, parcels, payments, tax, team
 from .common import Invalid as Invalid
 from .common import check
 
-MODULES = (mail, accounts, team, parcels, tax, payments)
+MODULES = (mail, accounts, team, parcels, tax, payments, finance)
 ADMIN = {
+    "finance": finance,
     "payments": payments,
     "tax": tax,
     "parcels": parcels,

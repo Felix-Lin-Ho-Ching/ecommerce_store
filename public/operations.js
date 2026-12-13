@@ -4,7 +4,8 @@ const operations = (() => {
   tabs.set('parcels', 'Shipments');
   tabs.set('tax', 'Tax & invoices');
   tabs.set('payments', 'Payments');
-  const pages = { payments, tax, parcels, team, mail };
+  tabs.set('finance', 'Financials');
+  const pages = { finance, payments, tax, parcels, team, mail };
   const value = (name, v) =>
     `<input type="hidden" name="${name}" value="${escape(v)}">`;
   const text = (label, name, v = '', type = 'text', extra = '') =>
@@ -302,6 +303,101 @@ const operations = (() => {
             escape(r.provider_id),
             money(r.amount),
             badge(r.status),
+          ])
+        )
+      )
+    );
+  }
+  function finance({
+    start,
+    end,
+    period,
+    totals,
+    sales,
+    inventory,
+    reconciliation,
+  }) {
+    const amount = (n) => (n == null ? 'Unknown' : money(n));
+    const search = new URLSearchParams({ start, end, period });
+    return (
+      heading(
+        'Financials',
+        start + ' to ' + end + ' · UTC · Invoice and credit dates',
+        `<a class="secondary" download="finance.csv" href="/api/finance.csv?${escape(search)}">Export CSV</a>`
+      ) +
+      '<form class="panel-form" action="/admin">' +
+      value('section', 'finance') +
+      select(
+        'Period',
+        'period',
+        [
+          ['daily', 'Today'],
+          ['weekly', 'Week to date'],
+          ['monthly', 'Month to date'],
+          ['custom', 'Custom dates'],
+        ],
+        period
+      ) +
+      text('Custom start', 'start', start, 'date') +
+      text('Custom end', 'end', end, 'date') +
+      '<button class="button">Run report</button></form>' +
+      '<div class="kpis">' +
+      Object.entries(totals)
+        .map(
+          ([k, v]) =>
+            `<div class="kpi">${escape(k)}<strong>${amount(v)}</strong></div>`
+        )
+        .join('') +
+      '</div><p>Profit excludes carrier, processing and overhead expenses. Missing cost snapshots make profit unknown. Pre-invoice sales remain in Reports.</p>' +
+      card(
+        'Units sold before returns',
+        table(
+          ['Product', 'SKU', 'Units', 'List value'],
+          sales.map((i) => [
+            escape(i.name),
+            escape(i.sku),
+            i.qty,
+            money(i.gross),
+          ])
+        )
+      ) +
+      card(
+        'Current inventory · costs apply to future sales',
+        table(
+          ['Product', 'SKU', 'In stock', 'Unit cost', 'Stock value', 'Action'],
+          inventory.map((i) => [
+            escape(i.name),
+            escape(i.sku),
+            i.stock,
+            amount(i.cents),
+            amount(i.valuation),
+            fold(
+              'Edit cost',
+              editor(
+                'cost',
+                value('variant', i.id) +
+                  text(
+                    'Cost in cents',
+                    'cents',
+                    i.cents ?? '',
+                    'number',
+                    'min="0"'
+                  ),
+                'Save cost'
+              )
+            ),
+          ])
+        )
+      ) +
+      card(
+        'Provider checks · charge balance before refunds, payout unverified',
+        table(
+          ['Order', 'Status', 'Check', 'Charged', 'Refunded', 'Fee', 'Balance'],
+          reconciliation.map((r) => [
+            escape(r.order_id),
+            badge(r.payment),
+            escape(r.status || 'Unchecked'),
+            ...[r.captured, r.refunded, r.fee, r.net].map(amount),
           ])
         )
       )

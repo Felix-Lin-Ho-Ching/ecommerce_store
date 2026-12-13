@@ -601,6 +601,7 @@ def checkout(db, data, customer):
        (order_id, tracking, customer_id, email, name, address, postcode, method, json.dumps(lines),
         subtotal, shipping, total, 'pending', 'awaiting payment'))
     db.execute("INSERT INTO order_tax VALUES(:order_id,:name,:bps,:mode,:goods,:shipping)", quote['tax'] | {'order_id': order_id})
+    store.finance.snapshot(db, order_id, lines)
     record(db, order_id, 'Order created')
     if discount:
         db.execute('INSERT INTO order_discounts VALUES (?,?,?)', (order_id, code, discount))
@@ -829,6 +830,12 @@ class Handler(BaseHTTPRequestHandler):
         try:
             url = urllib.parse.urlsplit(self.path)
             document = re.fullmatch(r'/api/invoices/([0-9]{1,16})\.pdf', url.path)
+            if self.command == 'GET' and url.path == '/api/finance.csv':
+                with closing(connect()) as db:
+                    db.execute("BEGIN")
+                    report = store.admin(db,self.user(db),DEMO,'/api/operations/finance',urllib.parse.parse_qs(url.query))
+                self.send(200,store.finance.export(report),'text/csv; charset=utf-8',no_store=True)
+                return
             if self.command == 'GET' and document:
                 with closing(connect()) as db:
                     pdf = store.tax.download(db, self.user(db), int(document[1]))

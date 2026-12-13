@@ -336,3 +336,24 @@ class StoreChecks(StorefrontFixture):
                 200,
             )
         self.assertEqual(len(self.ops("tax")["documents"]), 2)
+
+    def test_finance(self):
+        self.ops("finance", {"variant": "cube", "cents": 250})
+        order = self.paid()
+        self.ops("finance", {"variant": "cube", "cents": 600})
+        for period in [
+            "daily",
+            "weekly",
+            "monthly",
+            "custom&start=2000-01-01&end=2099-01-01",
+        ]:
+            report = self.ops("finance?period=" + period)
+            self.assertEqual(report["totals"]["Estimated gross profit"], 2495)
+            self.assertEqual(report["sales"][0]["qty"], 2)
+        self.call("fulfillment", {"action": "refund", "id": order["id"]}, self.admin)
+        self.call("fulfillment", {"action": "restock", "id": order["id"]}, self.admin)
+        self.assertEqual(self.ops("finance")["totals"]["Estimated gross profit"], 0)
+        self.assertEqual(self.request("/api/finance.csv")[0], 403)
+        self.assertIn(
+            b"Gross goods", self.request("/api/finance.csv", cookie=self.admin)[2]
+        )
