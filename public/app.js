@@ -254,7 +254,7 @@ function staffActions(order, role, drivers) {
     if (admin && order.method === 'parcel' && order.state === 'shipped') fields.push(action('parcel_delivered', 'Mark delivered'));
   }
   if (admin && ['paid', 'refund pending', 'refund failed'].includes(order.payment) &&
-    (order.return_reason || ['processing', 'prepared', 'assigned', 'delivery failed'].includes(order.state))) {
+    (order.return_reason || ['processing', 'prepared', 'assigned', 'delivery failed','cancelled'].includes(order.state))) {
     fields.push(action('refund', order.payment === 'refund pending' ? 'Refresh refund status' : 'Confirm full refund'));
   }
   return fields.join('');

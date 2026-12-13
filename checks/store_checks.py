@@ -156,3 +156,31 @@ class StoreChecks(StorefrontFixture):
         self.call("login", {"email": EMAIL, "password": PASSWORD}, status=401)
         self.ops("team", {"action": "enable", "id": uid})
         self.sign_in(EMAIL, PASSWORD)
+
+    def paid(self, **kwargs):
+        order = self.order(**kwargs)
+        self.call("demo-pay", {"token": order["tracking"]})
+        return order
+
+    def test_parcels(self):
+        order = self.paid()
+        data = {
+            "id": order["id"],
+            "carrier": "Sample",
+            "tracking": "123",
+            "note": "Customer updated",
+        }
+        self.ops("parcels", data | {"action": "deliver"}, 409)
+        for action in ("dispatch", "exception", "correct", "resume", "deliver"):
+            self.ops("parcels", data | {"action": action, "tracking": action})
+        self.assertEqual(len(self.ops("parcels")["events"]), 5)
+        self.assertEqual(
+            self.call("track?token=" + order["tracking"])["state"], "delivered"
+        )
+        self.assertNotIn("carrier", self.call("track?token=" + order["tracking"]))
+        self.ops("parcels", data | {"action": "cancel", "id": self.paid()["id"]})
+        self.ops(
+            "parcels",
+            data | {"action": "dispatch", "id": self.paid(method="local")["id"]},
+            409,
+        )

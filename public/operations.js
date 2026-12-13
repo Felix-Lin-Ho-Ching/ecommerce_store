@@ -1,7 +1,8 @@
 const operations = (() => {
   const tabs = new Map([['mail', 'Email']]);
   tabs.set('team', 'Employees');
-  const pages = { team, mail };
+  tabs.set('parcels', 'Shipments');
+  const pages = { parcels, team, mail };
   const value = (name, v) =>
     `<input type="hidden" name="${name}" value="${escape(v)}">`;
   const text = (label, name, v = '', type = 'text', extra = '') =>
@@ -111,6 +112,68 @@ const operations = (() => {
           ['Time · UTC', 'Staff', 'Activity', 'Reference'],
           activity.map((a) =>
             [a.created, a.actor, a.action, a.target].map(escape)
+          )
+        )
+      )
+    );
+  }
+  function parcels({ orders, events, actions }) {
+    return (
+      heading(
+        'Manual shipments',
+        'Paid parcels only. Cancel after carrier recall is confirmed. Refunds are handled in Orders.'
+      ) +
+      table(
+        ['Order', 'Status', 'Carrier reference', 'Actions'],
+        orders.map((o) => [
+          escape(o.id),
+          badge(o.state),
+          escape(o.carrier),
+          Object.entries(actions)
+            .filter(([, states]) => states.includes(o.state))
+            .map(([action]) => {
+              const label = {
+                dispatch: 'Dispatch',
+                deliver: 'Confirm delivery',
+                cancel: 'Cancel shipment',
+                correct: 'Correct tracking',
+                exception: 'Report exception',
+                resume: 'Resume delivery',
+              }[action];
+              return fold(
+                label,
+                editor(
+                  action,
+                  value('id', o.id) +
+                    (['dispatch', 'correct'].includes(action)
+                      ? text('Carrier', 'carrier') +
+                        text('Tracking number', 'tracking')
+                      : '') +
+                    (!['dispatch', 'deliver'].includes(action)
+                      ? text('Reason or confirmation', 'note')
+                      : ''),
+                  label,
+                  'Confirm ' + label.toLowerCase() + '?'
+                )
+              );
+            })
+            .join(''),
+        ])
+      ) +
+      card(
+        'Shipment history',
+        table(
+          ['UTC', 'Order', 'Update', 'Carrier', 'Tracking', 'Notes', 'Staff'],
+          events.map((e) =>
+            [
+              e.created,
+              e.order_id,
+              e.event,
+              e.carrier,
+              e.tracking,
+              e.note,
+              e.actor,
+            ].map(escape)
           )
         )
       )

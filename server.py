@@ -709,6 +709,7 @@ def fulfill(db, user, data):
     if action == 'refund':
         require(order['payment'] in ('paid', 'refund pending', 'refund failed') and
                 (order['return_reason'] or order['state'] in ('processing', 'prepared', 'assigned', 'delivery failed')
+                 or (order['method'] == 'parcel' and order['state']=='cancelled')
                  or (order['method'] == 'mcf' and order['state'] in ('cancelled', 'unfulfillable'))),
                 'Refunds require a return request or an order that has not shipped.', 409)
         if order['payment'] == 'refund pending':
@@ -741,15 +742,9 @@ def fulfill(db, user, data):
         status = 'delivered' if action == 'deliver' else 'delivery failed'
         db.execute('UPDATE orders SET state=?,proof=? WHERE id=?', (status, proof, order_id))
         record(db, order_id, status.capitalize(), proof)
-    elif action == 'ship':
-        require(order['method'] == 'parcel' and order['state'] in ('processing', 'prepared'), 'This order is not ready for parcel shipment.', 409)
-        carrier = field(data, 'detail', 200)
-        db.execute("UPDATE orders SET state='shipped',carrier=? WHERE id=?", (carrier, order_id))
-        record(db, order_id, 'Shipped', carrier)
-    elif action == 'parcel_delivered':
-        require(order['method'] == 'parcel' and order['state'] == 'shipped', 'Ship the parcel first.', 409)
-        db.execute("UPDATE orders SET state='delivered' WHERE id=?", (order_id,))
-        record(db, order_id, 'Delivered')
+    elif action in ('ship','parcel_delivered'):
+        store.parcels.change(db,user,DEMO,{'id':order_id,'_legacy':True,'carrier':data.get('detail'),
+            'action':'dispatch' if action=='ship' else 'deliver'})
     else:
         raise Failure('Unknown fulfillment action.')
     return {'ok': True}
