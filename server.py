@@ -23,6 +23,7 @@ from threading import Event, Thread
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 import cms
+import store
 from auth import password_hash, token, token_verifier
 from cms.content import Invalid, original
 from cms.render import storefront
@@ -39,7 +40,7 @@ STATIC_TYPES = {'.webp': 'image/webp', '.woff2': 'font/woff2'}
 # Publish reviewed files explicitly. Files placed in public/ are private by default.
 PUBLIC_FILES = frozenset({
     'index.html', 'shop.html', 'admin.html', 'style.css', 'shop.css', 'admin.css',
-    'app.js', 'shop.js', 'admin.js', 'cms.js', 'cms.css', 'dm-sans.woff2', 'barlow-900-italic.woff2',
+    'app.js', 'shop.js', 'admin.js', 'operations.js', 'cms.js', 'cms.css', 'dm-sans.woff2', 'barlow-900-italic.woff2',
     'barlow-800.woff2', 'hero.webp',
     'commander.webp', 'commander-packaging.webp', 'commander-hasbro.webp',
     'eaglepoint.webp', 'eaglepoint-packaging.webp', 'eaglepoint-hasbro.webp',
@@ -186,6 +187,7 @@ with closing(connect()) as db, db:
     """)
     db.executescript((ROOT / 'mcf' / 'schema.sql').read_text(encoding='utf-8'))
     cms.migrate(db)
+    store.migrate(db)
     now = int(time.time())
     if 'created' not in {column['name'] for column in db.execute('PRAGMA table_info(subscriptions)')}:
         db.execute('ALTER TABLE subscriptions ADD COLUMN created INTEGER')
@@ -421,7 +423,8 @@ def stripe(path, params=None, idempotency=None):
         print('Payment provider request failed', type(exc).__name__, flush=True)
         raise Failure('Payment provider is temporarily unavailable. Please try again.', 502) from exc
 
-def record(db, order_id, event, detail=''):
+def record(db, order_id, event, detail='', *, amount=None):
+    store.mail.notify(db, order_id, event, detail, amount)
     db.execute('INSERT INTO records(order_id,event,detail) VALUES (?,?,?)', (order_id, event, detail))
 
 def get_order(db, order_id):
@@ -692,7 +695,7 @@ def fulfill(db, user, data):
                    (order_id, amount, json.dumps({'line': index, 'qty': qty, 'restock': restock})))
         if restock:
             adjust_stock(db, line['variant'], qty, 'Partial return ' + order_id)
-        record(db, order_id, 'Partial refund issued', f"{qty} × {line['name']}")
+        record(db, order_id, 'Partial refund issued', f"{qty} × {line['name']}", amount=amount)
         return {'ok': True}
     if action == 'refund':
         require(order['payment'] in ('paid', 'refund pending', 'refund failed') and
@@ -842,7 +845,7 @@ class Handler(BaseHTTPRequestHandler):
             with closing(connect()) as db, db:
                 result = self.api(db, url)
             self.send(200, result)
-        except (Failure, Invalid) as exc:
+        except (Failure, Invalid, store.Invalid) as exc:
             self.send(exc.status, {'error': str(exc)})
         except Problem as exc:
             errors = {'address': 'Enter a valid Australian street address, suburb, state and postcode.',
@@ -882,6 +885,9 @@ class Handler(BaseHTTPRequestHandler):
                 return MCF.dashboard(db)
         query = urllib.parse.parse_qs(url.query)
         if self.command == 'GET':
+            if route.startswith('/api/operations/'):
+                db.execute('BEGIN')
+                return store.admin(db, self.user(db), DEMO, route, query)
             if route == '/api/catalog':
                 result = {'products': catalog(db), 'demo': DEMO, 'postcodes': sorted(POSTCODES)}
                 if not RESTORED_DEMO and MCF.cfg.approvals:
@@ -955,6 +961,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.headers.get('Sec-Fetch-Site') != 'cross-site', 'Invalid request origin.', 403)
         data = json.loads(raw)
         require(isinstance(data, dict), 'Invalid request.')
+        if route.startswith('/api/operations/'):
+            db.execute('BEGIN IMMEDIATE')
+            return store.admin(db, self.user(db), DEMO, route, query, data)
         if route == '/api/cms':
             action = data.get('action')
             if action == 'preview':
@@ -1140,6 +1149,8 @@ class StorefrontServer(ThreadingHTTPServer):
     def serve_forever(self, poll_interval=0.5):
         stop = Event()
         workers = []
+        if not RESTORED_DEMO:
+            workers.append(Thread(target=store.mail.run, args=(connect, DEMO, BASE, stop)))
         if DEMO:
             workers.append(Thread(target=self.run_demo_cleanup, args=(stop,)))
         if not RESTORED_DEMO and MCF.cfg.mode != 'disabled':

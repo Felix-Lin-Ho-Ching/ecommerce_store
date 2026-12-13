@@ -2,7 +2,7 @@ const adminContent = document.querySelector('#admin-content');
 const adminNav = document.querySelector('#admin-nav');
 const signout = document.querySelector('#admin-signout');
 const tabs = new Map([['overview','Overview'],['editor','Storefront Editor'],['products','Products'],['inventory','Inventory'],['orders','Orders'],
-  ['delivery','Local delivery'],['mcf','Amazon MCF'],['customers','Customers'],['discounts','Discounts'],['reports','Reports'],['support','Support']]);
+  ['delivery','Local delivery'],['mcf','Amazon MCF'],['customers','Customers'],['discounts','Discounts'],['reports','Reports'],['support','Support'],...operations.tabs]);
 let section = tabs.has(query.get('section')) ? query.get('section') : 'overview';
 let detailId = query.get('order') || '', directory = {accounts:[],audit:[]};
 let merchant, storeProducts = [], stockHistory = [], shopOrders = [], shopDrivers = [];
@@ -227,6 +227,11 @@ async function refreshAdmin() {
     }
     adminNav.innerHTML = [...tabs].map(([id,label]) => '<button data-tab="' + id + '"' +
       (id === section ? ' aria-current="page"' : '') + '>' + label + '</button>').join('');
+    if (operations.tabs.has(section)) {
+      const view = await operations.page(section);
+      if (attempt === refreshId) adminContent.innerHTML = view;
+      return;
+    }
     if (section === 'mcf') return await loadMCF(attempt);
     if (section === 'editor') {
       const data = await api('cms');

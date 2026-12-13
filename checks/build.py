@@ -15,6 +15,9 @@ def main():
     files = [
         "server.py",
         "auth.py",
+        "store/__init__.py",
+        "store/common.py",
+        "store/mail.py",
         "requirements.txt",
         "catalog.json",
         "cms/__init__.py",
