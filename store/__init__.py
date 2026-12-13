@@ -1,11 +1,11 @@
 """Apply append-only migrations in the caller's startup transaction."""
 
-from . import accounts, mail, parcels, team
+from . import accounts, mail, parcels, tax, team
 from .common import Invalid as Invalid
 from .common import check
 
-MODULES = (mail, accounts, team, parcels)
-ADMIN = {"parcels": parcels, "team": team, "mail": mail}
+MODULES = (mail, accounts, team, parcels, tax)
+ADMIN = {"tax": tax, "parcels": parcels, "team": team, "mail": mail}
 
 
 def migrate(db):

@@ -184,3 +184,40 @@ class StoreChecks(StorefrontFixture):
             data | {"action": "dispatch", "id": self.paid(method="local")["id"]},
             409,
         )
+
+    def test_tax(self):
+        rule = {
+            "name": "Synthetic area",
+            "low": 2000,
+            "high": 2001,
+            "bps": 1000,
+            "mode": "exclusive",
+            "delivery": 1,
+        }
+        self.ops("tax", rule)
+        self.ops("tax", rule, 409)
+        owner = self.sign_in(EMAIL, PASSWORD, signup=True)
+        order = self.paid(customer=owner)
+        self.assertEqual(order["total"], 3295)
+        doc = self.call("orders", cookie=owner)["orders"][0]["documents"][0]
+        path = "/api/invoices/" + str(doc["id"]) + ".pdf"
+        self.assertEqual(self.request(path)[0], 404)
+        self.assertEqual(
+            self.request(
+                path, cookie=self.sign_in("unrelated@other.test", PASSWORD, signup=True)
+            )[0],
+            404,
+        )
+        for cookie in (self.admin, owner):
+            status, headers, pdf = self.request(path, cookie=cookie)
+            self.assertEqual(
+                (status, headers["content-type"]), (200, "application/pdf")
+            )
+            self.assertTrue(pdf.startswith(b"%PDF"))
+        self.call("fulfillment", {"action": "refund", "id": order["id"]}, self.admin)
+        self.assertEqual(self.ops("tax")["totals"][0]["tax"], 0)
+        self.assertEqual(self.ops("tax")["documents"][0]["kind"], "CN")
+        self.ops("tax", {"action": "remove", "id": 1})
+        self.ops("tax", rule | {"mode": "inclusive"})
+        self.assertEqual(self.paid()["total"], 2995)
+        self.assertEqual(self.ops("tax")["documents"][0]["tax"], 272)

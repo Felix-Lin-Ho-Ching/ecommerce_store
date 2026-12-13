@@ -151,6 +151,10 @@ function shipmentDetails(shipments = []) {
       '<br>' + escape(box.carrier) + (box.number ? ' · Tracking number <strong>' + escape(box.number) + '</strong>' : '') + '</p>').join('') +
     '</div>').join('');
 }
+function taxLine(tax) {
+  return tax && tax.mode !== 'none' ? '<p>Tax · ' + escape(tax.name) + ' (' + escape(tax.mode) + ') ' +
+    money(tax.goods + tax.shipping) + '</p>' : '';
+}
 function orderDetails(order, staff = false) {
   const items = order.items.map(line => '<div>' + line.qty + ' × ' + escape(line.name) + ' · ' + money(line.price * line.qty) + '</div>').join('');
   return '<div class="entry"><strong>' + escape(order.id) + '</strong><p>Payment <b>' + escape(order.payment) +
@@ -158,6 +162,9 @@ function orderDetails(order, staff = false) {
     (order.method === 'mcf' ? 'Amazon MCF' : order.method === 'local' ? 'Local employee delivery' : 'Parcel delivery') +
     '</p>' + items + '<p>Delivery fee ' + money(order.shipping) + ' · Total <strong>' + money(order.total) + ' AUD</strong></p>' +
     (staff ? '<p>' + escape(order.name) + ' · ' + escape(order.email) + '</p><p>' + escape(order.address) + ' · ' + escape(order.postcode) + '</p>' : '') +
+    taxLine(order.tax) +
+    (order.documents || []).map(doc => '<p><a class="secondary" download href="/api/invoices/' + doc.id + '.pdf">' +
+      (doc.kind === 'INV' ? 'Invoice' : 'Credit note') + ' #' + doc.id + ' · PDF</a></p>').join('') +
     shipmentDetails(order.shipments) +
     (order.proof ? '<p>Delivery note · ' + escape(order.proof) + '</p>' : '') +
     (order.carrier ? '<p>Carrier and tracking · ' + escape(order.carrier) + '</p>' : '') +

@@ -448,6 +448,10 @@ def summarize(db, row, staff=False):
         fields.extend(['assigned', 'address', 'postcode', 'email', 'name', 'intent', 'refund_id'])
     order = {key: row[key] for key in fields}
     order['items'] = json.loads(order['items'])
+    tax = store.tax.breakdown(db, row['id'])
+    if tax['mode'] != 'none':
+        order['tax'] = tax
+    order['documents'] = [dict(r) for r in db.execute("SELECT id,kind FROM documents WHERE order_id=?", (row['id'],))]
     discount = db.execute('SELECT code,amount FROM order_discounts WHERE order_id=?', (row['id'],)).fetchone()
     order['discount'] = dict(discount) if discount else None
     order['refunded'] = row['total'] if row['payment'] == 'refunded' else refunded_total(db, row['id'])
@@ -500,6 +504,7 @@ def mark_paid(db, row, intent, *, live=False):
             MCF.paid(db, row['id'], live)
         else:
             reserve_stock(db, row['id'], json.loads(row['items']))
+        store.tax.document(db, row['id'])
         record(db, row['id'], 'Payment confirmed', intent)
 
 def checkout_quote(db, data, *, estimate=None):
@@ -536,7 +541,11 @@ def checkout_quote(db, data, *, estimate=None):
         coupon = db.execute('SELECT percent FROM coupons WHERE code=? AND active=1', (code,)).fetchone()
         require(coupon, 'This discount code is unavailable.')
         discount = subtotal * coupon['percent'] // 100
+    tax = store.tax.quote(db, postcode, subtotal-discount, shipping)
+    extra['tax'] = tax
     total = subtotal + shipping - discount
+    if tax['mode'] == 'exclusive':
+        total += tax['goods'] + tax['shipping']
     return {'items': lines, 'method': method, 'subtotal': subtotal, 'shipping': shipping,
             'code': code, 'discount': discount, 'total': total, **extra}
 
@@ -580,6 +589,7 @@ def checkout(db, data, customer):
        subtotal,shipping,total,payment,state) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
        (order_id, tracking, customer_id, email, name, address, postcode, method, json.dumps(lines),
         subtotal, shipping, total, 'pending', 'awaiting payment'))
+    db.execute("INSERT INTO order_tax VALUES(:order_id,:name,:bps,:mode,:goods,:shipping)", quote['tax'] | {'order_id': order_id})
     record(db, order_id, 'Order created')
     if discount:
         db.execute('INSERT INTO order_discounts VALUES (?,?,?)', (order_id, code, discount))
@@ -597,6 +607,8 @@ def checkout(db, data, customer):
               'payment_intent_data[receipt_email]': email,
               'success_url': f'{BASE}/?track={tracking}', 'cancel_url': f'{BASE}/?cancel=1'}
     stripe_lines = lines + ([{'name': 'Delivery', 'price': shipping, 'qty': 1}] if shipping else [])
+    if total != subtotal + shipping:
+        stripe_lines = [{'name': 'Order ' + order_id, 'price': total, 'qty': 1}]
     for index, line in enumerate(stripe_lines):
         prefix = f'line_items[{index}]'
         params.update({f'{prefix}[quantity]': line['qty'], f'{prefix}[price_data][currency]': CURRENCY,
@@ -654,7 +666,10 @@ def update_refund(db, order, refund):
     db.execute('UPDATE orders SET refund_id=?,payment=?,state=? WHERE id=?',
                (refund['id'], payment, state, order['id']))
     if order['payment'] != payment:
-        record(db, order['id'], payment.capitalize(), refund['id'])
+        amount = order["total"] - refunded_total(db, order["id"])
+        if payment == "refunded":
+            store.tax.document(db, order["id"], amount, "Remaining balance refunded")
+        record(db, order['id'], payment.capitalize(), refund['id'], amount=amount)
 
 def fulfill(db, user, data):
     db.execute('BEGIN IMMEDIATE')
@@ -697,6 +712,9 @@ def fulfill(db, user, data):
         require(returned + qty <= line['qty'], 'This quantity exceeds the remaining returnable units.', 409)
         discount = db.execute('SELECT amount FROM order_discounts WHERE order_id=?', (order_id,)).fetchone()
         net = order['subtotal'] - (discount['amount'] if discount else 0)
+        tax = store.tax.breakdown(db, order_id)
+        if tax["mode"] == "exclusive":
+            net += tax["goods"]
         prefix = sum(item['price'] * item['qty'] for item in lines[:index]) + returned * line['price']
         amount = ((prefix + line['price'] * qty) * net // order['subtotal']) - (prefix * net // order['subtotal'])
         restock = data.get('restock') is True and bool(line.get('variant'))
@@ -704,6 +722,7 @@ def fulfill(db, user, data):
                    (order_id, amount, json.dumps({'line': index, 'qty': qty, 'restock': restock})))
         if restock:
             adjust_stock(db, line['variant'], qty, 'Partial return ' + order_id)
+        store.tax.document(db, order_id, amount, f"{qty} × {line['name']}")
         record(db, order_id, 'Partial refund issued', f"{qty} × {line['name']}", amount=amount)
         return {'ok': True}
     if action == 'refund':
@@ -803,6 +822,12 @@ class Handler(BaseHTTPRequestHandler):
         self.cookie = None
         try:
             url = urllib.parse.urlsplit(self.path)
+            document = re.fullmatch(r'/api/invoices/([0-9]{1,16})\.pdf', url.path)
+            if self.command == 'GET' and document:
+                with closing(connect()) as db:
+                    pdf = store.tax.download(db, self.user(db), int(document[1]))
+                self.send(200, pdf, 'application/pdf', no_store=True)
+                return
             if self.command == 'GET' and url.path.startswith('/cms-media/'):
                 media = re.fullmatch(r'/cms-media/([1-9][0-9]{0,15})(-thumb)?\.webp', url.path)
                 if not media:
@@ -951,6 +976,7 @@ class Handler(BaseHTTPRequestHandler):
                 del summary['tracking']
                 if not user or user['role'] != 'customer' or user['id'] != order['customer_id']:
                     summary.pop('shipments', None)
+                    summary.pop('documents', None)
                     for key in ('proof', 'carrier', 'return_reason'):
                         del summary[key]
                     if summary['discount']:

@@ -116,7 +116,7 @@ function cartPage() {
 }
 function summary(quote) {
   return '<h2>Order summary</h2>' + quote.items.map(item => priceRow(item.qty + ' × ' + item.name,item.price * item.qty)).join('') +
-    priceRow('Subtotal',quote.subtotal) + priceRow('Discount',-quote.discount) + priceRow('Delivery',quote.shipping) +
+    priceRow('Subtotal',quote.subtotal) + priceRow('Discount',-quote.discount) + priceRow('Delivery',quote.shipping) + taxLine(quote.tax) +
     (quote.estimate ? '<p>Amazon Standard · estimated delivery ' + escape(quote.estimate.earliest) +
       ' to ' + escape(quote.estimate.latest) + ' (UTC)</p>' : '') + '<hr>' + priceRow('Total AUD',quote.total);
 }

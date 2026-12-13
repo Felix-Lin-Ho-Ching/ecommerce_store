@@ -2,7 +2,8 @@ const operations = (() => {
   const tabs = new Map([['mail', 'Email']]);
   tabs.set('team', 'Employees');
   tabs.set('parcels', 'Shipments');
-  const pages = { parcels, team, mail };
+  tabs.set('tax', 'Tax & invoices');
+  const pages = { tax, parcels, team, mail };
   const value = (name, v) =>
     `<input type="hidden" name="${name}" value="${escape(v)}">`;
   const text = (label, name, v = '', type = 'text', extra = '') =>
@@ -175,6 +176,81 @@ const operations = (() => {
               e.actor,
             ].map(escape)
           )
+        )
+      )
+    );
+  }
+  function tax({ rules, totals, documents }) {
+    return (
+      heading(
+        'Tax & invoices',
+        'Rates apply to new Australian orders only. Unmatched postcodes have no configured tax.'
+      ) +
+      fold(
+        'Add jurisdiction',
+        editor(
+          'add',
+          text('Jurisdiction', 'name') +
+            text('First postcode', 'low') +
+            text('Last postcode', 'high') +
+            text(
+              'Rate in basis points (100 = 1%)',
+              'bps',
+              '',
+              'number',
+              'min="0" max="10000"'
+            ) +
+            select('Prices', 'mode', [
+              ['inclusive', 'Inclusive'],
+              ['exclusive', 'Exclusive'],
+            ]) +
+            select('Delivery', 'delivery', [
+              [0, 'Exempt'],
+              [1, 'Taxable'],
+            ]),
+          'Save rule'
+        )
+      ) +
+      table(
+        ['Jurisdiction', 'Postcodes', 'Rate', 'Prices', 'Delivery', 'Action'],
+        rules.map((r) => [
+          escape(r.name),
+          r.low + ' – ' + r.high,
+          r.bps / 100 + '%',
+          r.mode,
+          r.delivery ? 'Taxable' : 'Exempt',
+          editor(
+            'remove',
+            value('id', r.id),
+            'Remove',
+            'Remove for future orders?'
+          ),
+        ])
+      ) +
+      card(
+        'Tax after credits',
+        table(
+          ['Month · UTC', 'Jurisdiction', 'Rate', 'Total incl. tax', 'Tax'],
+          totals.map((t) => [
+            t.month,
+            escape(t.name),
+            (t.bps || 0) / 100 + '%',
+            money(t.gross),
+            money(t.tax),
+          ])
+        )
+      ) +
+      card(
+        'Documents',
+        table(
+          ['Issued · UTC', 'Order', 'Amount', 'Tax', 'Download'],
+          documents.map((d) => [
+            d.created,
+            escape(d.order_id),
+            money(d.amount),
+            money(d.tax),
+            `<a download href="/api/invoices/${d.id}.pdf">${d.kind}-${d.id} PDF</a>`,
+          ])
         )
       )
     );
