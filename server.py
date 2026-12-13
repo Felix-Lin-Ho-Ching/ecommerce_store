@@ -65,6 +65,7 @@ CURRENCY = 'aud'
 STRIPE_KEY = os.getenv('STRIPE_SECRET_KEY')
 WEBHOOK_SECRET = os.getenv('STRIPE_WEBHOOK_SECRET')
 BASE = os.getenv('PUBLIC_URL', '').rstrip('/')
+SITE_URL = BASE or 'http://127.0.0.1:' + os.getenv('PORT','3000')
 POSTCODES = set(os.getenv('LOCAL_POSTCODES', '2000,2007,2008,2009,2010,2011').split(','))
 DB_PATH = Path(os.getenv('DATABASE_PATH', str(ROOT / ('work/store.sqlite3' if DEMO else 'work/live.sqlite3')))).resolve()
 if DB_PATH.is_relative_to(PUBLIC.resolve()):
@@ -132,6 +133,9 @@ def cleanup_demo_data(db, now):
                     SELECT id FROM requests WHERE kind='support' AND created<=datetime(?, 'unixepoch'))''', (cutoff,))
     db.execute("DELETE FROM requests WHERE kind='support' AND created<=datetime(?, 'unixepoch')", (cutoff,))
     db.execute('DELETE FROM subscriptions WHERE created<=?', (now - NEWSLETTER_RETENTION,))
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='consent'").fetchone():
+        db.execute("DELETE FROM consent WHERE email NOT IN (SELECT email FROM subscriptions)")
+        db.execute("DELETE FROM outbox WHERE kind IN ('newsletter','campaign') AND recipient NOT IN (SELECT email FROM subscriptions)")
 
 def add_user(db, email, password, role):
     salt = secrets.token_hex(16)
@@ -871,6 +875,14 @@ class Handler(BaseHTTPRequestHandler):
                 require(row['active'] or (user and user['role'] == 'admin'), 'Photo not found.', 404)
                 self.send(200, row['photo'], 'image/webp', no_store=True)
                 return
+            if self.command == 'GET' and url.path == '/robots.txt':
+                rules = "User-agent: *\nDisallow: /admin\nDisallow: /api/\nDisallow: /checkout\nDisallow: /tracking\nSitemap: "+SITE_URL+"/sitemap.xml\n"
+                self.send(200,rules.encode(),'text/plain; charset=utf-8')
+                return
+            if self.command == 'GET' and url.path == '/sitemap.xml':
+                with closing(connect()) as db:
+                    self.send(200,store.marketing.sitemap(db,SITE_URL),'application/xml')
+                return
             if self.command == 'GET' and not url.path.startswith('/api/'):
                 filename = {'/': 'index.html', '/admin': 'admin.html'}.get(url.path, url.path.removeprefix('/'))
                 if url.path in ('/collections', '/cart', '/checkout', '/confirmation', '/tracking') or re.fullmatch(r'/products/[a-z0-9-]+', url.path):
@@ -879,7 +891,7 @@ class Handler(BaseHTTPRequestHandler):
                 require(file, 'Page not found.', 404)
                 if file.suffix == '.html':
                     nonce = secrets.token_urlsafe(24)
-                    self.send(200, render_public_html(file, nonce), 'text/html; charset=utf-8', nonce=nonce)
+                    self.send(200, render_public_html(file, nonce, path=url.path), 'text/html; charset=utf-8', nonce=nonce)
                 else:
                     content_type = STATIC_TYPES.get(file.suffix) or mimetypes.guess_type(file)[0]
                     self.send(200, file.read_bytes(), content_type or 'application/octet-stream')
@@ -1174,9 +1186,14 @@ class Handler(BaseHTTPRequestHandler):
             require(update.rowcount, 'A return has already been requested for this order.', 409)
             record(db, order['id'], 'Return requested')
             return {'ok': True}
+        if route == '/api/newsletter':
+            db.execute('BEGIN IMMEDIATE')
+            return store.marketing.respond(db,self.user(db),DEMO,data)
         if route == '/api/subscribe':
-            db.execute('INSERT OR IGNORE INTO subscriptions(email,created) VALUES (?,?)',
-                       (email_field(data, demo_address=True), int(time.time()) if DEMO else None))
+            email = email_field(data,demo_address=True)
+            store.accounts.limit(db, 'subscribe'+email, 5)
+            db.execute('BEGIN IMMEDIATE')
+            store.marketing.subscribe(db,store.accounts.address(data,DEMO),int(time.time()))
             return {'ok': True}
         if route in ('/api/support', '/api/register', '/api/workshop', '/api/host', '/api/dealer', '/api/affiliate', '/api/warranty'):
             ticket = 'REQ-' + secrets.token_hex(5).upper()
@@ -1186,7 +1203,7 @@ class Handler(BaseHTTPRequestHandler):
             return {'id': ticket}
         raise Failure('Page not found.', 404)
 
-def render_public_html(file, nonce='', preview=None):
+def render_public_html(file, nonce='', preview=None, path='/'):
     html = file.read_text(encoding='utf-8')
     for name in ('store-header', 'store-footer', 'panel'):
         marker = f'<!-- {name} -->'
@@ -1207,6 +1224,9 @@ def render_public_html(file, nonce='', preview=None):
             with closing(connect()) as db:
                 doc = cms.applied(db) if DEMO else original()
         html = storefront(html, doc, nonce, preview is not None)
+        if preview is None:
+            with closing(connect()) as db:
+                html = store.marketing.metadata(db,html,path,SITE_URL)
     return html.encode('utf-8')
 
 
@@ -1221,7 +1241,7 @@ class StorefrontServer(ThreadingHTTPServer):
         stop = Event()
         workers = []
         if not RESTORED_DEMO:
-            workers.append(Thread(target=store.mail.run, args=(connect, DEMO, BASE, stop)))
+            workers.append(Thread(target=store.mail.run, args=(connect, DEMO, SITE_URL, stop)))
         if DEMO:
             workers.append(Thread(target=self.run_demo_cleanup, args=(stop,)))
         if not RESTORED_DEMO and MCF.cfg.mode != 'disabled':

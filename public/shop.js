@@ -2,7 +2,7 @@ const page = document.querySelector('.shop-page');
 const route = location.pathname;
 const orderToken = query.get('token') || '';
 const titles = {'/collections':'Shop Nerf toys','/cart':'Your cart','/checkout':'Checkout','/confirmation':'Order confirmation','/tracking':'Order tracking'};
-if (titles[route]) document.title = titles[route] + ' | ' + siteName;
+if (titles[route] && !document.querySelector('link[rel="canonical"]')) document.title = titles[route] + ' | ' + siteName;
 const crumb = (label = 'Shop') => '<p class="crumb"><a href="/">Home</a> / ' + escape(label) + '</p>';
 const priceRow = (label, cents) => '<div class="price-row"><span>' + escape(label) + '</span><strong>' + money(cents) + '</strong></div>';
 const routeForm = (type, controls, label) => '<form method="post" class="panel-form" data-route-form="' + type + '">' +
@@ -86,7 +86,7 @@ function productPage(id) {
   const item = products.find(product => product.id === id);
   if (!item) return '<h1>Product unavailable</h1><a class="button" href="/collections">Browse available toys</a>';
   const gallery = [{url:item.image,label:'Product photo'},...(item.gallery || [])];
-  document.title = item.name + ' | ' + siteName;
+  if (!document.querySelector('link[rel="canonical"]')) document.title = item.name + ' | ' + siteName;
   return crumb(item.category) + '<div class="shop-columns product-columns"><section class="shop-box" aria-label="Product gallery">' +
     '<img class="shop-photo" id="main-photo" src="' + escape(item.image) + '" alt="' + escape(item.name) + '">' +
     '<div class="gallery-buttons">' + gallery.map((photo,index) => '<button type="button" data-photo="' + escape(photo.url) +

@@ -556,7 +556,10 @@ document.addEventListener('submit', async event => {
   buttons.forEach(button => { button.disabled = true; });
   output.textContent = '';
   try {
-    if (kind === 'tasks') {
+    if (kind === 'newsletter') {
+      await api(kind,data);
+      show('Newsletter','<p>' + (data.action==='confirm' ? 'Subscription confirmed.' : 'Unsubscribed.') + '</p>');
+    } else if (kind === 'tasks') {
       await taskPage(data);
     } else if (kind === 'profile') {
       if (['delete','remove'].includes(data.action) && !confirm('Permanently remove this ' + (data.action === 'delete' ? 'account' : 'address') + '?')) return;
@@ -619,7 +622,7 @@ document.addEventListener('submit', async event => {
     } else if (kind === 'subscribe') {
       await api(kind, data);
       target.reset();
-      output.textContent = config.demo ? 'Demo signup saved.' : 'You’re signed up.';
+      output.textContent = config.demo ? 'Demo signup saved.' : 'Check your email to confirm your subscription.';
     } else {
       const result = await api(kind, data);
       show('Request received', '<p>Your reference is <b>' + escape(result.id) + '</b>.</p>');
@@ -639,6 +642,15 @@ async function loadCatalog() {
   if (document.querySelector('#admin-root, .shop-page')) return;
   try {
     await loadCatalog();
+    for (const action of ['confirm','unsubscribe']) {
+      if (location.hash.startsWith('#'+action+'=')) {
+        const link=location.hash.split('=')[1];
+        history.replaceState(null,'','/');
+        show('Newsletter',form('newsletter',hiddenAction(action)+'<input type="hidden" name="link" value="'+escape(link)+'">',
+          action==='confirm'?'I agree to receive promotional emails':'Unsubscribe'));
+        return;
+      }
+    }
     if (location.hash.startsWith('#access=')) {
       const link = location.hash.slice(8);
       history.replaceState(null,'','/');
@@ -666,6 +678,7 @@ async function profilePage() {
       '<input type="hidden" name="id" value="' + a.id + '"><p>' + escape([a.street,a.suburb,a.state,a.postcode].join(', ')) + '</p>', 'Remove address')).join('') +
     form('profile', hiddenAction('address') + input('Street','street') + input('Suburb','suburb') +
       input('State code','state') + input('Postcode','postcode'), 'Save address') +
+    form('newsletter',hiddenAction('leave'),'Unsubscribe from marketing') +
     '<details><summary>Delete account</summary><p>Your sign-in, profile, saved addresses and subscriptions will be removed. We retain order and support records separately.</p>' +
     form('profile', hiddenAction('delete') + input('Confirm password','password','password','autocomplete="current-password"'),'Delete permanently') +
     '</details><button class="secondary" data-view="account">Back to orders</button>');

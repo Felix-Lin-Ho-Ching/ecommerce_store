@@ -145,7 +145,15 @@ def deliver(msg):
 
 def compose(db, row, demo, base):
     values = json.loads(row["payload"])
-    subject, body = templates(db)[row["kind"]]
+    if "consent" in values:
+        from .marketing import content
+
+        campaign = content(db, row, demo, base, values)
+        if not campaign:
+            return None
+        subject, body = campaign
+    else:
+        subject, body = templates(db)[row["kind"]]
 
     def fill(text):
         return re.sub(
@@ -183,6 +191,11 @@ def process(connect, demo, base, send=None):
         db.commit()
         try:
             msg = compose(db, row, demo, base)
+            if msg is None:
+                db.execute(
+                    "UPDATE outbox SET status='suppressed' WHERE id=?", (row["id"],)
+                )
+                return True
             if send:
                 send(msg)
             elif not demo:

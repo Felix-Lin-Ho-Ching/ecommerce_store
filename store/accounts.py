@@ -196,7 +196,10 @@ def profile(db, user, data=None):
         )
         for table in ("profiles", "addresses", "sessions"):
             db.execute(f"DELETE FROM {table} WHERE user_id=?", (uid,))
-        for table in ("challenges", "signup_invites", "subscriptions"):
+        from .marketing import remove
+
+        remove(db, row["email"])
+        for table in ("challenges", "signup_invites"):
             db.execute(f"DELETE FROM {table} WHERE email=?", (row["email"],))
         db.execute(
             "DELETE FROM outbox WHERE recipient=? AND kind IN ('verify','reset')",

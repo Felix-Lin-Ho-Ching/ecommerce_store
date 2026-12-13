@@ -5,7 +5,8 @@ const operations = (() => {
   tabs.set('tax', 'Tax & invoices');
   tabs.set('payments', 'Payments');
   tabs.set('finance', 'Financials');
-  const pages = { finance, payments, tax, parcels, team, mail };
+  tabs.set('marketing', 'Marketing');
+  const pages = { marketing, finance, payments, tax, parcels, team, mail };
   const value = (name, v) =>
     `<input type="hidden" name="${name}" value="${escape(v)}">`;
   const text = (label, name, v = '', type = 'text', extra = '') =>
@@ -398,6 +399,64 @@ const operations = (() => {
             badge(r.payment),
             escape(r.status || 'Unchecked'),
             ...[r.captured, r.refunded, r.fee, r.net].map(amount),
+          ])
+        )
+      )
+    );
+  }
+  function marketing({ pages, seo, subscribers, campaigns }) {
+    return (
+      heading(
+        'Marketing',
+        'Only confirmed subscribers receive promotional emails. Delivery status appears in Email.'
+      ) +
+      fold(
+        'Search and social metadata',
+        Object.entries(pages)
+          .map(([path, name]) => {
+            const item = seo.find((s) => s.path === path) || {};
+            return fold(
+              name,
+              editor(
+                'seo',
+                value('path', path) +
+                  text('Page title', 'title', item.title) +
+                  area('Meta description', 'description', item.description),
+                'Save metadata'
+              )
+            );
+          })
+          .join('')
+      ) +
+      fold(
+        'New campaign',
+        editor(
+          'campaign',
+          text('Subject', 'subject') + area('Message', 'body'),
+          'Queue campaign',
+          'Send to all confirmed subscribers?'
+        )
+      ) +
+      card(
+        'Campaign history',
+        table(
+          ['Created · UTC', 'Subject', 'Recipients'],
+          campaigns.map((c) => [c.created, escape(c.subject), c.recipients])
+        )
+      ) +
+      card(
+        'Newsletter',
+        table(
+          ['Subscriber', 'Confirmed · UTC', 'Action'],
+          subscribers.map((s) => [
+            escape(s.email),
+            escape(s.confirmed || 'Unconfirmed'),
+            editor(
+              'unsubscribe',
+              value('email', s.email),
+              'Unsubscribe',
+              'Remove subscriber?'
+            ),
           ])
         )
       )

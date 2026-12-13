@@ -357,3 +357,62 @@ class StoreChecks(StorefrontFixture):
         self.assertIn(
             b"Gross goods", self.request("/api/finance.csv", cookie=self.admin)[2]
         )
+
+    def test_marketing(self):
+        import xml.etree.ElementTree as xml
+
+        from store import marketing
+        from store.accounts import signed
+
+        self.ops(
+            "marketing",
+            {
+                "action": "seo",
+                "path": "/products/cube",
+                "title": "Paper puzzles",
+                "description": "Gift guide",
+            },
+        )
+        self.ops(
+            "marketing",
+            {"action": "seo", "path": "/", "title": "<script>", "description": "Bad"},
+            400,
+        )
+        page = self.request("/products/cube")[2]
+        for marker in (
+            b"application/ld+json",
+            b"og:title",
+            b"<title>Paper puzzles",
+            b"canonical",
+        ):
+            self.assertIn(marker, page)
+        site = self.request("/sitemap.xml")[2]
+        self.assertIn(b"/products/cube", site)
+        xml.fromstring(site)
+        self.assertIn(b"Sitemap", self.request("/robots.txt")[2])
+        self.call("subscribe", {"email": EMAIL})
+        campaign = {
+            "action": "campaign",
+            "subject": "Gift ideas",
+            "body": "Example campaign",
+        }
+        self.ops("marketing", campaign, 409)
+
+        def key():
+            return self.db.execute("SELECT key FROM consent").fetchone()[0]
+
+        link = signed(self.db, True, key())
+        self.call("newsletter", {"action": "confirm", "link": link})
+        self.call("newsletter", {"action": "confirm", "link": link}, status=404)
+        self.ops("marketing", campaign)
+        row = self.db.execute("SELECT * FROM outbox WHERE kind='campaign'").fetchone()
+        values = json.loads(row["payload"])
+        self.assertIn(
+            "#unsubscribe", marketing.content(self.db, row, True, "", values)[1]
+        )
+        self.call(
+            "newsletter",
+            {"action": "unsubscribe", "link": signed(self.db, True, key())},
+        )
+        self.assertIsNone(marketing.content(self.db, row, True, "", values))
+        self.assertEqual(self.ops("marketing")["subscribers"], [])

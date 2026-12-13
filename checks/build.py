@@ -18,6 +18,7 @@ def main():
         "store/__init__.py",
         "store/common.py",
         "store/mail.py",
+        "store/marketing.py",
         "store/finance.py",
         "store/payments.py",
         "store/tax.py",
