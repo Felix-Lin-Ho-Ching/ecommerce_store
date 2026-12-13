@@ -65,6 +65,13 @@ def request(db, demo, data):
             503,
         )
     user = db.execute("SELECT * FROM users WHERE email=?", (email,)).fetchone()
+    if (
+        user
+        and db.execute(
+            "SELECT 1 FROM employees WHERE user_id=? AND active=0", (user["id"],)
+        ).fetchone()
+    ):
+        return {"ok": True}
     if (kind == "verify" and not user) or (kind == "reset" and user and user["hash"]):
         issue(db, email, kind)
     return {"ok": True}
@@ -102,7 +109,19 @@ def consume(db, demo, data):
             409,
         )
     else:
-        check(row["kind"] == "reset")
+        if row["kind"] == "invite":
+            check(
+                db.execute(
+                    "UPDATE users SET salt=?,hash=? WHERE email=? AND hash IS NULL AND id IN (SELECT user_id FROM employees WHERE active=1)",
+                    (salt, digest, email),
+                ).rowcount
+            )
+            db.execute(
+                "INSERT INTO admin_audit(actor,action,target) VALUES(?,'Invitation accepted','staff')",
+                (email,),
+            )
+        else:
+            check(row["kind"] == "reset")
         check(
             db.execute(
                 "UPDATE users SET salt=?,hash=? WHERE email=? AND hash IS NOT NULL",

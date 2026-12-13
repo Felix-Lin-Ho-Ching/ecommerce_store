@@ -276,6 +276,7 @@ async function account(target) {
     '<div class="row spread entry"><span>' + escape(user.email) + '</span><button class="secondary" data-logout>Sign out</button></div>' +
     (user.role === 'admin' ? '<p class="row"><button class="button" data-view="manage-catalog">Manage products</button>' +
       '<button class="secondary" data-view="manage-locations">Manage store locations</button></p>' : '') +
+    (staff ? '<button class="secondary" data-view="tasks">My tasks</button>' : '') +
     (!staff ? '<button class="secondary" data-view="profile">Profile & privacy</button>' : '') +
     (orders.length ? orders.map(order => '<section class="entry">' +
       (user.role === 'driver' ? deliveryDetails(order) : orderDetails(order, staff)) +
@@ -458,6 +459,7 @@ async function view(name) {
         (config.demo ? '<p>Use a fictional .test address. Ask the local operator for the mock email.</p>' : '') +
         form('access', hiddenAction(name) + input('Email','email','email'),'Send link'));
     case 'profile': return profilePage();
+    case 'tasks': return taskPage();
     case 'browse': dialog.close(); location.assign(document.querySelector('#shop') ? '/#shop' : '/collections'); return;
     case 'cart': await loadCatalog(); return cartView();
     case 'manage-catalog': return manageProducts();
@@ -547,7 +549,9 @@ document.addEventListener('submit', async event => {
   buttons.forEach(button => { button.disabled = true; });
   output.textContent = '';
   try {
-    if (kind === 'profile') {
+    if (kind === 'tasks') {
+      await taskPage(data);
+    } else if (kind === 'profile') {
       if (['delete','remove'].includes(data.action) && !confirm('Permanently remove this ' + (data.action === 'delete' ? 'account' : 'address') + '?')) return;
       await api(kind,data);
       if (data.action === 'delete') {dialog.close(); toast('Account deleted');}
@@ -658,4 +662,11 @@ async function profilePage() {
     '<details><summary>Delete account</summary><p>Your sign-in, profile, saved addresses and subscriptions will be removed. We retain order and support records separately.</p>' +
     form('profile', hiddenAction('delete') + input('Confirm password','password','password','autocomplete="current-password"'),'Delete permanently') +
     '</details><button class="secondary" data-view="account">Back to orders</button>');
+}
+
+async function taskPage(data) {
+  const {tasks} = await api('tasks',data);
+  show('My tasks',(tasks.map(t => form('tasks','<input type="hidden" name="id" value="' + t.id +
+    '"><p>' + escape(t.description) + '</p>','Mark complete')).join('') || '<p>No open tasks.</p>') +
+    '<button class="secondary" data-view="staff">Staff portal</button>');
 }

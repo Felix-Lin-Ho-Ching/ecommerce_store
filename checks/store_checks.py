@@ -128,3 +128,31 @@ class StoreChecks(StorefrontFixture):
         self.call(
             "access", {"email": "other@example.test", "action": "reset"}, status=429
         )
+
+    def test_team(self):
+        data = {
+            "email": EMAIL,
+            "role": "driver",
+            "department": "Local",
+            "responsibility": "Delivery",
+            "action": "invite",
+        }
+        self.ops("team", data)
+        self.call("password", {"link": self.link(), "password": PASSWORD})
+        driver = self.sign_in(EMAIL, PASSWORD)
+        self.call("operations/team", cookie=driver, status=403)
+        self.call("operations/team", data, driver, 403)
+        uid = self.call("me", cookie=driver)["user"]["id"]
+        self.ops("team", data | {"action": "edit", "id": uid})
+        self.ops(
+            "team", {"action": "assign", "description": "Review roster", "id": uid}
+        )
+        task = self.call("tasks", cookie=driver)["tasks"][0]
+        self.call("tasks", {"id": task["id"]}, self.admin, 404)
+        self.call("tasks", {"id": task["id"]}, driver)
+        self.assertEqual(sum(r["completed"] for r in self.ops("team")["staff"]), 1)
+        self.ops("team", {"action": "disable", "id": uid})
+        self.call("tasks", cookie=driver, status=403)
+        self.call("login", {"email": EMAIL, "password": PASSWORD}, status=401)
+        self.ops("team", {"action": "enable", "id": uid})
+        self.sign_in(EMAIL, PASSWORD)

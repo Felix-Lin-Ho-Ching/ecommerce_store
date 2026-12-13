@@ -227,11 +227,20 @@ with closing(connect()) as db, db:
         existing = db.execute('SELECT id,salt,hash,role FROM users WHERE email=?', (email,)).fetchone()
         if not existing:
             add_user(db, email, password, role)
-        elif not DEMO and (existing['role'] != role or
-                           not hmac.compare_digest(existing['hash'], password_hash(password, existing['salt']))):
+        elif not DEMO and existing["role"] != role:
+            raise SystemExit("Staff bootstrap address already has a different role.")
+        if DEMO:
+            continue
+        entry = db.execute("SELECT * FROM users WHERE email=?", (email,)).fetchone()
+        managed = db.execute("SELECT * FROM bootstrap WHERE user_id=?", (entry["id"],)).fetchone()
+        if not managed or (not DEMO and not hmac.compare_digest(managed["fingerprint"], password_hash(password, managed["salt"]))):
             salt = secrets.token_hex(16)
-            db.execute('UPDATE users SET salt=?,hash=?,role=? WHERE id=?', (salt, password_hash(password, salt), role, existing['id']))
-            db.execute('DELETE FROM sessions WHERE user_id=?', (existing['id'],))
+            digest = password_hash(password, salt)
+            db.execute("INSERT OR REPLACE INTO bootstrap VALUES(?,?,?)", (entry["id"],salt,digest))
+            if not DEMO and existing:
+                db.execute("UPDATE users SET salt=?,hash=? WHERE id=?", (salt,digest,entry["id"]))
+                db.execute("DELETE FROM sessions WHERE user_id=?", (entry["id"],))
+                db.execute("DELETE FROM challenges WHERE email=?", (email,))
 
 MCF = Service(MCF_CONFIG, connect)
 
@@ -718,7 +727,7 @@ def fulfill(db, user, data):
     elif action == 'assign':
         require(order['method'] == 'local' and order['state'] in ('processing', 'prepared', 'assigned', 'delivery failed'),
                 'Only eligible local orders can be assigned.', 409)
-        employee = db.execute("SELECT id FROM users WHERE id=? AND role='driver'", (field(data, 'employee'),)).fetchone()
+        employee = db.execute("SELECT id FROM users WHERE id=? AND role='driver' AND " + store.team.ACTIVE, (field(data, 'employee'),)).fetchone()
         require(employee, 'Choose a valid driver.')
         db.execute("UPDATE orders SET assigned=?,state='assigned' WHERE id=?", (employee['id'], order_id))
         record(db, order_id, 'Assigned to local delivery team')
@@ -786,7 +795,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def user(self, db):
         return db.execute('''SELECT users.id,email,role FROM users JOIN sessions ON users.id=sessions.user_id
-                             WHERE sessions.id=? AND expires>? AND hash IS NOT NULL AND salt IS NOT NULL''',
+                             WHERE sessions.id=? AND expires>? AND hash IS NOT NULL AND salt IS NOT NULL AND NOT EXISTS(SELECT 1 FROM employees WHERE user_id=users.id AND active=0)''',
                           (self.session_id(), int(time.time()))).fetchone()
 
     def do_GET(self):
@@ -908,6 +917,8 @@ class Handler(BaseHTTPRequestHandler):
                 accounts = [row['email'] for row in db.execute("SELECT email FROM users WHERE role='customer' ORDER BY email")]
                 history = [dict(row) for row in db.execute('SELECT actor,action,target,created FROM admin_audit ORDER BY id DESC LIMIT 100')]
                 return {'accounts': accounts, 'audit': history}
+            if route == '/api/tasks':
+                return store.team.tasks(db,user)
             if route == '/api/profile':
                 return store.accounts.profile(db,user)
             if route == '/api/me':
@@ -932,7 +943,7 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     raise Failure('Order access denied.', 403)
                 orders = [summarize(db, row, user['role'] == 'admin') for row in rows]
-                drivers = [dict(row) for row in db.execute("SELECT id,email FROM users WHERE role='driver'")] if user['role'] == 'admin' else []
+                drivers = [dict(row) for row in db.execute("SELECT id,email FROM users WHERE role='driver' AND " + store.team.ACTIVE)] if user['role'] == 'admin' else []
                 requests = [dict(row) for row in db.execute("""SELECT requests.*, COALESCE(request_updates.status,'New') AS status
                     FROM requests LEFT JOIN request_updates USING(id) ORDER BY requests.rowid DESC""")] if user['role'] == 'admin' else []
                 return {'orders': orders, 'drivers': drivers, 'requests': requests}
@@ -967,6 +978,9 @@ class Handler(BaseHTTPRequestHandler):
             store.accounts.limit(db, route + self.client_address[0], 100)
             if route in ('/api/access', '/api/login'):
                 store.accounts.limit(db, route + email_field(data), 6 if route == '/api/access' else 15)
+        if route == '/api/tasks':
+            db.execute('BEGIN IMMEDIATE')
+            return store.team.tasks(db,self.user(db),data)
         if route in ('/api/access', '/api/password', '/api/profile'):
             db.execute('BEGIN IMMEDIATE')
             if route == '/api/profile':
@@ -1010,11 +1024,13 @@ class Handler(BaseHTTPRequestHandler):
                 email, password = email_field(data), field(data, 'password', 128)
                 db.execute('BEGIN IMMEDIATE')
                 row = db.execute('''SELECT id,salt,hash,role FROM users WHERE email=?
-                                    AND salt IS NOT NULL AND hash IS NOT NULL''', (email,)).fetchone()
+                                    AND salt IS NOT NULL AND hash IS NOT NULL AND NOT EXISTS(SELECT 1 FROM employees WHERE user_id=users.id AND active=0)''', (email,)).fetchone()
                 salt = row['salt'] if row else '0' * 32
                 digest = password_hash(password, salt)
                 require(row and hmac.compare_digest(digest, row['hash']), 'Incorrect email or password.', 401)
                 db.execute('DELETE FROM throttle WHERE bucket=?',(token_verifier(route + email),))
+            if row['role'] in ('admin','driver'):
+                audit(db, {'email': email}, 'Staff sign in', row['id'])
             sid = token()
             now = int(time.time())
             prune_expired_credentials(db, now)
