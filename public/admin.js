@@ -195,7 +195,7 @@ function renderAdmin(data, coupons) {
       directory.audit.map(row => [escape(dates.format(new Date(row.created.replace(' ','T')+'Z'))),
         escape(row.actor),escape(row.action),escape(row.target)])));
   } else if (section === 'discounts') {
-    adminContent.innerHTML = heading('Discounts','Percentage codes for mock checkout.',actionButton('Add discount','coupon','',true)) +
+    adminContent.innerHTML = heading('Discounts','Percentage codes for checkout.',actionButton('Add discount','coupon','',true)) +
       table(['Code','Discount','Status',''],coupons.map(item => [escape(item.code),item.percent + '%',
         badge(item.active ? 'Active' : 'Disabled',item.active ? 'good' : ''),actionButton('Edit','coupon',item.code)]));
   } else {
@@ -278,12 +278,12 @@ function editVariant(item, productId) {
 }
 function orderControls(order) {
   if (order.method === 'mcf') return orderDetails(order,true) + staffActions(order,'admin',shopDrivers);
-  const partial = config.demo && order.payment === 'paid' && order.state === 'delivered' && order.return_reason ?
-    '<h3>Partial refund</h3>' + adminForm('partial_refund',hidden('id',order.id) +
+  const partial = order.payment === 'paid' && order.state === 'delivered' && order.return_reason ?
+    '<h3>Partial refund</h3>' + adminForm('partial_refund',hidden('id',order.id) + hidden('balance',String(order.refunded)) +
     '<label>Item<select name="line">' + order.items.map((item,index) =>
       '<option value="' + index + '">' + escape(item.name) + ' · ' + item.qty + ' ordered</option>').join('') +
     '</select></label>' + input('Quantity','quantity','number','min="1" step="1" value="1"') +
-    '<label class="row"><input type="checkbox" name="restock"> Restock inspected items</label>','Issue mock partial refund') : '';
+    '<label class="row"><input type="checkbox" name="restock"> Restock inspected items</label>','Issue partial refund') : '';
   const restock = order.payment === 'refunded' && !order.restocked && order.items.some(item => item.variant) ?
     adminForm('restock',hidden('id',order.id),'Restock returned items') : '';
   return orderDetails(order,true) + staffActions(order,'admin',shopDrivers) + partial + restock;
@@ -404,7 +404,7 @@ document.addEventListener('submit', async event => {
     else if (kind === 'manage-gallery') await api(kind,{...data,action:'add',photo:await encodePhoto(data.photo)});
     else if (kind === 'coupons') await api(kind,{...data,percent:Number(data.percent),active:data.active === 'true'});
     else if (kind === 'partial_refund' || kind === 'restock') {
-      if (!window.confirm(kind === 'restock' ? 'Return these units to sellable stock?' : 'Issue this mock refund?')) return;
+      if (!window.confirm(kind === 'restock' ? 'Return these units to sellable stock?' : 'Issue this refund?')) return;
       await api('fulfillment',{...data,action:kind,line:Number(data.line),quantity:Number(data.quantity),restock:data.restock === 'on'});
     } else await api(kind,data);
     if (dialog.open) dialog.close();

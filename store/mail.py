@@ -46,6 +46,7 @@ EVENTS = {
     "Delivered": "delivery",
     "Delivery failed": "delivery",
     "Test checkout cancelled": "cancel",
+    "Checkout failed": "cancel",
     "Checkout expired": "cancel",
     "Checkout setup failed": "cancel",
     "Refunded": "refund",

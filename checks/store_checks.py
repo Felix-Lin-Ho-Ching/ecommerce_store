@@ -221,3 +221,118 @@ class StoreChecks(StorefrontFixture):
         self.ops("tax", rule | {"mode": "inclusive"})
         self.assertEqual(self.paid()["total"], 2995)
         self.assertEqual(self.ops("tax")["documents"][0]["tax"], 272)
+
+    def test_payments(self):
+        self.call(
+            "coupons", {"code": "SAMPLE", "percent": 10, "active": True}, self.admin
+        )
+        order = self.paid(coupon="sample")
+        oid = order["id"]
+        self.assertEqual(order["total"], 2795)
+        self.call("demo-pay", {"token": order["tracking"]})
+        self.assertEqual(
+            self.db.execute("SELECT stock FROM variants WHERE id='cube'").fetchone()[0],
+            7,
+        )
+        self.ops(
+            "parcels",
+            {"action": "dispatch", "id": oid, "carrier": "Local", "tracking": "123"},
+        )
+        self.ops("parcels", {"action": "deliver", "id": oid})
+        self.call("return", {"token": order["tracking"], "reason": "Test"})
+        refund = {
+            "action": "partial_refund",
+            "id": oid,
+            "line": 0,
+            "quantity": 1,
+            "restock": True,
+        }
+        self.call("fulfillment", refund, self.admin)
+        self.call("fulfillment", refund | {"quantity": 2}, self.admin, 409)
+        self.ops("payments", {"action": "check", "id": oid})
+        self.assertEqual(self.ops("payments")["orders"][0]["refunded"], 900)
+        self.call("fulfillment", {"action": "refund", "id": oid}, self.admin)
+        self.call("fulfillment", {"action": "restock", "id": oid}, self.admin)
+        self.assertEqual(
+            self.db.execute("SELECT stock FROM variants WHERE id='cube'").fetchone()[0],
+            9,
+        )
+        self.assertEqual(self.ops("tax")["totals"][0]["gross"], 0)
+
+    def test_provider(self):
+        import hmac
+        import os
+        import time
+
+        data = {
+            "items": {"cube": 1},
+            "name": "Sam",
+            "email": EMAIL,
+            "postcode": "2000",
+            "method": "parcel",
+            "address": "Example",
+        }
+        self.enterContext(patch.object(self.app, "DEMO", False))
+        self.enterContext(patch.object(self.app, "STRIPE_KEY", "sk_test_fixture"))
+        self.enterContext(patch.dict(os.environ, APPROVED_SKUS="TEST-CUBE"))
+        provider = self.enterContext(
+            patch.object(
+                self.app,
+                "stripe",
+                return_value={"url": "https://example.test", "id": "cs_example"},
+            )
+        )
+        data["expected"] = self.call("checkout-quote", data)
+        self.call("checkout", data)
+        self.call("checkout", data, status=409)
+        self.assertEqual(provider.call_count, 1)
+        oid = self.db.execute("SELECT id FROM orders").fetchone()[0]
+        obj = {
+            "id": "cs_example",
+            "amount_total": 1995,
+            "metadata": {"order_id": oid},
+            "payment_status": "paid",
+            "payment_intent": "pi_example",
+            "currency": "aud",
+        }
+
+        def hook(kind, num, obj):
+            event = {
+                "type": kind,
+                "id": num,
+                "livemode": False,
+                "data": {"object": obj},
+            }
+            stamp = str(int(time.time()))
+            signature = hmac.digest(
+                self.app.WEBHOOK_SECRET.encode(),
+                (stamp + "." + json.dumps(event)).encode(),
+                "sha256",
+            ).hex()
+            return self.request(
+                "/api/stripe/webhook",
+                event,
+                headers={"Stripe-Signature": "t=" + stamp + ",v1=" + signature},
+            )[0]
+
+        self.call("stripe/webhook", {}, status=400)
+        for _ in range(2):
+            self.assertEqual(hook("checkout.session.completed", "evt1", obj), 200)
+        self.assertEqual(len(self.ops("tax")["documents"]), 1)
+        provider.return_value = {
+            "id": "re_ex",
+            "status": "pending",
+            "amount": 1995,
+            "currency": "aud",
+            "payment_intent": "pi_example",
+        }
+        self.call("fulfillment", {"action": "refund", "id": oid}, self.admin)
+        self.assertEqual(self.ops("payments")["orders"][0]["payment"], "refund pending")
+        for n in ("evt2", "evt3"):
+            self.assertEqual(
+                hook(
+                    "refund.updated", n, provider.return_value | {"status": "succeeded"}
+                ),
+                200,
+            )
+        self.assertEqual(len(self.ops("tax")["documents"]), 2)

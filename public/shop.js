@@ -137,7 +137,7 @@ async function checkoutPage() {
       ['NSW','ACT','VIC','QLD','SA','WA','TAS','NT'].map(state => '<option>' + state + '</option>').join('') + '</select></label>' +
       input('Postcode','postcode','text','inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="postal-code"') +
       '<label>Delivery method<select class="field" name="method"><option value="parcel">Parcel delivery</option></select></label>' +
-      (config.demo ? '<label>Discount code (optional)<input name="coupon" maxlength="24"></label>' : ''),'Review order') + '</section>' +
+      '<label>Discount code (optional)<input name="coupon" maxlength="24"></label>','Review order') + '</section>' +
     '<aside class="shop-box shop-side" id="quote"><h2>Order summary</h2>' + priceRow('Subtotal',cartTotal()) +
     '<p>Enter delivery details to see your final total.</p></aside></div>';
   const form = page.querySelector('form');

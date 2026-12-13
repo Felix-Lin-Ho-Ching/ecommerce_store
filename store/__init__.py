@@ -1,11 +1,17 @@
 """Apply append-only migrations in the caller's startup transaction."""
 
-from . import accounts, mail, parcels, tax, team
+from . import accounts, mail, parcels, payments, tax, team
 from .common import Invalid as Invalid
 from .common import check
 
-MODULES = (mail, accounts, team, parcels, tax)
-ADMIN = {"tax": tax, "parcels": parcels, "team": team, "mail": mail}
+MODULES = (mail, accounts, team, parcels, tax, payments)
+ADMIN = {
+    "payments": payments,
+    "tax": tax,
+    "parcels": parcels,
+    "team": team,
+    "mail": mail,
+}
 
 
 def migrate(db):
@@ -25,14 +31,18 @@ def migrate(db):
             db.execute("INSERT INTO store_migrations(version) VALUES(?)", (index,))
 
 
-def admin(db, user, demo, route, query, data=None):
+def admin(db, user, demo, route, query, data=None, provider=None):
     check(user and user["role"] == "admin", "Administrator required.", 403)
     name = route.removeprefix("/api/operations/")
     check(name in ADMIN, "Page not found.", 404)
     module = ADMIN[name]
     if data is None:
         return module.dashboard(db, user, demo, query)
-    target = module.change(db, user, demo, data)
+    target = (
+        module.change(db, user, demo, data, provider)
+        if module is payments
+        else module.change(db, user, demo, data)
+    )
     db.execute(
         "INSERT INTO admin_audit(actor,action,target) VALUES (?,?,?)",
         (user["email"], name + " " + str(data.get("action", "save"))[:40], str(target)),

@@ -3,7 +3,8 @@ const operations = (() => {
   tabs.set('team', 'Employees');
   tabs.set('parcels', 'Shipments');
   tabs.set('tax', 'Tax & invoices');
-  const pages = { tax, parcels, team, mail };
+  tabs.set('payments', 'Payments');
+  const pages = { payments, tax, parcels, team, mail };
   const value = (name, v) =>
     `<input type="hidden" name="${name}" value="${escape(v)}">`;
   const text = (label, name, v = '', type = 'text', extra = '') =>
@@ -250,6 +251,57 @@ const operations = (() => {
             money(d.amount),
             money(d.tax),
             `<a download href="/api/invoices/${d.id}.pdf">${d.kind}-${d.id} PDF</a>`,
+          ])
+        )
+      )
+    );
+  }
+  function payments({ mode, orders, refunds }) {
+    return (
+      heading(
+        'Payments',
+        mode +
+          ' · Check captured and refunded amounts against the provider. Net charge excludes subsequent refunds and does not confirm a payout.'
+      ) +
+      table(
+        [
+          'Order',
+          'Payment',
+          'Due',
+          'Intent',
+          'Check',
+          'Captured',
+          'Refunded',
+          'Fee',
+          'Net charge',
+          'Action',
+        ],
+        orders.map((o) => [
+          escape(o.id),
+          badge(o.payment),
+          money(o.total),
+          escape(o.intent),
+          escape(
+            o.status ||
+              (!o.session && !o.intent && mode !== 'mock'
+                ? 'Review session'
+                : 'Unchecked')
+          ),
+          ...[o.captured, o.refunded, o.fee, o.net].map((n) =>
+            n == null ? '—' : money(n)
+          ),
+          o.intent ? editor('check', value('id', o.id), 'Reconcile') : '',
+        ])
+      ) +
+      card(
+        'Refund attempts',
+        table(
+          ['Order', 'Reference', 'Amount', 'Status'],
+          refunds.map((r) => [
+            escape(r.order_id),
+            escape(r.provider_id),
+            money(r.amount),
+            badge(r.status),
           ])
         )
       )
