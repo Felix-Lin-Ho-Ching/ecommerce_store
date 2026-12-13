@@ -2,6 +2,7 @@
 
 import json
 import os
+import secrets
 import subprocess
 import sys
 from pathlib import Path
@@ -54,12 +55,32 @@ def main():
     env = {
         k: v
         for k, v in os.environ.items()
-        if not k.upper().startswith(("MCF_", "FOAMFIELD_", "STRIPE_", "ADMIN_", "DRIVER_"))
+        if not k.upper().startswith(
+            (
+                "MCF_",
+                "FOAMFIELD_",
+                "STRIPE_",
+                "ADMIN_",
+                "DRIVER_",
+                "MAIL_",
+                "BACKUP_",
+                "ACCOUNT_",
+            )
+        )
     }
     with TemporaryDirectory() as tmp:
-        env.update(DEMO_MODE="1", MCF_MODE="mock", DATABASE_PATH=str(Path(tmp) / "source.sqlite3"), PUBLIC_URL="")
+        env.update(
+            DEMO_MODE="1",
+            MCF_MODE="mock",
+            DATABASE_PATH=str(Path(tmp) / "source.sqlite3"),
+            PUBLIC_URL="",
+        )
         names = subprocess.check_output(
-            [sys.executable, "-c", "import server,json; print(json.dumps(sorted(server.PUBLIC_FILES)))"],
+            [
+                sys.executable,
+                "-c",
+                "import server,json; print(json.dumps(sorted(server.PUBLIC_FILES)))",
+            ],
             cwd=ROOT,
             env=env,
         )
@@ -96,8 +117,47 @@ def main():
                 env=env,
                 check=True,
             )
+            # Import only. No listeners, background workers or provider calls.
+            env.update(
+                DEMO_MODE="0",
+                MCF_MODE="disabled",
+                DATABASE_PATH=str(Path(tmp) / "release.sqlite3"),
+                PUBLIC_URL="https://packaging.test",
+                INVOICE_ISSUER="Test fixture",
+                BACKUP_DIR=tmp,
+                ADMIN_EMAIL="ops@fixture.test",
+                DRIVER_EMAIL="driver@fixture.test",
+                ADMIN_PASSWORD=secrets.token_hex(24),
+                DRIVER_PASSWORD=secrets.token_hex(24),
+                STRIPE_SECRET_KEY="sk_test_fixture",
+                STRIPE_WEBHOOK_SECRET="whsec_fixture",
+                MAIL_HOST="mail.fixture.test",
+                MAIL_FROM="sender@fixture.test",
+                MAIL_USER="example",
+                MAIL_PASSWORD=secrets.token_hex(16),
+                ACCOUNT_SECRET=secrets.token_hex(32),
+            )
+            subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    (
+                        "import server; from contextlib import closing\n"
+                        "with closing(server.connect()) as db:\n"
+                        "    assert db.execute('SELECT mode FROM payment_environment').fetchone()[0]=='test'\n"
+                        "    assert db.execute('SELECT count(*) FROM store_migrations').fetchone()[0]==len(server.store.MIGRATIONS)\n"
+                        "    assert server.render_public_html(server.PUBLIC/'index.html')\n"
+                        "    assert not server.store.parcels.approved([],False)\n"
+                    ),
+                ],
+                cwd=tmp,
+                env=env,
+                check=True,
+            )
             archive.replace(dest / archive.name)
-        print(f"Built and smoke-tested dist/foamfield.zip ({len(files)} runtime files).")
+        print(
+            f"Built and smoke-tested dist/foamfield.zip ({len(files)} runtime files)."
+        )
 
 
 if __name__ == "__main__":

@@ -42,7 +42,7 @@ Keep live databases, backups, exports, uploads and environment credentials outsi
 
 New databases record their demo or live mode and startup rejects a mode mismatch. To retain a database created before this check, verify its provenance and take a private backup. Start once with `FOAMFIELD_LEGACY_DATABASE_MODE=demo` for a verified demo database or `FOAMFIELD_LEGACY_DATABASE_MODE=live` for a verified live database, matching `DEMO_MODE`. Remove the temporary setting after startup records the mode. Use a fresh demo database when the origin is uncertain. To reset a disposable demo, stop the server and remove the verified demo database and its SQLite sidecar files. Remove any demo copies separately if they are also disposable.
 
-To create a fictional customer account, run `python -m checks.demo_invite shopper@example.test` from the repository root with the same `DEMO_MODE` and `DATABASE_PATH` settings as the demo server. Give the code privately to the participant. In **Account → Create an account**, they enter the same address, a new demo password and the invitation. The code expires after 30 minutes or after use. Issuing another code replaces the previous one for that address. Public live signup is disabled pending mailbox verification. Existing customers can still sign in.
+To create a fictional customer account, run `python -m checks.demo_invite shopper@example.test` from the repository root with the same `DEMO_MODE` and `DATABASE_PATH` settings as the demo server. Give the code privately to the participant. In **Account → Create an account**, they enter the same address, a new demo password and the invitation. The code expires after 30 minutes or after use. Issuing another code replaces the previous one for that address. The invitation-only demo route remains separate from registration by email.
 
 The demo removes expired sessions and invitations and ages out support inquiries and newsletter records at startup and every 15 minutes while the server runs. All seven inquiry forms, newsletter signup and demo checkout require a fictional `.test` email. Use fictional details in every field. The support and newsletter cutoffs run from submission or signup. For existing newsletter entries with no timestamp, the first upgraded startup starts the retention period. Stop older server processes before upgrading a demo database.
 
@@ -76,13 +76,23 @@ For parcel orders, staff record the carrier and tracking number, then mark the p
 
 Sign in to the staff portal as the dispatcher and select **Manage products**. Add a Nerf toy or gear listing, upload or replace its JPG, PNG or WebP photo, edit its price and details, and remove or restore it. Photos and listings are saved in SQLite. Removing a listing hides it from the shop and prevents a new checkout for it. Existing orders retain their original product names and prices.
 
+## Store operations
+
+For local QA explicitly set `DEMO_MODE=1` and `MCF_MODE=disabled`. Use fictional addresses ending in `.test`. The application never contacts SMTP or Stripe in demo mode. With the same environment and database, run the mailbox helper locally. Protect these single-use links like passwords.
+
+| Journey | Where to start |
+| --- | --- |
+| Registration and recovery | Open **Account → Register by email** or **Forgot password?**. Run `python -m checks.mailbox shopper@example.test`. Open the resulting link privately and set a password within 30 minutes. Use **Profile & privacy** to save addresses, opt out or delete the account. |
+| Employees | In **Admin → Employees**, invite a staff member, set the department and role, then open their mock email using the mailbox helper. Assign work after activation. The staff portal shows **My tasks**. Deactivation ends sessions. |
+| Messages and marketing | Edit transactional templates or retry failed jobs in **Email**. Enter a newsletter address on the homepage and run `python -m checks.mailbox shopper@example.test newsletter` to get its confirmation link. After confirmation the command provides an opt-out link. **Marketing** manages campaigns, subscribers and public search metadata. |
+| Orders and parcels | Configure percentage codes in **Discounts**. Use **Shipments** for paid parcels, **Local delivery** for assigned drivers and **Amazon MCF** only for approved mappings. Review returns, refunds and restocking in **Orders**. |
+| Invoices and reports | Set explicit postcode rules in **Tax & invoices** before checkout. Paid orders and refunds create private PDFs in the customer order history and admin dashboard. **Payments** checks provider totals. **Financials** holds prospective unit costs, UTC reports and CSV export. **Reports** retains the original order view. |
+
+The [implementation and acceptance matrix](docs/FEATURE_STATUS.md) describes migration order and coverage. Review [deployment, credentials, backups and rollback](docs/DEPLOYMENT.md) before configuring any non-demo environment.
+
 ## Stripe connection
 
-Set `DEMO_MODE=0` with Stripe test credentials first. Use the deployment's HTTPS base URL for `PUBLIC_URL`. Set `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `DRIVER_EMAIL`, and `DRIVER_PASSWORD` through the deployment secret store. Optionally configure additional drivers with `DRIVER_ACCOUNTS_JSON` (an object mapping employee emails to passwords), eligible postcodes with `LOCAL_POSTCODES` (comma-separated), and a persistent SQLite location with `DATABASE_PATH`. Keep the demo database separate from deployment data.
-
-Register `POST /api/stripe/webhook` for `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.expired`, `refund.created`, and `refund.updated`. The server prices cart items, verifies webhook signatures and payment totals, and stores Stripe transaction and refund references. Stripe hosts card entry and receives the customer's receipt email. Confirm receipt delivery, production tax treatment, fulfillment rates and launch catalog details using the merchant's settings.
-
-The Cloud preview is private to the environment owner. Use a public HTTPS deployment for a merchant webhook. The hosted Stripe flow needs merchant credentials and end-to-end testing with a Stripe test checkout before launch. Newsletter, support and registration submissions are stored locally.
+Use the [deployment checklist](docs/DEPLOYMENT.md) for the full environment, merchant allowlist and event list. A separate database and HTTPS webhook are required for an authorized provider test. The order total is calculated in cents on the server. A reviewed checkout has a single-use key. Signed events check mode, session, currency and amount. Pending provider refunds retain a retry key and affect inventory only after success. Production authorization, payment acceptance and settlement reconciliation remain external.
 
 ## Amazon MCF
 
@@ -97,10 +107,10 @@ The main navigation, footer, collections and linked public pages on [TASER.com](
 | Public feature | Foam Field |
 | --- | --- |
 | Catalog, accessories, search, product details and comparison | Catalog categories, product views, text search and comparison. Staff manage listings, prices and photos. |
-| Featured promotions and gift guide | Gift guide sorted by price and free shipping at the configured order threshold. Staff can create percentage codes for mock checkout. |
+| Featured promotions and gift guide | Gift guide sorted by price and free shipping at the configured order threshold. Staff can create percentage codes for checkout. |
 | Sign-in, cart and checkout | Customer accounts and order history, cart, and mock approval, decline, retry and cancellation. Stripe integration is optional and requires merchant configuration. |
 | Shipping policies and eligibility | Parcel fees, postcode eligibility, free-shipping threshold and employee dispatch. Staff enter parcel tracking manually. |
-| Return, repair and replacement support | Return requests, full and partial demo refunds, SKU-level restocking and a warranty inquiry that staff can review. No automatic replacement guarantee or repair logistics. |
+| Return, repair and replacement support | Return requests, full and partial refunds, SKU-level restocking and a warranty inquiry that staff can review. No automatic replacement guarantee or repair logistics. |
 | Product registration and product resources | Registration intake, manufacturer manual search, FAQ and play guides. |
 | Content hub, company pages and newsletter | Play and shopping guides, company and preview privacy information, and saved newsletter sign-ups. No publishing CMS, press feed or newsletter delivery provider. |
 | Training and trainer resources | Workshop requests and host applications. No booking calendar or attendance system. |
@@ -114,9 +124,9 @@ The audit covers public navigation and features. The reference site's private ch
 
 Open `/admin` and use the demo dispatcher account. Products contains the catalog and photo editor, and Variants lets you manage sellable options by SKU. Inventory includes available units, low-stock filtering and recorded adjustments. The original products start with 25 sample units per SKU. New products and variants start at zero unless you enter stock.
 
-Orders and Local delivery provide searchable queues and order detail. Orders snapshot their item prices and SKUs, so later catalog edits do not rewrite order records. A mock approval deducts inventory in the same transaction as payment confirmation. Declined or cancelled mock checkout attempts never deduct inventory. A delivered demo order with an open return request supports quantity-based partial refunds, with optional restocking after inspection. Full refunds have a separate restock action.
+Orders and Local delivery provide searchable queues and order detail. Orders snapshot their item prices and SKUs, so later catalog edits do not rewrite order records. A mock approval deducts inventory in the same transaction as payment confirmation. Declined or cancelled mock checkout attempts never deduct inventory. A delivered order with an open return request supports quantity-based partial refunds, with optional restocking after inspection. Full refunds have a separate restock action.
 
-Discounts creates percentage codes for mock checkout. Overview reports order totals net of refunds and exports transaction and fulfillment status to CSV. Inventory is tracked at a single stock location. Live carrier labels, mail automation and merchant settlement remain external integrations.
+Discounts creates percentage codes for checkout. Overview reports order totals net of refunds and exports transaction and fulfillment status to CSV. Inventory is tracked at a single stock location. Carrier label generation, provider inbox confirmation and merchant payouts remain external.
 
 ### Module 02 · Storefront Editor
 
@@ -145,7 +155,14 @@ npx playwright install chromium firefox webkit
 npm run check
 npm run check:security
 npm run check:mcf
-python -m unittest checks.cms_checks
+python -m unittest checks.cms_checks checks.store_checks
+python -m pip install ruff==0.17.7 mypy==2.4.1 pip-audit==2.10.1 jsonschema==4.26.0
+ruff check server.py auth.py store cms mcf checks
+mypy --explicit-package-bases --check-untyped-defs --ignore-missing-imports server.py auth.py store cms mcf checks
+python -m pip check
+pip-audit -r requirements.txt
+npm audit --audit-level=moderate
+python -m checks.mcf_models
 npm run build
 ```
 
@@ -155,9 +172,10 @@ In Windows PowerShell, use the `npm.cmd` and `npx.cmd` equivalents if script exe
 - `npm run check:http` validates served HTML and asset responses without launching a browser. It checks image and font hashes against the [licensing register](docs/ASSET_LICENSING_REGISTER.md). Review the source, licence and hash together whenever a file changes. GitHub Actions runs this check and `npm run check:static` on branch pushes and pull requests targeting `main`.
 - `npm run check:browser` includes the HTTP check and runs Playwright and axe on Chromium, Firefox and WebKit at 1440, 768 and 320 CSS pixels. It checks public storefront pages, admin sign-in, informational navigation, catalog links, keyboard focus, reduced motion and browser errors. The test server uses a fresh demo database on loopback.
 - `python checks/security_checks.py` runs defensive HTTP, account, session, upload, logging, deletion and backup recovery checks with synthetic fixtures on an ephemeral loopback server. `npx playwright test --project=security` runs the Chromium privacy checks, which are also included in `npm run check:browser`.
+- `npx playwright test --project=commerce` uses an isolated mobile shopper, desktop administrator, test-only mailbox pipe and a synthetic puzzle. The full browser command includes this test.
 - `npm run check:cms` runs the CMS integration suite and its Chromium workflow on temporary databases. The browser workflow uses a separate demo on loopback port 4319. It is included in `npm run check:browser`.
 - `npm run check:mcf` runs offline Python integration tests. GitHub Actions also runs the backend security suite, pinned Amazon model checks, browser projects and build smoke test. `npx playwright test --project=mcf` selects the Chromium puzzle workflow from the full suite. [API schema validation](AMAZON_MCF_SETUP.md#contract-and-sandbox-testing) uses a separate development dependency.
-- `npm run build` packages the Python runtime source, schema, templates, reviewed public file list and font notices into `dist/foamfield.zip` and checks the extracted demo. The archive includes images still awaiting publication rights.
+- `npm run build` packages the Python runtime source, schema, templates, reviewed public file list and font notices into `dist/foamfield.zip` and smoke-tests the extracted demo and a separate deployment configuration with fictional settings. The archive includes images still awaiting publication rights.
 - `npm run format` formats the HTML page shells, shared templates and CSS.
 
 The [cross-browser QA report](docs/frontend-qa.md) records the latest test results, GitHub Actions run and coverage limits.

@@ -199,7 +199,9 @@
 }
 .mcf-panel h2,
 .mcf-history > summary {
-  font: 750 19px/1.35 'DM Sans', sans-serif;
+  font:
+    750 19px/1.35 'DM Sans',
+    sans-serif;
   letter-spacing: -0.025em;
   margin: 12px 0;
 }
@@ -293,5 +295,83 @@
   }
   .mcf-panel .muted {
     margin-bottom: 10px;
+  }
+}
+
+/* Operational forms and reports share the dashboard table and control styles. */
+.ops-card,
+.operations > .ops-fold,
+.ops-filter {
+  border: 1px solid #dce3f1;
+  border-radius: 12px;
+  margin: 0 0 18px;
+  padding: 18px 20px;
+  background: #fff;
+}
+.ops-card h2 {
+  margin: 0 0 16px;
+  font:
+    700 18px/1.4 'DM Sans',
+    sans-serif;
+  letter-spacing: -0.025em;
+}
+.ops-card .table-card {
+  margin: 0;
+}
+.ops-fold > summary {
+  cursor: pointer;
+  color: #2545aa;
+  font-weight: 700;
+  padding: 5px 0;
+}
+.ops-fold .ops-fold {
+  padding: 8px 0;
+  border-top: 1px solid #e3eaf5;
+}
+.ops-fold .panel-form {
+  padding: 12px 0 8px;
+  max-width: 660px;
+  min-width: min(245px, 58vw);
+  white-space: normal;
+}
+.operations .panel-form textarea {
+  resize: vertical;
+}
+.ops-filter {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 185px), 1fr));
+  align-items: end;
+  gap: 14px;
+}
+.operations .kpis {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.operations .kpi {
+  color: #445779;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.operations .kpi strong {
+  color: #142246;
+  font-variant-numeric: tabular-nums;
+}
+.operations .kpi:nth-last-child(-n + 3) {
+  background: #e9efff;
+  border-color: #cedcff;
+}
+.operations .admin-table td {
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 760px) {
+  .ops-card,
+  .operations > .ops-fold,
+  .ops-filter {
+    padding: 12px;
+  }
+  .operations .kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .operations .kpi {
+    padding: 12px;
   }
 }

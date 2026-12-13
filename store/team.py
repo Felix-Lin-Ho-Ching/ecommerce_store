@@ -8,6 +8,7 @@ CREATE TABLE employees(user_id INTEGER PRIMARY KEY, department TEXT, responsibil
 CREATE TABLE tasks(id INTEGER PRIMARY KEY, assignee INTEGER, description TEXT, assigned TEXT DEFAULT CURRENT_TIMESTAMP, completed TEXT);
 CREATE TABLE bootstrap(user_id INTEGER PRIMARY KEY, salt TEXT, fingerprint TEXT)
 """
+SIGNINS = "CREATE TABLE staff_signins(id INTEGER PRIMARY KEY,actor TEXT,user_id INTEGER,created TEXT DEFAULT CURRENT_TIMESTAMP);"
 ACTIVE = "hash IS NOT NULL AND NOT EXISTS(SELECT 1 FROM employees WHERE user_id=users.id AND active=0)"
 
 
@@ -28,7 +29,11 @@ def dashboard(db, user, demo, query):
             db,
             "SELECT tasks.*,email FROM tasks JOIN users ON users.id=assignee ORDER BY completed IS NULL DESC,tasks.id DESC",
         ),
-        "activity": rows(db, "SELECT * FROM admin_audit ORDER BY id DESC LIMIT 150"),
+        "activity": rows(
+            db,
+            """SELECT actor,action,target,created FROM admin_audit
+        UNION ALL SELECT actor,'Staff sign in',user_id,created FROM staff_signins ORDER BY created DESC LIMIT 150""",
+        ),
     }
 
 

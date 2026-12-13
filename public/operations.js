@@ -18,9 +18,9 @@ const operations = (() => {
   const editor = (action, fields, label, confirm = '') =>
     `<form class="panel-form" data-operation="${action}" method="post" data-confirm="${escape(confirm)}">${fields}<button class="button">${label}</button><output class="error" role="status"></output></form>`;
   const card = (title, html) =>
-    `<section class="shop-box admin-detail"><h2>${escape(title)}</h2>${html}</section>`;
+    `<section class="ops-card"><h2>${escape(title)}</h2>${html}</section>`;
   const fold = (title, html) =>
-    `<details class="shop-box"><summary>${escape(title)}</summary>${html}</details>`;
+    `<details class="ops-fold"><summary>${escape(title)}</summary>${html}</details>`;
   function team({ staff, tasks, activity, self }) {
     const fields = (p = {}) =>
       select(
@@ -326,7 +326,7 @@ const operations = (() => {
         start + ' to ' + end + ' · UTC · Invoice and credit dates',
         `<a class="secondary" download="finance.csv" href="/api/finance.csv?${escape(search)}">Export CSV</a>`
       ) +
-      '<form class="panel-form" action="/admin">' +
+      '<form class="panel-form ops-filter" action="/admin">' +
       value('section', 'finance') +
       select(
         'Period',
@@ -526,7 +526,11 @@ const operations = (() => {
   return {
     tabs,
     async page(name) {
-      return pages[name](await api('operations/' + name + location.search));
+      return (
+        '<div class="operations">' +
+        pages[name](await api('operations/' + name + location.search)) +
+        '</div>'
+      );
     },
   };
 })();

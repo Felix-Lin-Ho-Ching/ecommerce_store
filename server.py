@@ -345,7 +345,8 @@ def manage_variant(db, data):
     requested_id = data.get('id')
     if requested_id not in (None, ''):
         requested_id = field(data, 'id')
-    db.execute('BEGIN IMMEDIATE')
+    if not db.in_transaction:
+        db.execute('BEGIN IMMEDIATE')
     require(db.execute('SELECT 1 FROM products WHERE id=?', (product_id,)).fetchone(), 'Product not found.', 404)
     variant_id = requested_id or 'variant-' + secrets.token_hex(10)
     label, sku = field(data,'label',80), field(data,'sku',80).upper()
@@ -563,6 +564,7 @@ def checkout_quote(db, data, *, estimate=None):
 
 def checkout(db, data, customer):
     email = email_field(data, demo_address=True)
+    store.accounts.address(data, DEMO)
     # Reprice remotely without holding a SQLite writer lock. Recheck the local cart
     # and the mapping in the transaction that persists the order.
     preview = None
@@ -699,7 +701,8 @@ def webhook(db, raw, signature):
     return {'ok': True}
 
 def fulfill(db, user, data):
-    db.execute('BEGIN IMMEDIATE')
+    if not db.in_transaction:
+        db.execute('BEGIN IMMEDIATE')
     order = get_order(db, field(data, 'id'))
     action = field(data, 'action')
     order_id = order['id']
@@ -780,8 +783,8 @@ def fulfill(db, user, data):
         db.execute('UPDATE orders SET state=?,proof=? WHERE id=?', (status, proof, order_id))
         record(db, order_id, status.capitalize(), proof)
     elif action in ('ship','parcel_delivered'):
-        store.parcels.change(db,user,DEMO,{'id':order_id,'_legacy':True,'carrier':data.get('detail'),
-            'action':'dispatch' if action=='ship' else 'deliver'})
+        store.parcels.change(db,user,DEMO,{'id':order_id,'carrier':data.get('detail'),
+            'action':'dispatch' if action=='ship' else 'deliver'}, legacy=True)
     else:
         raise Failure('Unknown fulfillment action.')
     return {'ok': True}
@@ -849,7 +852,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if self.command == 'GET' and url.path == '/readyz':
                 with closing(connect()) as db:
-                    ready = db.execute('SELECT count(*) FROM store_migrations').fetchone()[0] == len(store.MODULES)
+                    ready = db.execute('SELECT count(*) FROM store_migrations').fetchone()[0] == len(store.MIGRATIONS)
                     ready = ready and not db.execute('SELECT failed FROM maintenance').fetchone()[0]
                 self.send(200 if ready else 503, {'ok': ready})
                 return
@@ -1049,6 +1052,12 @@ class Handler(BaseHTTPRequestHandler):
         require(not origin or origin == expected_origin, 'Invalid request origin.',403)
         data = json.loads(raw)
         require(isinstance(data, dict), 'Invalid request.')
+        if route in ('/api/manage-catalog','/api/manage-gallery','/api/manage-variant','/api/manage-locations',
+                     '/api/request-status','/api/coupons','/api/fulfillment'):
+            db.execute('BEGIN IMMEDIATE')
+            user = self.user(db)
+            allowed = ('admin','driver') if route == '/api/fulfillment' else ('admin',)
+            require(user and user['role'] in allowed,'Staff sign-in required.',403)
         if route in ('/api/login', '/api/signup', '/api/access', '/api/password', '/api/profile'):
             store.accounts.limit(db, route + self.client_address[0], 100)
             if route in ('/api/access', '/api/login'):
@@ -1105,7 +1114,7 @@ class Handler(BaseHTTPRequestHandler):
                 require(row and hmac.compare_digest(digest, row['hash']), 'Incorrect email or password.', 401)
                 db.execute('DELETE FROM throttle WHERE bucket=?',(token_verifier(route + email),))
             if row['role'] in ('admin','driver'):
-                audit(db, {'email': email}, 'Staff sign in', row['id'])
+                db.execute("INSERT INTO staff_signins(actor,user_id) VALUES(?,?)",(email,row["id"]))
             sid = token()
             now = int(time.time())
             prune_expired_credentials(db, now)
@@ -1135,7 +1144,6 @@ class Handler(BaseHTTPRequestHandler):
         if route == '/api/manage-gallery':
             product_id = field(data, 'id')
             action = field(data, 'action')
-            db.execute('BEGIN IMMEDIATE')
             require(db.execute('SELECT 1 FROM products WHERE id=?', (product_id,)).fetchone(), 'Product not found.', 404)
             if action == 'remove':
                 db.execute('DELETE FROM gallery WHERE id=? AND product_id=?', (field(data, 'photo_id'), product_id))

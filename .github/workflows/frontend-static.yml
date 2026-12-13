@@ -1,4 +1,4 @@
-name: Storefront and mock Amazon MCF
+name: Storefront, commerce, CMS and mock Amazon MCF
 
 on:
   push:
@@ -34,10 +34,18 @@ jobs:
         run: |
           npm ci
           python -m pip install -r requirements.txt
+      - name: Check Python, types and dependencies
+        run: |
+          python -m pip install ruff==0.17.7 mypy==2.4.1 pip-audit==2.10.1
+          python -m pip check
+          ruff check server.py auth.py store cms mcf checks
+          mypy --explicit-package-bases --check-untyped-defs --ignore-missing-imports server.py auth.py store cms mcf checks
+          pip-audit -r requirements.txt
+          npm audit --audit-level=moderate
       - name: Validate JavaScript and CSS
         run: npm run check:static
       - name: Test payments, MCF, fulfilment and access controls offline
-        run: python -m unittest -v checks.mcf_checks checks.security_checks checks.cms_checks
+        run: python -m unittest -v checks.mcf_checks checks.security_checks checks.cms_checks checks.store_checks
       - name: Check SP-API contracts against pinned Amazon models
         run: |
           python -m pip install jsonschema==4.26.0

@@ -131,12 +131,12 @@ def consume(db, demo, data):
             )
         else:
             check(row["kind"] == "reset")
-        check(
-            db.execute(
-                "UPDATE users SET salt=?,hash=? WHERE email=? AND (hash IS NOT NULL OR id IN (SELECT user_id FROM recovered_customers))",
-                (salt, digest, email),
-            ).rowcount
-        )
+            check(
+                db.execute(
+                    "UPDATE users SET salt=?,hash=? WHERE email=? AND (hash IS NOT NULL OR id IN (SELECT user_id FROM recovered_customers))",
+                    (salt, digest, email),
+                ).rowcount
+            )
         db.execute(
             "DELETE FROM sessions WHERE user_id=(SELECT id FROM users WHERE email=?)",
             (email,),

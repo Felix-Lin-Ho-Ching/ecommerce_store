@@ -399,9 +399,9 @@ function showPrivacy() {
     are eligible for cleanup ${days(config.retention_days.support)} from submission, including open inquiries.
     Newsletter records are eligible ${days(config.retention_days.newsletter)} from signup, or from upgrade when an
     older record has no signup date. Cleanup runs periodically while the demo is running and again at startup.
-    Accounts, orders and other inquiry types stay in the active database until the operator removes them or resets
-    the demo. Backups are managed separately.
-  </p>` : '<p>Stripe hosts card entry and receives the receipt email at checkout.</p>';
+    You can delete a customer profile and its saved addresses. Order records, invoices and other inquiries
+    remain available for separate review. Backups are managed separately.
+  </p>` : '<p>Stripe hosts card entry and receives the receipt email at checkout. We use a mail provider for account links, order updates and confirmed subscriptions. Unsubscribe using a campaign link or delete your profile under Profile & privacy. Orders, invoices and support records are retained separately.</p>';
   show('Privacy in the preview', `<p>
     ${escape(siteName)} stores account emails, password hashes, order and delivery details, newsletter emails,
     and inquiry emails and messages in its local database. Staff can review inquiries.
@@ -642,22 +642,8 @@ async function loadCatalog() {
   if (document.querySelector('#admin-root, .shop-page')) return;
   try {
     await loadCatalog();
-    for (const action of ['confirm','unsubscribe']) {
-      if (location.hash.startsWith('#'+action+'=')) {
-        const link=location.hash.split('=')[1];
-        history.replaceState(null,'','/');
-        show('Newsletter',form('newsletter',hiddenAction(action)+'<input type="hidden" name="link" value="'+escape(link)+'">',
-          action==='confirm'?'I agree to receive promotional emails':'Unsubscribe'));
-        return;
-      }
-    }
-    if (location.hash.startsWith('#access=')) {
-      const link = location.hash.slice(8);
-      history.replaceState(null,'','/');
-      show('Set your password',form('password', '<input type="hidden" name="link" value="' + escape(link) + '">' +
-        input('New password · 12 or more characters','password','password','minlength="12" maxlength="128" autocomplete="new-password"'),'Confirm email and password'));
-      return;
-    }
+    window.addEventListener('hashchange', openEmailLink);
+    if (openEmailLink()) return;
     if (query.has('demo')) await demoPay(query.get('demo'));
     if (query.has('track')) await track(query.get('track'), true);
     if (query.has('cancel')) {
@@ -689,4 +675,24 @@ async function taskPage(data) {
   show('My tasks',(tasks.map(t => form('tasks','<input type="hidden" name="id" value="' + t.id +
     '"><p>' + escape(t.description) + '</p>','Mark complete')).join('') || '<p>No open tasks.</p>') +
     '<button class="secondary" data-view="staff">Staff portal</button>');
+}
+
+function openEmailLink() {
+  for (const action of ['confirm','unsubscribe']) {
+    if (location.hash.startsWith('#'+action+'=')) {
+      const link=location.hash.split('=')[1];
+      history.replaceState(null,'','/');
+      show('Newsletter',form('newsletter',hiddenAction(action)+'<input type="hidden" name="link" value="'+escape(link)+'">',
+        action==='confirm'?'I agree to receive promotional emails':'Unsubscribe'));
+      return true;
+    }
+  }
+  if (location.hash.startsWith('#access=')) {
+    const link = location.hash.slice(8);
+    history.replaceState(null,'','/');
+    show('Set your password',form('password', '<input type="hidden" name="link" value="' + escape(link) + '">' +
+      input('New password · 12 or more characters','password','password','minlength="12" maxlength="128" autocomplete="new-password"'),'Confirm email and password'));
+    return true;
+  }
+  return false;
 }

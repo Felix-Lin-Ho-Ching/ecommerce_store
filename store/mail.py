@@ -168,6 +168,11 @@ def compose(db, row, demo, base):
     if "challenge" in values:
         from .accounts import signed
 
+        if not db.execute(
+            "SELECT 1 FROM challenges WHERE id=? AND email=? AND expires>?",
+            (values["challenge"], row["recipient"], int(time.time())),
+        ).fetchone():
+            return None
         content += "\n\n" + base + "/#access=" + signed(db, demo, values["challenge"])
     msg.set_content(content)
     return msg

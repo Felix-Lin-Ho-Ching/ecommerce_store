@@ -1,0 +1,251 @@
+import { expect, test } from '@playwright/test';
+import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import { once } from 'node:events';
+
+const button = (page, name) => page.getByRole('button', { name, exact: true });
+const click = (page, name) => button(page, name).click();
+const fill = async (p, fields) => {
+  for (const [name, value] of Object.entries(fields))
+    await p.locator(`[name="${name}"]`).fill(value);
+};
+const open = async (p, name) =>
+  p
+    .locator('summary')
+    .getByText(name, { exact: true })
+    .or(p.locator('summary').filter({ hasText: new RegExp('^' + name + '$') }))
+    .first()
+    .click();
+async function send(page, scope, label) {
+  const [res] = await Promise.all([
+    page.waitForResponse(
+      (r) =>
+        r.url().includes('/api/operations/') && r.request().method() === 'POST'
+    ),
+    click(scope, label),
+  ]);
+  expect(res.status(), await res.text()).toBe(200);
+  await expect(page.locator('#toast')).toContainText('Changes saved');
+}
+test('desktop administrator and mobile customer complete a synthetic sale and return', async ({
+  browser,
+}) => {
+  test.setTimeout(90000);
+  const child = spawn('python', ['-u', '-m', 'checks.commerce_demo'], {
+    stdio: ['pipe', 'pipe', 'inherit'],
+  });
+  const lines = createInterface({ input: child.stdout })[
+    Symbol.asyncIterator
+  ]();
+  const baseURL = (await lines.next()).value;
+  expect(baseURL).toMatch(/^http:\/\/127\.0\.0\.1:/);
+  const admin = await browser.newPage({
+    baseURL,
+    viewport: { width: 1440, height: 960 },
+  });
+  const mobile = await browser.newPage({
+    baseURL,
+    viewport: { width: 390, height: 844 },
+    hasTouch: true,
+  });
+  const errors = [];
+  for (const p of [admin, mobile])
+    p.on('pageerror', (e) => errors.push(e.message));
+  admin.on('dialog', (d) => d.accept());
+  const modal = admin.getByRole('dialog');
+  const panel = mobile.getByRole('dialog');
+  const email = 'shopper@sample.test',
+    password = 'fictional example password';
+  const tab = async (name) => {
+    await click(admin.locator('#admin-nav'), name);
+    await expect(admin.locator('#admin-nav [aria-current]')).toHaveText(name);
+  };
+  try {
+    await admin.goto('/admin');
+    await fill(admin.locator('main'), {
+      email: 'dispatch@foamfield.test',
+      password: 'demo-dispatch',
+    });
+    await click(admin, 'Sign in');
+    await tab('Products');
+    await click(admin, 'Add product');
+    await fill(modal, {
+      name: 'Paper puzzle',
+      series: 'Sample',
+      price: '10.00',
+      feature: 'Foldable',
+      description: 'Original paper puzzle',
+    });
+    await modal.getByLabel('Category').selectOption('Puzzles');
+    const png = await admin.evaluate(() => {
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 360;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#202d50';
+      ctx.fillRect(0, 0, 360, 360);
+      ctx.fillStyle = '#ffa473';
+      ctx.fillRect(70, 70, 220, 220);
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(70, 70, 110, 110);
+      return canvas.toDataURL().split(',')[1];
+    });
+    await modal.locator('[type=file]').setInputFiles({
+      name: 'pattern.png',
+      mimeType: 'image/png',
+      buffer: Buffer.from(png, 'base64'),
+    });
+    const [created] = await Promise.all([
+      admin.waitForResponse(
+        (r) =>
+          r.url().endsWith('manage-catalog') && r.request().method() === 'POST'
+      ),
+      click(modal, 'Save product'),
+    ]);
+    const { id } = await created.json();
+    await expect(
+      admin.getByText('Paper puzzle', { exact: true })
+    ).toBeVisible();
+    await tab('Inventory');
+    const row = admin.getByRole('row').filter({ hasText: 'Paper puzzle' });
+    await click(row, 'Adjust stock');
+    await fill(modal, { change: '5', reason: 'Synthetic stock' });
+    await click(modal, 'Save variant');
+    await expect(row).toContainText('Low stock');
+    await tab('Tax & invoices');
+    await open(admin, 'Add jurisdiction');
+    const tax = admin.locator('[data-operation=add]');
+    await fill(tax, {
+      name: 'Sample zone',
+      low: '2000',
+      high: '2000',
+      bps: '1000',
+    });
+    await tax.locator('[name=mode]').selectOption('exclusive');
+    await send(admin, tax, 'Save rule');
+    await expect(admin.locator('main')).toContainText('Sample zone');
+    await tab('Financials');
+    await open(row, 'Edit cost');
+    await fill(row, { cents: '350' });
+    await send(admin, row, 'Save cost');
+    await expect(row).toContainText('$3.50');
+    await tab('Employees');
+    await open(admin, 'Invite employee');
+    const invite = admin.locator('[data-operation=invite]');
+    await fill(invite, {
+      email: 'staff@sample.test',
+      department: 'Distribution',
+      responsibility: 'Deliver parcels',
+    });
+    await send(admin, invite, 'Invite employee');
+    await expect(admin.locator('main')).toContainText('Invited');
+    await tab('Marketing');
+    await open(admin, 'Search and social metadata');
+    await open(admin, 'Paper puzzle');
+    const seo = admin.locator('form[data-operation=seo]:visible');
+    await fill(seo, { title: 'Paper craft', description: 'Original sample' });
+    await send(admin, seo, 'Save metadata');
+    await mobile.goto('/');
+    await click(mobile, 'Account');
+    await click(panel, 'Register by email');
+    await fill(panel, { email });
+    await click(panel, 'Send link');
+    await expect(panel).toContainText('Check your email');
+    child.stdin.write(email + '\n');
+    const url = (await lines.next()).value;
+    await mobile.goto(baseURL + url);
+    await fill(panel, { password });
+    await click(panel, 'Confirm email and password');
+    await fill(panel, { email, password });
+    await click(panel, 'Sign in');
+    await click(panel, 'Profile & privacy');
+    await fill(panel, { name: 'Sam Example' });
+    await click(panel, 'Save name');
+    await expect(panel.locator('[name=name]')).toHaveAttribute(
+      'value',
+      'Sam Example'
+    );
+    await fill(panel, {
+      street: '1 Sample St',
+      suburb: 'Example',
+      state: 'NSW',
+      postcode: '2000',
+    });
+    await click(panel, 'Save address');
+    await expect(panel).toContainText('1 Sample St');
+    await mobile.goto('/products/' + id);
+    await expect(mobile).toHaveTitle('Paper craft');
+    await click(mobile, 'Add to cart');
+    await expect(mobile.locator('main')).toContainText('Added to your cart.');
+    await mobile.goto('/cart');
+    await expect(mobile.locator('main')).toContainText('Paper puzzle');
+    await mobile.locator('[data-cart-change="1"]').click();
+    await mobile.goto('/checkout');
+    await click(mobile, 'Use 1 Sample St, Example');
+    await expect(mobile.locator('main [name=name]')).toHaveValue('Sam Example');
+    await click(mobile, 'Review order');
+    await expect(mobile.locator('#quote')).toContainText('$31.95');
+    await click(mobile, 'Continue to demo payment');
+    await click(mobile, 'Simulate decline');
+    await expect(mobile.locator('main')).toContainText('Test payment declined');
+    await click(mobile, 'Simulate payment');
+    await expect(mobile.locator('main')).toContainText('Order confirmed');
+    await expect(mobile.locator('main')).toContainText('Invoice');
+    await mobile
+      .locator('main')
+      .getByRole('link', { name: 'Track order', exact: true })
+      .click();
+    await expect(mobile.locator('main')).toContainText('Delivery timeline');
+    await tab('Payments');
+    await send(admin, admin, 'Reconcile');
+    await expect(admin.locator('tbody').first()).toContainText('mock');
+    await tab('Shipments');
+    await open(admin, 'Dispatch');
+    await fill(admin.locator('[data-operation=dispatch]'), {
+      carrier: 'Sample Post',
+      tracking: 'BOX-01',
+    });
+    await send(admin, admin, 'Dispatch');
+    await open(admin, 'Confirm delivery');
+    await send(admin, admin, 'Confirm delivery');
+    await expect(admin.locator('main')).toContainText('Delivered');
+    await mobile.reload();
+    await click(mobile.locator('main'), 'Request a return');
+    await fill(panel, { reason: 'Sample return' });
+    await click(panel, 'Submit request');
+    await expect(mobile.locator('main')).toContainText('Return requested');
+    await tab('Orders');
+    await click(admin, 'View order');
+    await admin.locator('[name=restock]').check();
+    await click(admin, 'Issue partial refund');
+    await expect(admin.locator('main')).toContainText('Refunded $11.00');
+    await click(admin, 'Confirm full refund');
+    await expect(admin.locator('main')).toContainText('Refunded $31.95');
+    await click(admin, 'Restock returned items');
+    await expect(admin.locator('main')).toContainText(
+      'Returned items restocked'
+    );
+    await tab('Email');
+    await expect(admin.locator('main')).toContainText('receipt');
+    await tab('Financials');
+    await expect(
+      admin.locator('.kpi').filter({ hasText: 'Estimated gross profit' })
+    ).toContainText('$0.00');
+    await expect(row.filter({ hasText: 'Edit cost' })).toContainText('$17.50');
+    await expect(admin.locator('#toast')).toBeEmpty();
+    await admin.screenshot({ path: 'work/financials.png', fullPage: true });
+    await mobile.reload();
+    await expect(mobile.locator('main')).toContainText('Credit note');
+    expect(
+      await mobile.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth
+      )
+    ).toBeTruthy();
+    expect(errors).toEqual([]);
+  } finally {
+    await admin.close();
+    await mobile.close();
+    const stopped = once(child, 'exit');
+    child.stdin.end();
+    await stopped;
+  }
+});

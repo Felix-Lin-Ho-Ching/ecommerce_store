@@ -222,7 +222,8 @@ async function refreshAdmin() {
       adminContent.innerHTML = heading('Store admin','Sign in with a dispatcher account.') +
         (config.demo && !config.restored_demo ? '<p>Demo account <strong>dispatch@foamfield.test</strong> / <strong>demo-dispatch</strong></p>' : '') +
         adminForm('login',input('Email','email','email','autocomplete="username"') +
-          input('Password','password','password','autocomplete="current-password"'),'Sign in');
+          input('Password','password','password','autocomplete="current-password"'),'Sign in') +
+        (config.restored_demo ? '' : '<button class="secondary" data-view="reset">Forgot password?</button>');
       return;
     }
     adminNav.innerHTML = [...tabs].map(([id,label]) => '<button data-tab="' + id + '"' +

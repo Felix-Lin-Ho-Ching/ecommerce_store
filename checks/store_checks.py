@@ -12,6 +12,12 @@ PASSWORD = "sample password 123!"
 
 
 class StoreChecks(StorefrontFixture):
+    @classmethod
+    def setUpClass(cls):
+        # Tests advance the queue explicitly, including provider failure scenarios.
+        cls.enterClassContext(patch.object(mail, "run", return_value=None))
+        super().setUpClass()
+
     def setUp(self):
         self.path = self.directory / (self._testMethodName + ".sqlite3")
         result = self.import_demo(self.path)
@@ -458,7 +464,7 @@ class StoreChecks(StorefrontFixture):
             ops.copy_database(backup, restored, "live", True)
         self.assertEqual(self.import_demo(self.path).returncode, 0)
         self.assertEqual(
-            self.db.execute("SELECT count(*) FROM store_migrations").fetchone()[0], 9
+            self.db.execute("SELECT count(*) FROM store_migrations").fetchone()[0], 10
         )
         self.assertEqual(self.db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
 
@@ -475,11 +481,271 @@ class StoreChecks(StorefrontFixture):
             self.assertEqual(result.returncode, 0, result.stderr)
         with closing(sqlite3.connect(path)) as db:
             self.assertEqual(
-                db.execute("SELECT count(*) FROM store_migrations").fetchone()[0], 9
+                db.execute("SELECT count(*) FROM store_migrations").fetchone()[0], 10
             )
             self.assertEqual(
                 db.execute("SELECT count(*) FROM subscriptions").fetchone()[0], 1
             )
             self.assertEqual(
                 db.execute("SELECT count(*) FROM consent").fetchone()[0], 0
+            )
+
+    def test_permissions_and_rate(self):
+        outsider = self.sign_in(EMAIL, PASSWORD, signup=True)
+        for key in self.app.store.ADMIN:
+            for method in (None, {"action": "save"}):
+                self.call("operations/" + key, method, outsider, 403)
+        self.call(
+            "operations/team",
+            {
+                "action": "invite",
+                "email": "wrong@outside.com",
+                "department": "Demo",
+                "responsibility": "Test",
+                "role": "admin",
+            },
+            self.admin,
+            400,
+        )
+        self.call(
+            "operations/marketing",
+            {"action": "seo", "path": "/", "title": "OK", "description": "<svg>"},
+            self.admin,
+            400,
+        )
+        for _ in range(15):
+            self.call("login", {"email": EMAIL, "password": "incorrect"}, status=401)
+        self.call("login", {"email": EMAIL, "password": PASSWORD}, status=429)
+
+    def test_recovery_and_smtp(self):
+        import os
+        from unittest.mock import Mock
+
+        from store import accounts
+
+        data = {
+            "action": "invite",
+            "email": EMAIL,
+            "department": "Care",
+            "role": "driver",
+            "responsibility": "Review",
+        }
+        self.ops("team", data)
+        oldlink = self.link()
+        uid = self.db.execute(
+            "SELECT id FROM users WHERE email=?", (EMAIL,)
+        ).fetchone()[0]
+        self.ops("team", {"action": "resend", "id": uid})
+        self.call("password", {"link": oldlink, "password": PASSWORD}, status=403)
+        sent = Mock()
+        mail.process(self.app.connect, True, "", sent)
+        sent.assert_not_called()
+        self.call("password", {"link": self.link(), "password": PASSWORD})
+        self.call("access", {"action": "reset", "email": EMAIL})
+        self.db.execute("UPDATE challenges SET expires=0")
+        self.db.commit()
+        self.call("password", {"link": self.link(), "password": PASSWORD}, status=403)
+        self.call("access", {"action": "reset", "email": EMAIL})
+        while mail.process(self.app.connect, True, "", sent):
+            pass
+        sent.assert_called_once()
+        link = sent.call_args.args[0].get_content().split("#access=")[1].strip()
+        self.call("password", {"link": link, "password": PASSWORD + "2"})
+        cookie = self.sign_in(EMAIL, PASSWORD + "2")
+        self.ops("team", data | {"id": uid, "role": "admin", "action": "edit"})
+        self.call("operations/team", cookie=cookie, status=403)
+        self.call("operations/team", cookie=self.sign_in(EMAIL, PASSWORD + "2"))
+        with (
+            patch.dict(
+                os.environ,
+                MAIL_HOST="mail.test",
+                MAIL_USER="sender",
+                MAIL_PASSWORD="fake",
+                MAIL_FROM="sender@fake.test",
+            ),
+            patch.object(mail.smtplib, "SMTP_SSL") as smtp,
+        ):
+            self.assertTrue(mail.configured())
+            mail.deliver(sent.call_args.args[0])
+            smtp.return_value.__enter__.return_value.send_message.assert_called_once()
+        self.assertNotIn(link, str(self.ops("mail")))
+        self.assertTrue(accounts.signed(self.db, True, "example"))
+
+    def test_failed_checkout_and_cancel(self):
+        import hmac
+        import time
+
+        order = self.order()
+        self.call("demo-pay", {"token": order["tracking"], "outcome": "decline"})
+        self.call("demo-pay", {"token": order["tracking"], "outcome": "cancel"})
+        self.call("demo-pay", {"token": order["tracking"]}, status=409)
+        order = self.order()
+        self.app.reserve_stock(self.db, order["id"], json.loads(order["items"]))
+        self.db.execute(
+            "UPDATE orders SET session='session' WHERE id=?", (order["id"],)
+        )
+        self.db.commit()
+        event = {
+            "type": "checkout.session.async_payment_failed",
+            "livemode": False,
+            "data": {
+                "object": {"id": "session", "metadata": {"order_id": order["id"]}}
+            },
+        }
+        stamp = str(int(time.time()))
+        sig = hmac.digest(
+            self.app.WEBHOOK_SECRET.encode(),
+            (stamp + "." + json.dumps(event)).encode(),
+            "sha256",
+        ).hex()
+        with (
+            patch.object(self.app, "DEMO", False),
+            patch.object(self.app, "STRIPE_KEY", "sk_test_fixture"),
+        ):
+            status = self.request(
+                "/api/stripe/webhook",
+                event,
+                headers={"Stripe-Signature": "t=" + stamp + ",v1=" + sig},
+            )[0]
+        self.assertEqual(status, 200)
+        self.assertEqual(
+            self.db.execute("SELECT stock FROM variants WHERE id='cube'").fetchone()[0],
+            9,
+        )
+        self.assertEqual(
+            self.db.execute(
+                "SELECT payment FROM orders WHERE id=?", (order["id"],)
+            ).fetchone()[0],
+            "failed",
+        )
+
+    def test_config_and_restart(self):
+        import secrets
+
+        settings = {
+            "DEMO_MODE": "0",
+            "PUBLIC_URL": "https://unit.test",
+            "ADMIN_EMAIL": "ops@sample.test",
+            "DRIVER_EMAIL": "driver@sample.test",
+            "ADMIN_PASSWORD": secrets.token_hex(16),
+            "DRIVER_PASSWORD": secrets.token_hex(16),
+            "MAIL_HOST": "smtp.test",
+            "MAIL_FROM": "sender@sample.test",
+            "MAIL_USER": "mock",
+            "MAIL_PASSWORD": "fake",
+            "ACCOUNT_SECRET": secrets.token_hex(32),
+            "STRIPE_SECRET_KEY": "sk_test_fixture",
+            "STRIPE_WEBHOOK_SECRET": "whsec_fixture",
+            "BACKUP_DIR": str(self.directory),
+            "INVOICE_ISSUER": "Example Store",
+        }
+        test_path = self.directory / "test-mode.sqlite3"
+        for _ in range(2):
+            result = self.import_demo(test_path, **settings)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        for override in [
+            {"PUBLIC_URL": "http://unit.test"},
+            {"ACCOUNT_SECRET": ""},
+            {"STRIPE_SECRET_KEY": "sk_live_fixture", "STRIPE_LIVE_AUTHORIZED": "1"},
+        ]:
+            result = self.import_demo(test_path, **(settings | override))
+            self.assertNotEqual(result.returncode, 0)
+            self.assertNotIn(settings["ACCOUNT_SECRET"], result.stderr)
+
+    def test_provider_partial_and_reconciliation(self):
+        order = self.paid()
+        oid = order["id"]
+        self.ops(
+            "parcels",
+            {"action": "dispatch", "id": oid, "carrier": "Sample", "tracking": "Q42"},
+        )
+        self.ops("parcels", {"action": "deliver", "id": oid})
+        self.call("return", {"token": order["tracking"], "reason": "Sample"})
+        data = {
+            "id": oid,
+            "action": "partial_refund",
+            "quantity": 1,
+            "line": 0,
+            "restock": True,
+            "balance": "0",
+        }
+        ref = {
+            "status": "succeeded",
+            "id": "re_fixture",
+            "currency": "aud",
+            "payment_intent": "demo_" + oid,
+            "amount": 1000,
+        }
+        with (
+            patch.object(self.app, "DEMO", False),
+            patch.object(self.app, "stripe", return_value=ref) as provider,
+        ):
+            self.call("fulfillment", data, self.admin)
+            self.call("fulfillment", data, self.admin, 409)
+            self.assertEqual(provider.call_count, 1)
+            self.assertEqual(provider.call_args.args[1]["amount"], 1000)
+            self.assertEqual(
+                self.db.execute(
+                    "SELECT stock FROM variants WHERE id='cube'"
+                ).fetchone()[0],
+                8,
+            )
+            provider.return_value = {
+                "id": "demo_" + oid,
+                "status": "succeeded",
+                "amount_received": 2995,
+                "currency": "aud",
+                "latest_charge": {
+                    "amount_refunded": 1000,
+                    "balance_transaction": {"currency": "aud", "fee": 120, "net": 2875},
+                },
+            }
+            self.ops("payments", {"id": oid, "action": "check"})
+            row = self.ops("payments")["orders"][0]
+            self.assertEqual(
+                (row["status"], row["fee"], row["net"]), ("matched", 120, 2875)
+            )
+            provider.return_value["latest_charge"]["amount_refunded"] = 0
+            self.ops("payments", {"id": oid, "action": "check"})
+            self.assertEqual(self.ops("payments")["orders"][0]["status"], "mismatch")
+
+    def test_admin_controls(self):
+        self.call("subscribe", {"email": EMAIL})
+        self.ops("marketing", {"action": "unsubscribe", "email": EMAIL})
+        self.assertEqual(self.ops("marketing")["subscribers"], [])
+        self.call("access", {"action": "verify", "email": EMAIL})
+        self.call("password", {"link": self.link(), "password": PASSWORD})
+        customer = self.sign_in(EMAIL, PASSWORD)
+        self.call(
+            "profile",
+            {
+                "action": "address",
+                "street": "A",
+                "suburb": "B",
+                "state": "ACT",
+                "postcode": "2600",
+            },
+            customer,
+        )
+        aid = self.call("profile", cookie=customer)["addresses"][0]["id"]
+        self.call("profile", {"action": "remove", "id": aid}, customer)
+        self.assertEqual(self.call("profile", cookie=customer)["addresses"], [])
+        self.ops("team", {"action": "disable", "id": self.ops("team")["self"]}, 409)
+        self.assertTrue(self.ops("team")["activity"])
+
+    def test_migration_rollback(self):
+        import sqlite3
+
+        from store import migrate
+
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.execute("CREATE TABLE instance_mode(mode)")
+            db.execute("CREATE TABLE employees(id)")
+            with self.assertRaises(sqlite3.OperationalError), db:
+                db.execute("BEGIN IMMEDIATE")
+                migrate(db)
+            self.assertIsNone(
+                db.execute(
+                    "SELECT name FROM sqlite_schema WHERE name='outbox'"
+                ).fetchone()
             )

@@ -44,7 +44,7 @@ def dashboard(db, user, demo, query):
     }
 
 
-def change(db, user, demo, data):
+def change(db, user, demo, data, *, legacy=False):
     oid = field(data, "id")
     order = db.execute(
         "SELECT * FROM orders WHERE method='parcel' AND id=? AND payment='paid'", (oid,)
@@ -59,7 +59,7 @@ def change(db, user, demo, data):
     state, event = EVENTS[action][1:]
     if action in ("dispatch", "correct"):
         carrier = field(data, "carrier", 200)
-        tracking = field(data, "tracking", 100, optional=data.get("_legacy") is True)
+        tracking = field(data, "tracking", 100, optional=legacy)
     else:
         last = db.execute(
             "SELECT carrier,tracking FROM parcel_events WHERE order_id=? ORDER BY id DESC LIMIT 1",

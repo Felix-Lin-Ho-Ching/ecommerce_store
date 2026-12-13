@@ -4,7 +4,18 @@ from . import accounts, finance, mail, marketing, ops, parcels, payments, tax, t
 from .common import Invalid as Invalid
 from .common import check
 
-MODULES = (mail, accounts, team, parcels, tax, payments, finance, marketing, ops)
+MIGRATIONS = (
+    mail.SCHEMA,
+    accounts.SCHEMA,
+    team.SCHEMA,
+    parcels.SCHEMA,
+    tax.SCHEMA,
+    payments.SCHEMA,
+    finance.SCHEMA,
+    marketing.SCHEMA,
+    ops.SCHEMA,
+    team.SIGNINS,
+)
 ADMIN = {
     "marketing": marketing,
     "finance": finance,
@@ -23,11 +34,11 @@ def migrate(db):
     version = db.execute(
         "SELECT coalesce(max(version),0) FROM store_migrations"
     ).fetchone()[0]
-    if version > len(MODULES):
+    if version > len(MIGRATIONS):
         raise RuntimeError("Database requires a newer storefront")
-    for index, module in enumerate(MODULES, 1):
+    for index, schema in enumerate(MIGRATIONS, 1):
         if index > version:
-            for statement in module.SCHEMA.split(";"):
+            for statement in schema.split(";"):
                 if statement.strip():
                     db.execute(statement)
             db.execute("INSERT INTO store_migrations(version) VALUES(?)", (index,))
@@ -40,6 +51,9 @@ def admin(db, user, demo, route, query, data=None, provider=None):
     module = ADMIN[name]
     if data is None:
         return module.dashboard(db, user, demo, query)
+    from .common import field
+
+    action = field(data, "action", 32, optional=True) or "save"
     target = (
         module.change(db, user, demo, data, provider)
         if module is payments
@@ -47,6 +61,6 @@ def admin(db, user, demo, route, query, data=None, provider=None):
     )
     db.execute(
         "INSERT INTO admin_audit(actor,action,target) VALUES (?,?,?)",
-        (user["email"], name + " " + str(data.get("action", "save"))[:40], str(target)),
+        (user["email"], name + " " + action, str(target)),
     )
     return {"ok": True}
