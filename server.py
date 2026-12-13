@@ -958,14 +958,17 @@ class Handler(BaseHTTPRequestHandler):
         if route == '/api/cms':
             action = data.get('action')
             if action == 'preview':
-                cms.review(db, data.get('document'))
-                return {'html': render_public_html(PUBLIC / 'index.html', 'preview', data['document']).decode()}
-            upload = cms.thumbnail(product_photo(data.get('photo'), transparent=True)) if action == 'upload' else None
+                document = cms.preview(db, data)
+                return {'html': render_public_html(PUBLIC / 'index.html', 'preview', document).decode()}
+            upload = None
+            if action in ('upload', 'replace'):
+                upload = cms.thumbnail(product_photo(data.get('photo'), transparent=True))
             db.execute('BEGIN IMMEDIATE')
             current = self.user(db)
             require(current and current['role'] == 'admin', 'Administrator sign-in required.', 403)
             target = cms.change(db, data, current['email'], DEMO, upload)
-            audit(db, current, 'CMS ' + action, target)
+            reference = f"{data['id']} -> {target}" if action == 'replace' else target
+            audit(db, current, 'CMS ' + action, reference)
             return cms.dashboard(db, DEMO) | {'target': int(target)}
         if route == '/api/mcf':
             db.execute('BEGIN IMMEDIATE')

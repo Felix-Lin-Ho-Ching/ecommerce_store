@@ -44,7 +44,7 @@ def fragment(section, index):
         mobile = section["mobileImage"]
         desktop = section["image"]
         source = (
-            f'<source media="(max-width: 660px)" srcset="{url(mobile)}" />'
+            f'<source media="(max-width: 660px)" srcset="{url(mobile)}" data-alt="{escape(mobile["alt"])}" />'
             if mobile
             else ""
         )

@@ -84,6 +84,7 @@ const storefrontEditor = (() => {
     tab,
     selected,
     device,
+    inspecting,
     dragging,
     resize,
     timer,
@@ -332,6 +333,11 @@ const storefrontEditor = (() => {
     );
   }
   function preview() {
+    const exit = inspecting
+      ? tool('tab:history', 'Back to version history', 'close')
+      : tab === 'preview'
+        ? tool('tab:home', 'Back to homepage', 'close')
+        : tool('tab:preview', 'Expand preview', 'expand');
     return `<section class="cms-preview">
       <div class="cms-row"><div class="cms-devices">${Object.entries(screens)
         .map(([key]) =>
@@ -344,11 +350,11 @@ const storefrontEditor = (() => {
         )
         .join('')}</div>
         <span class="cms-viewport">${cap(device)} · ${screens[device]} px</span>
-        ${tool('tab:' + (tab === 'preview' ? 'home' : 'preview'), tab === 'preview' ? 'Back to homepage' : 'Expand preview', tab === 'preview' ? 'close' : 'expand')}</div>
+        ${exit}</div>
       <div class="cms-stage">
         <iframe sandbox="allow-same-origin" title="Storefront preview" width="${screens[device]}"></iframe>
       </div>
-      <div class="cms-preview-note"><span></span>Private preview <span class="cms-preview-error" role="status"></span></div>
+      <div class="cms-preview-note"><span></span>Private preview${inspecting ? ' · Saved version ' + inspecting.id : ''} <span class="cms-preview-error" role="status"></span></div>
     </section>`;
   }
   function sizeFrame() {
@@ -365,13 +371,17 @@ const storefrontEditor = (() => {
     if (!frame) return;
     timer = setTimeout(async () => {
       try {
-        const { html } = await api('cms', { action: 'preview', document: doc });
+        const source = inspecting
+          ? { version: inspecting.id }
+          : { document: doc };
+        const { html } = await api('cms', { action: 'preview', ...source });
         if (id !== previewId) return;
         $('.cms-preview-error').textContent = '';
         const scroll = frame.contentWindow.scrollY;
         frame.onload = () => {
           if (id !== previewId) return;
           const content = frame.contentDocument;
+          syncBannerAlt(content);
           const grid = content.querySelector('#products');
           if (grid) grid.innerHTML = config.products.map(card).join('');
           const block = content.querySelector(`[data-block="${selected}"]`);
@@ -450,6 +460,9 @@ const storefrontEditor = (() => {
     const details = editing ? asset : {};
     const placement = action === 'upload' ? bindings[index] : null;
     const modal = $('dialog');
+    const replacement = asset?.usage.length
+      ? 'Saved versions keep the original file. The new image replaces matching placements in the working draft.'
+      : 'The original file has no saved uses and will be removed from the library.';
     const uses = asset?.usage
       .map((u) => {
         const status =
@@ -469,7 +482,7 @@ const storefrontEditor = (() => {
           ? `<details><summary>Usage references (${asset.usage.length})</summary><ul>${uses || '<li>No saved uses</li>'}</ul></details>`
           : `<label>Image file<input type="file" required accept="image/jpeg,image/png,image/webp" name="photo"></label>${hint('JPG, PNG or WebP · 5 MB maximum · 24 megapixels or less')}`
       }
-      ${asset && !editing ? hint('A new file replaces this image in the working draft. Saved versions keep the original.') : ''}
+      ${asset && !editing ? hint(replacement) : ''}
       <label>File name<input required maxlength="160" name="name" value="${escape(details.name)}"></label>
       <label>Alternative text<input maxlength="240" name="alt" value="${escape(details.alt)}"></label>
       <label>Rights status<select name="rights">${options(rights, details.rights || 'unverified')}</select></label>
@@ -488,18 +501,17 @@ const storefrontEditor = (() => {
       event.preventDefault();
       if (busy) return;
       const data = Object.fromEntries(new FormData(form));
-      if (
-        asset &&
-        !editing &&
-        !confirm('Replace working copies with the new image?')
-      )
-        return;
+      if (action === 'replace') {
+        if (!confirm('Replace this image? ' + replacement)) return;
+        data.id = asset.id;
+        data.confirm = true;
+      }
       const button = form.querySelector('button.solid');
       button.disabled = true;
       try {
         if (editing) data.id = asset.id;
         else data.photo = await encodePhoto(data.photo);
-        await change(editing ? 'metadata' : 'upload', data);
+        await change(editing ? 'metadata' : action, data);
         const updated = assetById(state.target);
         if (placement) setImage(placement, updated);
         if (asset)
@@ -507,7 +519,13 @@ const storefrontEditor = (() => {
             setImage(binding, updated);
         modal.close();
         draw();
-        toast(editing ? 'Media details saved.' : 'Image added to the library.');
+        toast(
+          editing
+            ? 'Media details saved.'
+            : action === 'replace'
+              ? 'Image replaced.'
+              : 'Image added to the library.'
+        );
       } catch (error) {
         form.querySelector('output').textContent = error.message;
       } finally {
@@ -517,6 +535,18 @@ const storefrontEditor = (() => {
     modal.showModal();
   }
   function versions() {
+    if (inspecting) {
+      return panel(
+        'Previewing version ' + inspecting.id,
+        hint(
+          inspecting.created +
+            ' UTC · ' +
+            inspecting.editor +
+            ' · Your working copy is unchanged.'
+        ),
+        `<div class="cms-actions">${btn('tab:history', 'Back to history')}${restoreButton(inspecting)}</div>`
+      );
+    }
     const rows = state.history
       .map(
         (v) =>
@@ -525,7 +555,7 @@ const storefrontEditor = (() => {
         ${v.id === state.applied ? '<span class="cms-pill applied">On demo</span>' : ''}
         ${v.id === state.draft ? '<span class="cms-pill">Current</span>' : ''}
         ${hint(v.created + ' UTC · ' + v.editor)}</div>
-        ${btn('restore:' + v.id, 'Restore', 'history', '', v.id === state.draft ? 'disabled' : '')}</li>`
+        <div class="cms-actions">${btn('inspect:' + v.id, 'Preview', 'preview', '', `aria-label="Preview version ${v.id}"`)}${restoreButton(v)}</div></li>`
       )
       .join('');
     return panel(
@@ -536,6 +566,15 @@ const storefrontEditor = (() => {
       btn('reset', 'Reset original design', '', 'danger')
     );
   }
+  function restoreButton(version) {
+    return btn(
+      'restore:' + version.id,
+      'Restore',
+      'history',
+      '',
+      version.id === state.draft ? 'disabled' : ''
+    );
+  }
   function status() {
     const changed = dirty();
     $('.cms-state').textContent = changed
@@ -544,9 +583,9 @@ const storefrontEditor = (() => {
         ? 'Applied · v' + state.applied
         : 'Draft · v' + state.draft;
     $('.cms-state').classList.toggle('changed', changed);
-    $('[data-cms="save"]').disabled = !changed;
+    $('[data-cms="save"]').disabled = !!inspecting || !changed;
     $('[data-cms="apply"]').disabled =
-      !state.demo || changed || state.draft === state.applied;
+      !!inspecting || !state.demo || changed || state.draft === state.applied;
   }
   function draw() {
     resize?.disconnect();
@@ -577,7 +616,7 @@ const storefrontEditor = (() => {
         )
         .join('')}</nav>
       <div class="cms-body ${split ? 'split' : ''}">${tools ? `<div class="cms-controls">${tools}</div>` : ''}
-        ${split || tab === 'preview' ? preview() : ''}</div>
+        ${split || tab === 'preview' || inspecting ? preview() : ''}</div>
       <dialog aria-label="Image settings"></dialog>`;
     status();
     if ($('iframe')) {
@@ -616,9 +655,13 @@ const storefrontEditor = (() => {
     try {
       switch (action) {
         case 'tab':
+          inspecting = null;
           tab = value;
           if (tab === 'banner')
             selected = sections.findIndex((s) => s.kind === 'banner');
+          break;
+        case 'inspect':
+          inspecting = state.history.find((v) => v.id === index);
           break;
         case 'device':
           device = value;
@@ -682,6 +725,7 @@ const storefrontEditor = (() => {
             action === 'save' ? { document: doc } : { confirm: true };
           if (action === 'restore') payload.version = index;
           await change(action, payload);
+          inspecting = null;
           doc = structuredClone(state.document);
           if (['restore', 'reset'].includes(action)) selected = 0;
           toast(
@@ -695,6 +739,8 @@ const storefrontEditor = (() => {
       draw();
       if (action === 'add')
         $('.cms-controls section:nth-child(2) input[type="text"]')?.focus();
+      else if (action === 'inspect')
+        $('.cms-actions [data-cms="tab:history"]').focus();
       else
         $(`[data-cms="${button.dataset.cms}"]`)?.focus({ preventScroll: true });
     } catch (error) {
@@ -742,6 +788,7 @@ const storefrontEditor = (() => {
     doc = structuredClone(data.document);
     selected = 0;
     device = 'desktop';
+    inspecting = null;
     tab = 'home';
     root.onclick = clicked;
     root.oninput = edited;
@@ -777,7 +824,7 @@ const storefrontEditor = (() => {
     previewId++;
     resize?.disconnect();
     root?.remove();
-    root = state = doc = null;
+    root = state = doc = inspecting = null;
   }
   window.addEventListener('beforeunload', (event) => {
     if (dirty() || busy) {

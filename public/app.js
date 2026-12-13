@@ -13,6 +13,19 @@ let cart = {};
 try { cart = JSON.parse(localStorage.getItem('foam-cart')) || {}; } catch {}
 let toastTimer;
 
+// A picture element swaps sources automatically but has only one alt attribute.
+function syncBannerAlt(doc) {
+  const source = doc.querySelector('.hero-photo source[data-alt]');
+  if (!source) return;
+  const image = source.parentElement.querySelector('img');
+  const desktopAlt = image.alt;
+  const mobile = doc.defaultView.matchMedia(source.media);
+  const update = () => { image.alt = mobile.matches ? source.dataset.alt : desktopAlt; };
+  mobile.addEventListener('change', update);
+  update();
+}
+syncBannerAlt(document);
+
 async function api(route, data) {
   const result = await fetch('/api/' + route, data === undefined ? {} : {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data)

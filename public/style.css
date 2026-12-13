@@ -283,7 +283,6 @@ body[data-site] .logo {
 .perk-row {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
-  text-align: center;
   padding: var(--space) 0;
   font-weight: 800;
   font-size: 13px;

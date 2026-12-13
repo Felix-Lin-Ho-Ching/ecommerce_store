@@ -145,7 +145,9 @@ test('admin composes, previews, saves, applies and restores a local design', asy
     await click(label);
     const modal = page.getByRole('dialog');
     await modal.locator('input[type=file]').setInputFiles(image);
-    await field('Alternative text').fill('Sunset over a pine forest');
+    await field('Alternative text').fill(
+      mobile ? 'Vertical view of the valley' : 'Sunset over a pine forest'
+    );
     await combo('Rights status').selectOption('demo');
     await field('Source or creator').fill('FOAMFIELD synthetic QA fixture');
     await field('Licence or permission record').fill(
@@ -162,6 +164,11 @@ test('admin composes, previews, saves, applies and restores a local design', asy
   await click('Storefront Editor');
   await expect(frame.locator('h1')).toContainText('GEAR UP.');
   await click('Hide Product collection');
+  await click('Benefits');
+  await combo('Text alignment').selectOption('right');
+  await expect(frame.locator('.perk-row')).toHaveCSS('text-align', 'right');
+  await combo('Text alignment').selectOption('center');
+  await expect(frame.locator('.perk-row')).toHaveCSS('text-align', 'center');
   await click('Banners');
   await upload('Upload desktop image');
   await upload('Upload mobile image', true);
@@ -238,6 +245,10 @@ test('admin composes, previews, saves, applies and restores a local design', asy
     'data-site',
     'Field Days'
   );
+  await expect(frame.locator('.hero-photo img')).toHaveAttribute(
+    'alt',
+    'Vertical view of the valley'
+  );
   await snap('mobile');
   await click('Desktop');
   await expect
@@ -286,6 +297,16 @@ test('admin composes, previews, saves, applies and restores a local design', asy
     });
     await visitor.screenshot({ path: 'docs/cms-storefront.png' });
   }
+  await visitor.setViewportSize({ width: 390, height: 800 });
+  await expect(visitor.locator('.hero-photo img')).toHaveAttribute(
+    'alt',
+    'Vertical view of the valley'
+  );
+  await visitor.setViewportSize({ width: 1440, height: 1000 });
+  await expect(visitor.locator('.hero-photo img')).toHaveAttribute(
+    'alt',
+    'Sunset over a pine forest'
+  );
   await visitor.getByRole('link', { name: 'Shop', exact: true }).click();
   await expect(visitor).toHaveTitle(/Field Days$/);
   await expect(visitor.locator('header')).toHaveCSS(
@@ -305,12 +326,30 @@ test('admin composes, previews, saves, applies and restores a local design', asy
   await upload('Replace');
   await click('Save draft');
   await expect(page.locator('.cms-state')).toHaveText('Draft · v4');
+  await click('Banners');
+  await field('Heading').fill('Unsaved working title');
   await click('Version History');
-  await page
-    .locator('.cms-history li')
-    .filter({ hasText: 'v2 · Draft' })
-    .getByRole('button')
-    .click();
+  await click('Preview version 2');
+  await expect(frame.locator('h1')).toContainText('GET OUT.');
+  await expect(button('Apply to demo')).toBeDisabled();
+  await expect(button('Save draft')).toBeDisabled();
+  await click('Mobile');
+  await expect(frame.locator('.hero-photo img')).toHaveAttribute(
+    'alt',
+    'Vertical view of the valley'
+  );
+  await click('Desktop');
+  await expect(frame.locator('.hero-photo img')).toHaveAttribute(
+    'alt',
+    'Sunset over a pine forest'
+  );
+  await snap('version-preview');
+  await click('Back to history');
+  await click('Banners');
+  await expect(field('Heading')).toHaveValue('Unsaved working title');
+  await click('Version History');
+  await click('Preview version 2');
+  await click('Restore');
   await expect(page.locator('.cms-state')).toHaveText('Draft · v5');
   await click('Reset original design');
   await expect(page.locator('.cms-state')).toHaveText('Draft · v6');

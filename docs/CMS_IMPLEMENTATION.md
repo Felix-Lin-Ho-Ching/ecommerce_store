@@ -11,12 +11,12 @@ Follow the [local setup](../README.md#preview), use a private demo database and 
 | View | What to do |
 | --- | --- |
 | [Homepage](cms-editor.png) | Select a section to edit its text. Add up to 20 information sections with an optional image and text alignment. Use the eye to hide a section, drag the row or activate the arrow buttons with Enter or Space. Built-in sections can be hidden. Custom sections can also be removed. **Restore default homepage** resets the working sections, including the banner, and keeps the branding. |
-| [Banners](cms-banner.png) | Choose or upload a desktop image and an optional mobile crop. Edit the eyebrow, heading, accent line and description. Set the focal point, fit, zoom, overlay and opacity. The minimum height is specific to the device. Zero lets the text determine the height. |
+| [Banners](cms-banner.png) | Choose or upload a desktop image and an optional mobile crop. The alternative text follows the selected image as the viewport changes. Edit the eyebrow, heading, accent line and description. Set the focal point, fit, zoom, overlay and opacity. The minimum height is specific to the device. Zero lets the text determine the height. |
 | [Branding](cms-branding.png) | Edit the website name, logo, favicon, colour palette, header height, footer alignment, typefaces, body size, radius and spacing. The admin shell keeps its own styling. |
 | [Layout](cms-layout.png) | Choose a section and device, then adjust width, vertical margin, padding and the columns available for that component. A padding value of `-1` preserves the original spacing. Background and visibility apply across devices. |
 | [Media Library](cms-library.png) | Search names, alternative text, source and licence records. **Details** shows usage by version and placement. **Replace** uploads a new file and changes matching placements in the working copy. |
 | [Preview](cms-mobile.png) | Inspect the unsaved design at 1440, 768 and 390 CSS pixels. The preview is scaled to fit the available space. The tablet rules cover widths above 660 through 950 pixels. At 660 pixels or below the mobile image takes precedence. |
-| [Version History](cms-history.png) | Review timestamp, editor, source and applied status. Restore any earlier version or reset the original design. Either action creates a new draft. |
+| [Version History](cms-history.png) | Review timestamp, editor, source and applied status. Choose [Preview](cms-version-preview.png) on a row to inspect the saved design at any of the three widths. **Back to history** preserves unsaved edits. Restoring or resetting creates a new draft. |
 
 **Save draft** records the working copy. It is shared by administrators. The **Apply to demo** button becomes available for a saved draft in demo mode. Review the design, confirm the change and open the [applied storefront](cms-storefront.png) in a separate browser session. The confirming administrator can also be the author. There is no separate reviewer role.
 
@@ -40,7 +40,8 @@ To roll back a visible design, restore a previous version, review the new draft 
 
 ## Rendering and access
 
-- `GET /api/cms` returns the admin editor state. JSON posts to the same route support `preview`, `save`, `apply`, `restore`, `reset`, `upload`, `metadata` and `delete`. Writes require the current revision. Apply, restore, reset and delete also require an explicit confirmation flag. The server checks browser request origin and fetch metadata, and returns non-cacheable responses.
+- `GET /api/cms` returns the admin editor state. JSON posts to the same route support `preview`, `save`, `apply`, `restore`, `reset`, `upload`, `replace`, `metadata` and `delete`. Writes require the current revision. Apply, restore, reset, replace and delete also require an explicit confirmation flag. The server checks browser request origin and fetch metadata, and returns non-cacheable responses.
+- Preview accepts either a working `document` or a saved `version` ID. Inspecting a saved design leaves the revision, draft and applied version unchanged. The preview shows the selected layout and content with the current public catalogue.
 - [Validation](../cms/content.py) restricts document fields, component counts, plain text, image IDs, font names, colours, numeric ranges and layout choices. [Rendering](../cms/render.py) escapes copy and substitutes it into [fixed HTML templates](../templates/home). Typed settings produce shared CSS variables and responsive rules in a nonce-authorised stylesheet. There is no free-form HTML, CSS, JavaScript or remote asset URL input.
 - The [editor](../public/cms.js) sends unsaved state for validation and rendering without storing a version. Its preview is an inert sandboxed frame with no script or form privileges. Public routes read only the applied snapshot in demo mode. Live mode retains the original storefront and rejects application. A query parameter cannot select a draft.
 - `/cms-media/<id>.webp` serves only visible applied demo images to visitors. Unused, hidden-only, historical-only and draft-only files require admin access. The `-thumb.webp` variant is private. Neither the library metadata nor the version list is embedded in public HTML.
@@ -50,6 +51,8 @@ To roll back a visible design, restore a previous version, review the new draft 
 JPEG, PNG and WebP uploads use the existing 5 MiB and 24 megapixel checks. Animated CMS files are rejected. Pillow applies orientation, resizes within 1200 × 1200, preserves transparency and re-encodes a clean WebP. Thumbnails fit within 360 × 240. The library reports the stored dimensions and byte size. Original files and embedded metadata are discarded.
 
 Library changes persist immediately. Each saved design keeps its image IDs and alternative text. Replacing an image or editing its text in the working copy requires saving and applying the design to change what visitors see. Only files with no saved references can be permanently deleted.
+
+**Replace** assigns a fresh media ID and requires a new rights assessment. After confirmation, an unused original is removed in the transaction that stores the new image and audits both IDs. If any saved version uses the original, the library keeps it so that historical previews and restores continue to work. A failed replacement leaves the original intact.
 
 Uploads default to **Unverified** and cannot appear in a newly applied visible placement until an administrator records the source and permission basis. A rights label records the administrator's assessment. It grants no commercial permission. Remove an image from the applied design before changing it back to unverified. The [13 bundled WebPs](ASSET_LICENSING_REGISTER.md) remain outside the upload library and still lack commercial clearance.
 
@@ -67,13 +70,13 @@ mypy --explicit-package-bases --check-untyped-defs --ignore-missing-imports cms 
 npm run build
 ```
 
-The [integration tests](../checks/cms_checks.py) use temporary databases and synthetic images. They exercise migration and restart, administrator and origin checks, input rejection, hidden media, rights, draft isolation, restoration, stale revisions and rollback on audit failure. The [Chromium test](../checks/cms.spec.mjs) uses a separate temporary server on port 4319. It tests the editor, three preview widths, an anonymous visitor, keyboard and drag reordering, media editing, reset and overflow at 768 and 320 pixels. Set `CMS_SCREENSHOTS=1` when running the CMS browser project to regenerate the eight PNGs in this directory.
+The [integration tests](../checks/cms_checks.py) use temporary databases and synthetic images. They exercise migration and restart, administrator and origin checks, input rejection, hidden media, rights, replacement, draft isolation, historical preview, restoration, stale revisions and rollback on audit failure. The [Chromium test](../checks/cms.spec.mjs) uses a separate temporary server on port 4319. It tests the editor, three preview widths, an anonymous visitor, keyboard and drag reordering, responsive alternative text, media editing, reset and overflow at 768 and 320 pixels. Set `CMS_SCREENSHOTS=1` when running the CMS browser project to regenerate the nine PNGs in this directory.
 
 ### Local results on 13 December 2026
 
 | Check | Result |
 | --- | --- |
-| Python integration and regression suites | 63 passed, including 8 CMS tests |
+| Python integration and regression suites | 66 passed, including 11 CMS tests |
 | Playwright and served HTML | 74 passed, including the Chromium editor workflow and storefront regressions across Chromium, Firefox and WebKit |
 | Static checks | Four JavaScript files passed syntax checks and four stylesheets passed Stylelint. Ruff passed on the changed Python files. The branch still has two import-order findings in the unrelated demo recovery scripts. |
 | Type and dependency checks | mypy passed on 21 Python files. pip reported no broken requirements. |

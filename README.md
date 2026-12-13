@@ -123,9 +123,9 @@ Discounts creates percentage codes for mock checkout. Overview reports order tot
 In the local demo, sign in as an administrator and open **Storefront Editor** or go to `/admin?section=editor`. The first startup adds the CMS tables and records the original design as version 1. Back up an existing private demo database before upgrading.
 
 1. Edit **Homepage**, **Banners** and **Branding**. In **Layout**, drag a section or use its up and down buttons. Switch devices to change spacing and columns for each screen size.
-2. Add cleared images in **Media Library**. Record the source, permission and alternative text. Unverified uploads stay private. Library edits save immediately. Save the draft to retain changes to image placements.
+2. Add cleared images in **Media Library**. Record the source, permission and alternative text for each upload. Unverified uploads stay private. Library edits save immediately. Replacing an image preserves the originals used by saved versions. Save the draft to retain changes to image placements.
 3. Check **Preview**, then choose **Save draft**. Visitors see the last applied design until an administrator confirms **Apply to demo**.
-4. In **Version History**, restore a saved design or reset to the original. Both create a draft for review.
+4. In **Version History**, [preview a saved design](docs/cms-version-preview.png) on any device size while keeping unsaved edits. Choose **Restore** or **Reset original design** to create a new draft for review.
 
 See the [implementation guide and screenshots](docs/CMS_IMPLEMENTATION.md) for migration behaviour, permissions, media limits and verification. Applying a design is restricted to demo mode. The [bundled image rights](docs/ASSET_LICENSING_REGISTER.md) remain unresolved.
 

@@ -58,6 +58,19 @@ def review(db, doc, *, applying=False):
             )
 
 
+def preview(db, data):
+    """Look up a saved snapshot without changing the shared draft or revision."""
+    source = "version" if "version" in data else "document"
+    check(
+        data.keys() - {"revision"} == {"action", source},
+        "Select a single preview source.",
+    )
+    if source == "version":
+        return read(db, data[source])
+    review(db, data[source])
+    return data[source]
+
+
 def version(db, doc, action, actor, source=None):
     review(db, doc, applying=action == "Applied")
     ident = db.execute(
@@ -147,7 +160,12 @@ def change_media(db, data, actor, upload):
         )
         return ident
     fields = ("name", "alt", "rights", "provenance", "licence")
-    keys(data, ("action", "revision", *fields, "photo" if upload else "id"))
+    parameters = {
+        "upload": ("photo",),
+        "replace": ("id", "confirm", "photo"),
+        "metadata": ("id",),
+    }
+    keys(data, ("action", "revision", *fields, *parameters[action]))
     plain(data["name"], 160, True)
     plain(data["alt"], 240)
     check(
@@ -157,7 +175,23 @@ def change_media(db, data, actor, upload):
     for key in ("provenance", "licence"):
         plain(data[key], 500, data["rights"] != "unverified")
     metadata = tuple(data[key] for key in fields)
-    if upload:
+    if action == "replace":
+        ident = number(data["id"])
+        check(data["confirm"] is True, "Confirm replacement.")
+        check(
+            db.execute("SELECT 1 FROM cms_media WHERE id=?", (ident,)).fetchone(),
+            "Image not found.",
+            404,
+        )
+        # Never reuse a URL or change bytes belonging to any version. Removing an
+        # unused original and inserting its successor share the audit transaction.
+        db.execute(
+            """DELETE FROM cms_media WHERE id=?
+                      AND NOT EXISTS (SELECT 1 FROM cms_usage WHERE media=?)""",
+            (ident, ident),
+        )
+    if action in ("upload", "replace"):
+        check(upload, "Upload a valid image.")
         return db.execute(
             """INSERT INTO cms_media
             (name,alt,rights,provenance,licence,width,height,photo,thumb,uploader)
@@ -191,7 +225,7 @@ def change(db, data, actor, demo, upload=None):
         409,
     )
     action = data.get("action")
-    if action in ("upload", "metadata", "delete"):
+    if action in ("upload", "replace", "metadata", "delete"):
         target = change_media(db, data, actor, upload)
     else:
         check(action in ("save", "restore", "apply", "reset"), "Unknown editor action.")

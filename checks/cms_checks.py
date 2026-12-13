@@ -97,8 +97,10 @@ class CMSChecks(StorefrontFixture):
             for data in (
                 None,
                 {"action": "preview"},
+                {"action": "preview", "version": 1},
                 {"action": "save"},
                 {"action": "upload"},
+                {"action": "replace"},
                 {"action": "apply"},
             ):
                 status, _, body = self.request("/api/cms", data, cookie=cookie)
@@ -193,6 +195,24 @@ class CMSChecks(StorefrontFixture):
             self.assertIn("--radius:12px", html)
         self.assertNotIn("Garden", self.page("/admin"))
 
+    def test_historical_preview_is_read_only_and_private(self):
+        self.doc["sections"][0]["heading"] = "Earlier private title"
+        self.post("save", document=self.doc)
+        saved = self.state["draft"]
+        self.post("reset", confirm=True)
+        before = self.get()
+        html = self.post("preview", version=saved)["html"]
+        self.assertIn("Earlier private title", html)
+        self.assertNotIn("<script", html)
+        self.assertNotIn("Earlier private title", self.page(f"/?version={saved}"))
+        self.post("preview", 400, version=saved, document=self.doc)
+        self.post("preview", 404, version=999)
+        self.assertEqual(self.get(), before)
+        with closing(self.app.connect()) as db:
+            self.assertEqual(
+                db.execute("SELECT count(*) FROM admin_audit").fetchone()[0], 2
+            )
+
     def test_version_restore_conflicts_and_rollback(self):
         self.doc["sections"][0]["heading"] = "Published fixture"
         self.post("save", document=self.doc)
@@ -275,6 +295,58 @@ class CMSChecks(StorefrontFixture):
         self.post("delete", id=2, confirm=True)
         self.assertEqual(self.request("/cms-media/2.webp", cookie=self.admin)[0], 404)
         self.assertEqual(len(self.state["media"]), 1)
+
+    def test_replace_unused_image_is_atomic_and_requires_confirmation(self):
+        self.post("upload", photo=fixture(), **META)
+        before = self.get()
+        replacement = META | {"photo": fixture(), "id": 1, "name": "New circle.png"}
+        self.post("replace", 400, confirm=False, **replacement)
+        self.post("replace", 400, confirm=True, **(replacement | {"photo": "invalid"}))
+        self.post("replace", 404, confirm=True, **(replacement | {"id": 2}))
+        with patch.object(
+            self.app, "audit", side_effect=self.app.Failure("Rollback", 409)
+        ):
+            self.post("replace", 409, confirm=True, **replacement)
+        self.assertEqual(self.get(), before)
+        self.post("replace", confirm=True, **replacement)
+        self.assertEqual([m["name"] for m in self.state["media"]], ["New circle.png"])
+        self.assertEqual(self.request("/cms-media/1.webp", cookie=self.admin)[0], 404)
+        self.assertEqual(self.request("/cms-media/2.webp")[0], 404)
+        with closing(self.app.connect()) as db:
+            row = db.execute(
+                "SELECT action,target FROM admin_audit ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+            self.assertEqual(tuple(row), ("CMS replace", "1 -> 2"))
+
+    def test_replacing_saved_image_preserves_versions_and_rights(self):
+        self.post("upload", photo=fixture(), **META)
+        self.doc["sections"][0]["image"] = {"id": 1, "alt": "Original circle"}
+        self.post("save", document=self.doc)
+        self.post("apply", confirm=True)
+        original = self.state["applied"]
+        self.post(
+            "replace",
+            id=1,
+            confirm=True,
+            photo=fixture(),
+            **(META | {"rights": "unverified"}),
+        )
+        self.assertEqual([m["id"] for m in self.state["media"]], [2, 1])
+        self.assertEqual(self.request("/cms-media/1.webp")[0], 200)
+        self.assertEqual(self.request("/cms-media/2.webp")[0], 404)
+        self.doc["sections"][0]["image"] = {"id": 2, "alt": "New circle"}
+        self.post("save", document=self.doc)
+        self.post("apply", 409, confirm=True)
+        self.post("metadata", id=2, **META)
+        self.post("apply", confirm=True)
+        self.assertIn("New circle", self.page())
+        self.assertEqual(self.request("/cms-media/1.webp")[0], 404)
+        self.assertIn("Original circle", self.post("preview", version=original)["html"])
+        self.post("restore", version=original, confirm=True)
+        self.post("apply", confirm=True)
+        self.assertIn("Original circle", self.page())
+        self.assertEqual(self.request("/cms-media/1.webp")[0], 200)
+        self.assertEqual(self.request("/cms-media/2.webp")[0], 404)
 
     def test_reject_oversized_and_animated_images(self):
         # Tiny compressed payloads exercise the independent decoded pixel and frame limits.

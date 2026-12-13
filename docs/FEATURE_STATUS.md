@@ -4,7 +4,7 @@ Reviewed on 13 December 2026 for `dev/frontend-maintenance`. The [demo acceptanc
 
 ## Module 02 · Storefront Editor
 
-**Implemented and tested in the local demo.** Administrators can edit homepage content and the responsive banner, manage design tokens and section layouts, and maintain an image library with provenance and usage records. Saving and restoring create private versions. An administrator confirms each application to the demo. The CMS cannot publish to a live store.
+**Implemented and tested in the local demo.** Administrators can edit homepage content and the responsive banner, manage design tokens and section layouts, and maintain an image library with provenance and usage records. Each banner image has its own alternative text. Replacements preserve images used in saved versions. Administrators can [inspect an earlier version](cms-version-preview.png) without changing the working copy. Saving and restoring create private versions. An administrator confirms each application to the demo. The CMS cannot publish to a live store.
 
 The [implementation guide](CMS_IMPLEMENTATION.md) includes screenshots, migration details and test commands. [HTTP integration tests](../checks/cms_checks.py) cover access, draft isolation, validation, media, audit and rollback. The [Chromium workflow](../checks/cms.spec.mjs) checks responsive previews, keyboard and pointer reordering, the applied storefront and recovery. Uploaded images require documented permission for demo use. The CMS does not establish commercial clearance for any assets.
 
