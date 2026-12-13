@@ -45,7 +45,7 @@ jobs:
       - name: Validate JavaScript and CSS
         run: npm run check:static
       - name: Test payments, MCF, fulfilment and access controls offline
-        run: python -m unittest -v checks.mcf_checks checks.security_checks checks.cms_checks checks.store_checks
+        run: python -m unittest -v checks.mcf_checks checks.security_checks checks.cms_checks checks.publishing_checks checks.store_checks
       - name: Check SP-API contracts against pinned Amazon models
         run: |
           python -m pip install jsonschema==4.26.0

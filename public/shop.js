@@ -1,31 +1,24 @@
-const page = document.querySelector('.shop-page');
+const storefrontPage = document.querySelector('.shop-page');
+const page = storefrontPage.querySelector('#commerce') || storefrontPage;
+const templateTitle = storefrontPage.dataset.title;
 const route = location.pathname;
 const orderToken = query.get('token') || '';
-const titles = {'/collections':'Shop Nerf toys','/cart':'Your cart','/checkout':'Checkout','/confirmation':'Order confirmation','/tracking':'Order tracking'};
+const titles = {'/collections':templateTitle || 'Shop','/cart':templateTitle || 'Your cart','/checkout':'Checkout','/confirmation':'Order confirmation','/tracking':'Order tracking'};
 if (titles[route] && !document.querySelector('link[rel="canonical"]')) document.title = titles[route] + ' | ' + siteName;
-const crumb = (label = 'Shop') => '<p class="crumb"><a href="/">Home</a> / ' + escape(label) + '</p>';
 const priceRow = (label, cents) => '<div class="price-row"><span>' + escape(label) + '</span><strong>' + money(cents) + '</strong></div>';
-const routeForm = (type, controls, label) => '<form method="post" class="panel-form" data-route-form="' + type + '">' +
-  controls + '<button class="button">' + label + '</button><output class="error" role="status"></output></form>';
-
 function collection() {
   page.innerHTML = crumb() + `
-    <h1>Shop Nerf toys</h1>
+    <h1>${escape(titles[route])}</h1>
     <div class="shop-filters">
       <label>
         Search
-        <input id="collection-search" class="field" type="search" placeholder="Toy or gear">
+        <input id="collection-search" class="field" type="search" placeholder="Product name">
       </label>
       <label>
         Category
         <select class="field" id="category">
-          <option value="">All gear</option>
-          <option>Blasters</option>
-          <option>Darts &amp; Gear</option>
-          <option>Puzzles</option>
-          <option>Building Sets</option>
-          <option>Plush Toys</option>
-          <option>Board Games</option>
+          <option value="">All categories</option>
+          ${[...new Set(products.map(item => item.category))].map(name => '<option>' + escape(name) + '</option>').join('')}
         </select>
       </label>
       <label>
@@ -84,28 +77,13 @@ function collection() {
 }
 function productPage(id) {
   const item = products.find(product => product.id === id);
-  if (!item) return '<h1>Product unavailable</h1><a class="button" href="/collections">Browse available toys</a>';
-  const gallery = [{url:item.image,label:'Product photo'},...(item.gallery || [])];
+  if (!item) return '<h1>Product unavailable</h1><a class="button" href="/collections">Browse available products</a>';
   if (!document.querySelector('link[rel="canonical"]')) document.title = item.name + ' | ' + siteName;
-  return crumb(item.category) + '<div class="shop-columns product-columns"><section class="shop-box" aria-label="Product gallery">' +
-    '<img class="shop-photo" id="main-photo" src="' + escape(item.image) + '" alt="' + escape(item.name) + '">' +
-    '<div class="gallery-buttons">' + gallery.map((photo,index) => '<button type="button" data-photo="' + escape(photo.url) +
-      '" data-caption="' + escape(item.name + ' — ' + photo.label) + '" aria-label="' + escape(photo.label) +
-      '" aria-pressed="' + (index === 0) + '"><img src="' + escape(photo.url) + '" alt=""></button>').join('') + '</div></section>' +
-    '<section class="shop-box"><p class="eyebrow">' + escape(item.series) + '</p><h1>' + escape(item.name) + '</h1><p>' +
-    escape(item.description) + '</p><p>' + escape(item.feature) + '</p>' +
-    (item.variants.some(variant => variant.stock > 0) ? routeForm('add',
-      '<label>Option<select class="field" name="variant">' + offers(item).map(variant => '<option value="' +
-      escape(variant.id) + '"' + (variant.stock ? '' : ' disabled') + '>' + escape(variant.label) + ' · ' +
-      money(variant.price) + ' · ' + (variant.stock ? variant.stock + ' available' : 'Sold out') + '</option>').join('') +
-      '</select></label>', 'Add to cart') : '<p>Sold out</p>') +
-    '<p><a href="/cart">View cart →</a></p><p>' + (item.variants.some(variant => variant.mcf) ?
-      'Amazon Standard is available for eligible options. Review your delivery fee and dates at checkout.' :
-      'Australian parcel delivery. Local employee delivery depends on your postcode.') + '</p></section></div>';
+  return productDetail(item);
 }
 function cartPage() {
   const lines = cartLines();
-  page.innerHTML = crumb('Cart') + '<h1>Your cart</h1>' + (query.has('cancel') ? '<p class="demo-note">Checkout cancelled. Your cart is saved.</p>' : '') +
+  page.innerHTML = crumb('Cart') + '<h1>' + escape(titles[route]) + '</h1>' + (query.has('cancel') ? '<p class="demo-note">Checkout cancelled. Your cart is saved.</p>' : '') +
     (lines.length ? '<div class="shop-columns"><section class="shop-box" aria-label="Cart items">' + lines.map(item =>
       '<div class="shop-cart-item"><div><strong>' + escape(item.name) + '</strong><p>' + money(item.price) +
       ' each · ' + item.stock + ' available</p></div><div class="row"><button class="secondary" data-cart-change="-1" data-id="' +

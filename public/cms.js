@@ -6,6 +6,11 @@ const storefrontEditor = (() => {
     banner: 'Banners',
     brand: 'Branding',
     layout: 'Layout',
+    header: 'Header and Navigation',
+    announcement: 'Announcement Bar',
+    footer: 'Footer',
+    pages: 'Pages',
+    templates: 'Page Templates',
     media: 'Media Library',
     preview: 'Preview',
     history: 'Version History',
@@ -30,6 +35,11 @@ const storefrontEditor = (() => {
     banner: 'M3 4h18v16H3z M3 16l6-6 5 5 3-3 4 4 M16 8h1',
     brand:
       'M12 3a9 9 0 1 0 0 18c2 0 3-1 2-3s0-4 3-4h2c5 0 2-11-7-11 M7 11v.5 M10 7v.5 M15 7v.5 M18 10v.5',
+    header: 'M3 6h18M3 12h18M3 18h18',
+    announcement: 'M4 9h5l11-5v16L9 15H4z M8 15l2 6',
+    footer: 'M3 4h18v16H3z M3 14h18',
+    pages: 'M7 3h10l4 4v12H7z M3 7v15h13',
+    templates: 'M3 3h8v8H3z M14 3h7v8h-7z M3 14h18v7H3z',
     layout: 'M3 3h18v18H3z M3 10h18 M10 10v11',
     media: 'M3 7h7l2-3h5l2 3h2v13H3z M16 13a4 4 0 1 1-8 0 4 4 0 1 1 8 0',
     preview: 'M2 12Q12-3 22 12 12 27 2 12 M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
@@ -91,7 +101,18 @@ const storefrontEditor = (() => {
     previewId = 0,
     busy = false;
   const $ = (selector) => root.querySelector(selector);
-  const current = () => doc.sections[selected];
+  let region = 'home',
+    review = null,
+    historicalView = 'home',
+    listDrag;
+  const lists = [];
+  const owner = () =>
+    region === 'home'
+      ? doc
+      : doc.templates[region] ||
+        doc.pages.find((p) => 'page:' + p.id === region);
+  const items = () => owner().sections;
+  const current = () => items()[selected];
   const dirty = () =>
     root && JSON.stringify(doc) !== JSON.stringify(state.document);
   const assetById = (id) => state.media.find((item) => item.id === id);
@@ -128,26 +149,26 @@ const storefrontEditor = (() => {
       ${tool('upload:' + id, 'Upload ' + label.toLowerCase(), 'upload')}</div>`;
   }
   function layers() {
-    const rows = doc.sections
+    const rows = items()
       .map((s, i) => {
-        const name = s.kind === 'info' ? s.heading : kinds[s.kind];
+        const name = s.kind === 'info' && s.heading ? s.heading : kinds[s.kind];
         return `<div draggable="true" data-layer="${i}" class="layer ${i === selected ? 'active' : ''} ${s.visible ? '' : 'dim'}">
         ${icon('grip')}${btn('select:' + i, name, '', 'layer-name', `aria-pressed="${i === selected}"`)}
         ${tool('up:' + i, 'Move ' + name + ' up', 'up', i === 0 ? 'disabled' : '')}
-        ${tool('down:' + i, 'Move ' + name + ' down', 'down', i === doc.sections.length - 1 ? 'disabled' : '')}
-        ${tool('toggle:' + i, (s.visible ? 'Hide ' : 'Show ') + name, s.visible ? 'preview' : 'off')}
+        ${tool('down:' + i, 'Move ' + name + ' down', 'down', i === items().length - 1 ? 'disabled' : '')}
+        ${s.kind === 'core' ? icon('check') : tool('toggle:' + i, (s.visible ? 'Hide ' : 'Show ') + name, s.visible ? 'preview' : 'off')}
       </div>`;
       })
       .join('');
     return panel(
       'Page sections',
-      `<div class="layers">${rows}</div>`,
+      `<div class="layers">${rows}</div><label>Section type<select id="section-type">${options(Object.fromEntries(Object.entries(state.types).filter(([k]) => k !== 'core')), 'info')}</select></label>`,
       btn(
         'add',
         'Add section',
         'add',
         'text-action',
-        doc.sections.length >= 25 ? 'disabled' : ''
+        items().length >= 40 ? 'disabled' : ''
       )
     );
   }
@@ -179,20 +200,6 @@ const storefrontEditor = (() => {
           key === 'description' ? '' : 'maxlength="120"'
         );
     }
-    if (s.items)
-      fields += s.items
-        .map((_, i) =>
-          field(
-            s.items,
-            i,
-            s.kind === 'perks'
-              ? 'Benefit ' + (i + 1)
-              : `Guide ${Math.floor(i / 2) + 1} ${i % 2 ? 'description' : 'title'}`,
-            'text',
-            'maxlength="100"'
-          )
-        )
-        .join('');
     if (s.kind === 'info')
       fields +=
         imageField(s, 'image', 'Section image') +
@@ -202,44 +209,358 @@ const storefrontEditor = (() => {
           'Image alignment',
           choices(['left', 'right', 'top', 'bottom'])
         );
+    if (s.kind === 'info')
+      fields += imageField(s, 'mobileImage', 'Mobile image') + crop(s);
+    if ('interval' in s)
+      fields += num(s, 'interval', 'Rotation seconds (0 for manual)', 0, 60);
+    if ('submit' in s) fields += field(s, 'submit', 'Submit label');
     return fields + align(s) + background(s);
   }
   const visibility = (s) => field(s, 'visible', 'Visible', 'checkbox');
+  function crop(s) {
+    return pair(
+      field(s, 'fit', (s.kind ? '' : 'Block ') + 'Image fit', {
+        cover: 'Crop to fill',
+        contain: 'Fit inside',
+      }),
+      num(s, 'zoom', (s.kind ? '' : 'Block ') + 'Zoom (%)', 100, 250),
+      num(s, 'x', (s.kind ? '' : 'Block ') + 'Horizontal (%)', 0, 100),
+      num(s, 'y', (s.kind ? '' : 'Block ') + 'Vertical (%)', 0, 100)
+    );
+  }
+  const check = (o, key, label) => field(o, key, label, 'checkbox');
+  const colour = (o, key, label) => field(o, key, label, 'color');
+  const formatting = () =>
+    hint('Use **bold**, _italic_ and lines starting with “- ” for lists.');
+  function destinations(item) {
+    const choices = {
+      '/': 'Home',
+      '/collections': 'Collections',
+      '/cart': 'Cart',
+      '/tracking': 'Track order',
+      '/collections#collection-search': 'Search',
+      '/admin': 'Store admin',
+    };
+    for (const p of doc.pages)
+      if (p.status !== 'archived')
+        choices['page:' + p.id] = 'Page · ' + p.title;
+    for (const p of config.products) {
+      choices['/products/' + p.id] = 'Product · ' + p.name;
+      choices['/collections?category=' + encodeURIComponent(p.category)] =
+        'Collection · ' + p.category;
+    }
+    for (const action of state.actions)
+      choices['action:' + action] = 'Action · ' + cap(action);
+    const input = field(
+      item,
+      'link',
+      'Destination',
+      'text',
+      'placeholder="https://…" maxlength="500"'
+    );
+    return (
+      `<label>Link to<select data-pick="${bindings.length - 1}">${options({ '': 'Choose or enter a URL', ...choices }, item.link)}</select></label>` +
+      input
+    );
+  }
+  function list(entries, label, defaultEntry, render) {
+    const group = lists.push({ entries, defaultEntry }) - 1;
+    return `<div class="cms-list">${entries
+      .map((entry, i) => {
+        const name = entry.title || entry.label || cap(label) + ' ' + (i + 1);
+        const action = (key) => 'list:' + group + ':' + i + ':' + key;
+        return `<div class="cms-entry" data-list="${group}" data-position="${i}">
+        <div class="cms-row"><span draggable="true" class="cms-grip">${icon('grip')}${escape(cap(label))} ${i + 1}</span>
+        <div class="cms-actions">${tool(action('up'), 'Move ' + name + ' up', 'up', !i ? 'disabled' : '') + tool(action('down'), 'Move ' + name + ' down', 'down', i === entries.length - 1 ? 'disabled' : '') + tool(action('copy'), 'Duplicate ' + name, 'pages') + tool(action('remove'), 'Remove ' + name, 'close')}</div></div>
+        <details><summary>${escape(name)}</summary><div class="cms-list">${render(entry)}</div></details>
+      </div>`;
+      })
+      .join(
+        ''
+      )}${btn('list:' + group + ':0:add', 'Add ' + label, 'add', 'text-action')}</div>`;
+  }
+  function blocks(s) {
+    return panel(
+      'Blocks',
+      list(
+        s.blocks,
+        'block',
+        state.block,
+        (b) =>
+          check(b, 'visible', 'Show block') +
+          field(b, 'title', 'Block title') +
+          field(b, 'description', 'Block description', 'textarea') +
+          pair(
+            field(b, 'icon', 'Icon or emoji'),
+            field(b, 'label', 'Button label')
+          ) +
+          destinations(b) +
+          pair(
+            field(
+              b,
+              'style',
+              'Style',
+              choices(['plain', 'panel', 'solid', 'accent', 'outline'])
+            ),
+            field(
+              b,
+              'align',
+              'Block alignment',
+              choices(['left', 'center', 'right'])
+            )
+          ) +
+          pair(
+            colour(b, 'background', 'Block colour'),
+            colour(b, 'text', 'Block text')
+          ) +
+          imageField(b, 'image', 'Block image') +
+          imageField(b, 'mobileImage', 'Block mobile image') +
+          crop(b)
+      )
+    );
+  }
   function homepage() {
     const s = current();
     return (
       layers() +
+      (s
+        ? panel(
+            kinds[s.kind],
+            copyFields(s) +
+              (s.kind === 'banner'
+                ? btn('tab:banner', 'Edit banner images', 'banner')
+                : '') +
+              (s.kind === 'core'
+                ? hint(
+                    'Store data and shopping controls stay connected to the catalog and checkout.'
+                  )
+                : `<div class="cms-row">${btn('duplicate', 'Duplicate section', 'pages') + btn('remove', 'Remove section', '', 'danger')}</div>`),
+            s.kind === 'core' ? '' : visibility(s)
+          ) + (s.kind === 'core' ? '' : blocks(s))
+        : '') +
+      (region === 'home'
+        ? btn('defaults', 'Restore default homepage', 'history', 'text-action')
+        : '')
+    );
+  }
+  function links(entries, depth = 0, social = false) {
+    return list(
+      entries,
+      social ? 'profile' : depth ? 'child link' : 'link',
+      social ? { ...state.link, link: '' } : state.link,
+      (item) =>
+        field(item, 'label', 'Link label') +
+        (social ? field(item, 'link', 'Profile URL') : destinations(item)) +
+        field(item, 'device', 'Display on', {
+          all: 'All screens',
+          desktop: 'Desktop & tablet',
+          mobile: 'Mobile',
+        }) +
+        (depth < 2 && !social ? links(item.children, depth + 1) : '')
+    );
+  }
+  function header() {
+    const h = doc.header;
+    return (
       panel(
-        kinds[s.kind],
-        copyFields(s) +
-          (s.kind === 'banner'
-            ? btn('tab:banner', 'Edit banner images', 'banner')
-            : '') +
-          (s.kind === 'info'
-            ? btn('remove', 'Remove section', '', 'danger')
-            : ''),
-        visibility(s)
+        'Header',
+        check(h, 'sticky', 'Sticky header') +
+          pair(
+            field(
+              h,
+              'layout',
+              'Arrangement',
+              choices(['spread', 'center', 'stacked'])
+            ),
+            field(h, 'mobile', 'Mobile menu', choices(['inline', 'drawer']))
+          )
       ) +
-      btn('defaults', 'Restore default homepage', 'history', 'text-action')
+      panel(
+        'Navigation',
+        hint(
+          'Add child links to make a dropdown. Leave its destination blank for a menu only.'
+        ) + links(h.items)
+      )
+    );
+  }
+  function announcement() {
+    const a = doc.announcement;
+    return (
+      panel(
+        'Announcement Bar',
+        check(a, 'visible', 'Show announcements') +
+          check(a, 'rotate', 'Rotate automatically') +
+          check(a, 'dismiss', 'Allow dismissal') +
+          pair(
+            num(a, 'seconds', 'Seconds per message', 3, 60),
+            num(a, 'size', 'Text size (px)', 11, 28),
+            colour(a, 'background', 'Background'),
+            colour(a, 'text', 'Text')
+          ) +
+          align(a)
+      ) +
+      panel(
+        'Messages',
+        list(
+          a.items,
+          'announcement',
+          { label: 'New announcement', link: '' },
+          (item) =>
+            field(item, 'label', 'Announcement text') + destinations(item)
+        )
+      )
+    );
+  }
+  function footer() {
+    const f = doc.footer;
+    return (
+      panel(
+        'Footer',
+        check(f, 'showLogo', 'Show brand') +
+          imageField(f, 'logo', 'Footer logo') +
+          ['description', 'contact', 'copyright']
+            .map(
+              (k) =>
+                check(f, 'show' + cap(k), 'Show ' + k) +
+                field(f, k, cap(k), 'textarea')
+            )
+            .join('') +
+          pair(
+            colour(doc.brand, 'footer', 'Footer colour'),
+            colour(doc.brand, 'footerText', 'Footer text')
+          ) +
+          check(f, 'showPayments', 'Show supported payment method') +
+          check(f, 'showNewsletter', 'Show signup form') +
+          field(f, 'newsletter', 'Newsletter heading')
+      ) +
+      panel(
+        'Footer menus',
+        check(f, 'showMenus', 'Show menus') +
+          num(f, 'columns', 'Menu columns', 1, 6) +
+          list(
+            f.groups,
+            'group',
+            { title: 'New group', visible: true, items: [] },
+            (g) =>
+              field(g, 'title', 'Group title') +
+              check(g, 'visible', 'Show group') +
+              links(g.items)
+          ) +
+          hint(
+            'Published policies always appear in the footer, including during checkout.'
+          )
+      ) +
+      panel(
+        'Social media',
+        check(f, 'showSocial', 'Show profiles') + links(f.social, 0, true)
+      )
+    );
+  }
+  const templateNames = {
+    collection: 'Collection',
+    product: 'Product',
+    cart: 'Cart',
+  };
+  function templates() {
+    const t = owner();
+    return (
+      panel(
+        'Page Templates',
+        `<label>Template<select id="template-picker">${options(templateNames, region)}</select></label>` +
+          field(t, 'title', 'Template heading') +
+          field(t, 'description', 'Introduction', 'textarea') +
+          formatting()
+      ) + homepage()
+    );
+  }
+  function pages() {
+    const p = owner();
+    const rows = doc.pages
+      .map((item, i) =>
+        btn(
+          'page:' + i,
+          item.title + ' · ' + item.status,
+          'pages',
+          p === item ? 'selected-page' : ''
+        )
+      )
+      .join('');
+    const create = panel(
+      'Pages',
+      `<label>New page template<select id="new-page">${options(Object.fromEntries(Object.entries(state.pageTypes).map(([k, v]) => [k, v.title])), 'custom')}</select></label>` +
+        btn('create', 'Create page', 'add') +
+        rows
+    );
+    if (!p.id) return create;
+    const history = state.history
+      .filter((v) => v.pages[p.id])
+      .map((v) =>
+        btn(
+          'inspect:' + v.id,
+          'v' + v.id + ' · ' + v.action + ' · ' + v.created,
+          'history'
+        )
+      )
+      .join('');
+    return (
+      create +
+      panel(
+        state.pageTypes[p.type].title,
+        field(p, 'title', 'Page title') +
+          field(p, 'slug', 'URL slug') +
+          hint(
+            'Address begins with /pages/. Previous published addresses redirect automatically.'
+          ) +
+          field(p, 'status', 'Page status', {
+            draft: 'Draft',
+            published: 'Publish with website',
+            archived: 'Archived',
+          }) +
+          (state.policies.includes(p.type)
+            ? check(p, 'approved', 'Merchant has approved this policy') +
+              hint(
+                'Supply your policy text and confirm approval after editing.'
+              )
+            : '') +
+          field(p, 'seoTitle', 'SEO title') +
+          field(p, 'seoDescription', 'SEO description', 'textarea') +
+          formatting() +
+          btn('copyPage', 'Duplicate page', 'pages') +
+          btn('archive', 'Archive page', '', 'danger') +
+          (history
+            ? `<details><summary>Page history</summary><div class="cms-list">${history}</div></details>`
+            : '')
+      ) +
+      homepage()
     );
   }
   function banner() {
     const s = current();
+    const banners = items()
+      .map((item, i) =>
+        item.kind === 'banner'
+          ? btn('select:' + i, item.heading || 'Banner ' + (i + 1), 'banner')
+          : ''
+      )
+      .join('');
+    if (!s || s.kind !== 'banner')
+      return panel('Banners', btn('addBanner', 'Add banner', 'add'));
     return (
+      panel('Banners', banners + btn('addBanner', 'Add banner', 'add')) +
       panel(
         'Banner images',
         imageField(s, 'image', 'Desktop image') +
           imageField(s, 'mobileImage', 'Mobile image') +
           pair(
-            field(s, 'fit', 'Image fit', {
+            field(s, 'fit', (s.kind ? '' : 'Block ') + 'Image fit', {
               cover: 'Crop to fill',
               contain: 'Fit inside',
             }),
-            num(s, 'zoom', 'Zoom (%)', 100, 250)
+            num(s, 'zoom', (s.kind ? '' : 'Block ') + 'Zoom (%)', 100, 250)
           ) +
           pair(
-            num(s, 'x', 'Horizontal (%)', 0, 100),
-            num(s, 'y', 'Vertical (%)', 0, 100)
+            num(s, 'x', (s.kind ? '' : 'Block ') + 'Horizontal (%)', 0, 100),
+            num(s, 'y', (s.kind ? '' : 'Block ') + 'Vertical (%)', 0, 100)
           ) +
           pair(
             field(s, 'overlay', 'Overlay colour', 'color'),
@@ -256,7 +577,9 @@ const storefrontEditor = (() => {
             '0 uses the content height. Switch devices to set other heights.'
           ),
         visibility(s)
-      ) + panel('Banner copy', copyFields(s))
+      ) +
+      panel('Banner copy', copyFields(s)) +
+      blocks(s)
     );
   }
   function brand() {
@@ -267,7 +590,9 @@ const storefrontEditor = (() => {
       panel(
         'Site identity',
         field(b, 'name', 'Website name', 'text', 'maxlength="60"') +
+          field(b, 'tagline', 'Title suffix') +
           imageField(b, 'logo', 'Website logo') +
+          imageField(b, 'mobileLogo', 'Mobile logo') +
           imageField(b, 'favicon', 'Favicon')
       ) +
       panel(
@@ -279,6 +604,8 @@ const storefrontEditor = (() => {
           colour('text', 'Text'),
           colour('header', 'Header'),
           colour('footer', 'Footer'),
+          colour('headerText', 'Header text'),
+          colour('footerText', 'Footer text'),
           num(b, 'headerHeight', 'Header (px)', 52, 128),
           field(
             b,
@@ -295,12 +622,36 @@ const storefrontEditor = (() => {
           field(b, 'bodyFont', 'Body font', fonts),
           num(b, 'size', 'Body size (px)', 12, 22),
           num(b, 'radius', 'Radius (px)', 0, 32),
-          num(b, 'spacing', 'Spacing (px)', 8, 32)
+          num(b, 'spacing', 'Spacing (px)', 8, 32),
+          num(b, 'width', 'Max width (px)', 720, 1920),
+          num(b, 'headingSize', 'Heading size (px)', 24, 80),
+          field(b, 'button', 'Buttons', choices(['solid', 'outline', 'pill'])),
+          field(
+            b,
+            'border',
+            'Borders',
+            choices(['none', 'solid', 'dashed', 'double'])
+          ),
+          num(b, 'borderWidth', 'Border (px)', 0, 6)
         )
+      ) +
+      panel(
+        'Theme foundation',
+        (b.sample
+          ? btn('custom', 'Remove sample styling', 'brand') +
+            hint(
+              'Keep your edits. Replace sample copy, destinations and artwork before publication.'
+            )
+          : '') +
+          hint(
+            'Replace the working design, menus and pages with a neutral starting point. Your saved versions stay available.'
+          ) +
+          btn('starter', 'Start clean', 'layout')
       )
     );
   }
   function layout() {
+    if (!current()) return layers();
     const s = current(),
       l = s.layout[device],
       count = state.columns[s.kind];
@@ -320,7 +671,9 @@ const storefrontEditor = (() => {
             }),
             count > 1
               ? field(l, 'columns', 'Columns', columns)
-              : num(l, 'height', 'Min. height (px)', 0, 1000),
+              : 'height' in l
+                ? num(l, 'height', 'Min. height (px)', 0, 1000)
+                : '',
             num(l, 'padding', 'Padding (px)', -1, 160),
             num(l, 'margin', 'Margin (px)', 0, 160)
           ) +
@@ -328,7 +681,7 @@ const storefrontEditor = (() => {
             'Vertical spacing applies to this device. Use −1 for default padding.'
           ) +
           background(s),
-        visibility(s)
+        s.kind === 'core' ? '' : visibility(s)
       )
     );
   }
@@ -350,6 +703,7 @@ const storefrontEditor = (() => {
         )
         .join('')}</div>
         <span class="cms-viewport">${cap(device)} · ${screens[device]} px</span>
+        ${inspecting ? `<select id="historical-view" aria-label="Version page">${options({ home: 'Homepage', ...templateNames, ...Object.fromEntries(Object.entries(inspecting.pages).map(([id, title]) => ['page:' + id, title])) }, historicalView)}</select>` : ''}
         ${exit}</div>
       <div class="cms-stage">
         <iframe sandbox="allow-same-origin" title="Storefront preview" width="${screens[device]}"></iframe>
@@ -374,7 +728,14 @@ const storefrontEditor = (() => {
         const source = inspecting
           ? { version: inspecting.id }
           : { document: doc };
-        const { html } = await api('cms', { action: 'preview', ...source });
+        const { html } =
+          review && historicalView === 'home'
+            ? review
+            : await api('cms', {
+                action: 'preview',
+                view: inspecting ? historicalView : region,
+                ...source,
+              });
         if (id !== previewId) return;
         $('.cms-preview-error').textContent = '';
         const scroll = frame.contentWindow.scrollY;
@@ -382,11 +743,17 @@ const storefrontEditor = (() => {
           if (id !== previewId) return;
           const content = frame.contentDocument;
           syncBannerAlt(content);
-          const grid = content.querySelector('#products');
-          if (grid) grid.innerHTML = config.products.map(card).join('');
+          renderProducts(content, config.products);
+          setupRotations(content);
+          if (review) $('#rights-checked').disabled = false;
+          if (tab === 'footer')
+            frame.contentWindow.scrollTo(0, content.body.scrollHeight);
           const block = content.querySelector(`[data-block="${selected}"]`);
           if (scroll) frame.contentWindow.scrollTo(0, scroll);
-          else if (block && ['home', 'layout', 'banner'].includes(tab)) {
+          else if (
+            block &&
+            ['home', 'layout', 'banner', 'pages', 'templates'].includes(tab)
+          ) {
             const rect = block.getBoundingClientRect();
             if (rect.bottom > frame.contentWindow.innerHeight)
               frame.contentWindow.scrollTo(0, Math.max(0, rect.top - 24));
@@ -402,8 +769,24 @@ const storefrontEditor = (() => {
 
   function placements(id) {
     const found = [];
-    for (const obj of [doc.brand, ...doc.sections]) {
-      for (const key of ['logo', 'favicon', 'image', 'mobileImage']) {
+    const sections = [
+      doc,
+      ...doc.pages,
+      ...Object.values(doc.templates),
+    ].flatMap((t) => t.sections);
+    for (const obj of [
+      doc.brand,
+      doc.footer,
+      ...sections,
+      ...sections.flatMap((s) => s.blocks),
+    ]) {
+      for (const key of [
+        'logo',
+        'mobileLogo',
+        'favicon',
+        'image',
+        'mobileImage',
+      ]) {
         if (obj[key]?.id === id) found.push({ object: obj, key });
       }
     }
@@ -419,6 +802,7 @@ const storefrontEditor = (() => {
       !object.opacity
     )
       object.opacity = 40;
+    if (object.kind === 'banner' && asset) object.bundled = false;
     object[key] = asset ? { id: asset.id, alt: asset.alt } : null;
   }
   function library() {
@@ -447,7 +831,7 @@ const storefrontEditor = (() => {
     return panel(
       'Media Library',
       hint(
-        'Use cleared images for the local demo. A rights record does not grant commercial permission.'
+        'Production requires ownership or a licence. Check the actual permission before publishing.'
       ) +
         `<input type="search" aria-label="Search images" placeholder="Search name, alt text or source">
       <div class="asset-grid">${cards}</div><p class="cms-hint" id="no-assets" ${cards ? 'hidden' : ''}>${cards ? 'No matching images.' : 'Upload an image to use it in a banner, section or brand.'}</p>`,
@@ -513,7 +897,10 @@ const storefrontEditor = (() => {
         else data.photo = await encodePhoto(data.photo);
         await change(editing ? 'metadata' : action, data);
         const updated = assetById(state.target);
-        if (placement) setImage(placement, updated);
+        if (placement) {
+          resetApproval();
+          setImage(placement, updated);
+        }
         if (asset)
           for (const binding of placements(asset.id))
             setImage(binding, updated);
@@ -534,7 +921,35 @@ const storefrontEditor = (() => {
     };
     modal.showModal();
   }
+  function changes(diff) {
+    return `<div class="cms-changes">${diff.map(([path, from, to]) => `<details><summary>${escape(path)}</summary><del>${escape(JSON.stringify(from))}</del><ins>${escape(JSON.stringify(to))}</ins></details>`).join('') || hint('No changes.')}</div>`;
+  }
+  async function compare(version) {
+    const base = Number($('#compare-base').value);
+    const data = await api('cms', { action: 'compare', base, version });
+    const dialog = $('dialog');
+    dialog.setAttribute('aria-label', 'Compare versions');
+    dialog.innerHTML = panel(
+      'v' + base + ' → v' + version,
+      changes(data.changes),
+      tool('cancel', 'Close', 'close')
+    );
+    dialog.showModal();
+  }
   function versions() {
+    if (review)
+      return panel(
+        review.label === 'Published' ? 'Review publication' : 'Review rollback',
+        hint(
+          'Review v' +
+            inspecting.id +
+            ' against the live website. The preview includes private draft pages for inspection. Only pages marked for publication go live.'
+        ) +
+          `<label class="cms-toggle"><input id="rights-checked" type="checkbox" disabled>I confirm commercial asset rights and merchant approval.</label>` +
+          btn('publish', 'Confirm publication', 'check', 'solid', 'disabled') +
+          btn('tab:history', 'Cancel review') +
+          changes(review.changes)
+      );
     if (inspecting) {
       return panel(
         'Previewing version ' + inspecting.id,
@@ -552,17 +967,19 @@ const storefrontEditor = (() => {
         (v) =>
           `<li><div><strong>v${v.id} · ${escape(v.action)}</strong>
         ${v.source ? `<small>from v${v.source}</small>` : ''}
-        ${v.id === state.applied ? '<span class="cms-pill applied">On demo</span>' : ''}
+        ${live(v.id) ? `<span class="cms-pill applied">${state.demo ? 'On demo' : 'Live'}</span>` : ''}
         ${v.id === state.draft ? '<span class="cms-pill">Current</span>' : ''}
         ${hint(v.created + ' UTC · ' + v.editor)}</div>
-        <div class="cms-actions">${btn('inspect:' + v.id, 'Preview', 'preview', '', `aria-label="Preview version ${v.id}"`)}${restoreButton(v)}</div></li>`
+        <div class="cms-actions">${btn('inspect:' + v.id, 'Preview', 'preview', '', `aria-label="Preview version ${v.id}"`)}${btn('compare:' + v.id, 'Compare')}${restoreButton(v)}${!state.demo && ['Published', 'Rolled back'].includes(v.action) && v.id !== state.applied ? btn('prepare:' + v.id, 'Roll back', '', '', dirty() ? 'disabled' : '') : ''}</div></li>`
       )
       .join('');
     return panel(
-      'Version History',
+      tabs.history,
       hint(
-        'Restoring or resetting creates a draft. Apply it separately to change the demo.'
-      ) + `<ol class="cms-history">${rows}</ol>`,
+        'Restore or reset to a private draft. Review changes before making them public.'
+      ) +
+        `<label>Compare against<select id="compare-base">${options(Object.fromEntries(state.history.map((v) => [v.id, 'v' + v.id + ' · ' + v.action])), state.applied)}</select></label>` +
+        `<ol class="cms-history">${rows}</ol>`,
       btn('reset', 'Reset original design', '', 'danger')
     );
   }
@@ -575,23 +992,44 @@ const storefrontEditor = (() => {
       version.id === state.draft ? 'disabled' : ''
     );
   }
+  const live = (id) =>
+    id === state.applied &&
+    (state.demo ||
+      ['Published', 'Rolled back'].includes(
+        state.history.find((v) => v.id === id)?.action
+      ));
   function status() {
     const changed = dirty();
     $('.cms-state').textContent = changed
       ? 'Unsaved changes'
-      : state.draft === state.applied
-        ? 'Applied · v' + state.applied
+      : live(state.draft)
+        ? (state.demo ? 'Applied' : 'Published') + ' · v' + state.applied
         : 'Draft · v' + state.draft;
     $('.cms-state').classList.toggle('changed', changed);
     $('[data-cms="save"]').disabled = !!inspecting || !changed;
     $('[data-cms="apply"]').disabled =
-      !!inspecting || !state.demo || changed || state.draft === state.applied;
+      !!inspecting || changed || live(state.draft);
   }
   function draw() {
+    const opened = new Set(
+      Array.from(
+        root.querySelectorAll('[data-list] > details[open]'),
+        (item) => {
+          const { list, position } = item.parentElement.dataset;
+          return lists[list]?.entries[position];
+        }
+      )
+    );
     resize?.disconnect();
+    lists.length = 0;
     bindings.length = 0;
     const content = {
       home: homepage,
+      header,
+      announcement,
+      footer,
+      pages,
+      templates,
       banner,
       brand,
       layout,
@@ -599,9 +1037,10 @@ const storefrontEditor = (() => {
       history: versions,
     };
     const tools = tab === 'preview' ? '' : content[tab]();
-    const split = ['home', 'banner', 'brand', 'layout'].includes(tab);
+    const split =
+      !['media', 'history', 'preview'].includes(tab) || !!inspecting;
     root.innerHTML = `<div class="cms-title"><div><h1>Storefront Editor</h1><span class="cms-state" role="status"></span></div>
-      <div class="cms-actions">${btn('save', 'Save draft', 'save') + btn('apply', 'Apply to demo', 'check', 'solid')}</div></div>
+      <div class="cms-actions">${btn('save', 'Save draft', 'save') + btn('apply', state.demo ? 'Apply to demo' : 'Review & publish', 'check', 'solid')}</div></div>
       <nav class="cms-tabs" aria-label="Storefront editor">${Object.entries(
         tabs
       )
@@ -618,6 +1057,11 @@ const storefrontEditor = (() => {
       <div class="cms-body ${split ? 'split' : ''}">${tools ? `<div class="cms-controls">${tools}</div>` : ''}
         ${split || tab === 'preview' || inspecting ? preview() : ''}</div>
       <dialog aria-label="Image settings"></dialog>`;
+    for (const item of root.querySelectorAll('[data-list]')) {
+      const { list, position } = item.dataset;
+      if (opened.has(lists[list].entries[position]))
+        item.querySelector('details').open = true;
+    }
     status();
     if ($('iframe')) {
       resize = new ResizeObserver(sizeFrame);
@@ -627,13 +1071,14 @@ const storefrontEditor = (() => {
     queuePreview();
   }
   function move(from, to) {
-    if (to < 0 || to >= doc.sections.length || from === to) return;
-    doc.sections.splice(to, 0, ...doc.sections.splice(from, 1));
+    if (to < 0 || to >= items().length || from === to) return;
+    resetApproval();
+    items().splice(to, 0, ...items().splice(from, 1));
     selected = to;
     draw();
     const next = $(`[data-cms="${from < to ? 'down' : 'up'}:${to}"]`);
     (next.disabled ? $(`[data-cms="select:${to}"]`) : next).focus();
-    toast(`Moved to position ${to + 1} of ${doc.sections.length}.`);
+    toast(`Moved to position ${to + 1} of ${items().length}.`);
   }
   async function change(action, extra = {}) {
     const view = root;
@@ -646,21 +1091,188 @@ const storefrontEditor = (() => {
       busy = false;
     }
   }
+  function resetApproval() {
+    if (owner()?.approved) {
+      owner().approved = false;
+      const control = bindings.findIndex(
+        (b) => b.object === owner() && b.key === 'approved'
+      );
+      if (control >= 0) $(`[data-field="${control}"]`).checked = false;
+    }
+  }
+  function editList(group, i, operation) {
+    const { entries, defaultEntry } = lists[group];
+    let next = i;
+    if (operation === 'remove') {
+      if (!confirm('Remove this entry?')) return;
+      entries.splice(i, 1);
+    } else if (operation === 'add' || operation === 'copy') {
+      next = operation === 'add' ? entries.length : i + 1;
+      entries.splice(
+        next,
+        0,
+        structuredClone(operation === 'add' ? defaultEntry : entries[i])
+      );
+    } else {
+      next =
+        operation === 'up' ? i - 1 : operation === 'down' ? i + 1 : operation;
+      entries.splice(next, 0, ...entries.splice(i, 1));
+    }
+    resetApproval();
+    draw();
+    const id = lists.findIndex((l) => l.entries === entries);
+    const target =
+      $(`[data-list="${id}"][data-position="${next}"]`) ||
+      $(`[data-cms="list:${id}:0:add"]`);
+    for (
+      let parent = target?.parentElement;
+      parent;
+      parent = parent.parentElement
+    )
+      if (parent.tagName === 'DETAILS') parent.open = true;
+    if (target?.matches('.cms-entry')) {
+      const details = target.querySelector('details');
+      details.open = true;
+      details.querySelector('summary').focus();
+    } else target?.focus();
+  }
+  const regionTab = () =>
+    region === 'home'
+      ? 'home'
+      : region.startsWith('page:')
+        ? 'pages'
+        : 'templates';
   async function clicked(event) {
     const button = event.target.closest('[data-cms]');
     if (!button || busy) return;
-    const [action, value] = button.dataset.cms.split(':'),
+    const [action, value, position, operation] = button.dataset.cms.split(':'),
       index = Number(value);
-    const sections = doc.sections;
+    const sections = items();
     try {
+      if (
+        [
+          'toggle',
+          'inherit',
+          'add',
+          'addBanner',
+          'duplicate',
+          'defaults',
+        ].includes(action)
+      )
+        resetApproval();
       switch (action) {
+        case 'list':
+          return editList(index, Number(position), operation);
+        case 'custom':
+          if (
+            !confirm(
+              'Remove sample styling and bundled artwork from the working copy?'
+            )
+          )
+            return;
+          doc.brand.sample = false;
+          for (const s of doc.sections)
+            if (s.kind === 'banner') s.bundled = false;
+          break;
+        case 'starter':
+          if (
+            !confirm(
+              'Replace the entire working design with a clean store? Unsaved changes will be lost.'
+            )
+          )
+            return;
+          doc = structuredClone(state.starter);
+          region = 'home';
+          selected = 0;
+          break;
+        case 'page':
+          region = 'page:' + doc.pages[index].id;
+          selected = 0;
+          break;
+        case 'create':
+        case 'copyPage': {
+          const page = structuredClone(
+            action === 'create'
+              ? state.pageTypes[$('#new-page').value]
+              : owner()
+          );
+          if (action === 'copyPage')
+            page.title = page.title.slice(0, 114) + ' copy';
+          const slug = page.slug.slice(0, 73).replace(/-+$/, '');
+          let counter = 1;
+          while (doc.pages.some((p) => p.slug === page.slug))
+            page.slug = slug + '-' + ++counter;
+          page.id = crypto.randomUUID();
+          page.status = 'draft';
+          page.approved = false;
+          doc.pages.push(page);
+          region = 'page:' + page.id;
+          selected = 0;
+          break;
+        }
+        case 'archive':
+          if (
+            !confirm(
+              'Archive this page on the next publication? Remove its navigation links as well.'
+            )
+          )
+            return;
+          owner().status = 'archived';
+          break;
+        case 'duplicate':
+          sections.splice(selected + 1, 0, structuredClone(current()));
+          selected++;
+          break;
+        case 'compare':
+          return await compare(index);
+        case 'prepare':
+          return await prepare(index);
+        case 'publish':
+          if (!review || !$('#rights-checked').checked) return;
+          if (
+            !confirm(
+              'Publish version ' +
+                inspecting.id +
+                ' now? This replaces the live site and working draft.'
+            )
+          )
+            return;
+          await change('publish', {
+            version: inspecting.id,
+            confirm: true,
+            clearance: true,
+            token: review.token,
+          });
+          review = inspecting = null;
+          doc = structuredClone(state.document);
+          region = 'home';
+          selected = 0;
+          toast('Website published.');
+          break;
         case 'tab':
-          inspecting = null;
+          inspecting = review = null;
           tab = value;
-          if (tab === 'banner')
-            selected = sections.findIndex((s) => s.kind === 'banner');
+          if (tab === 'home' && region !== 'home') {
+            region = 'home';
+            selected = 0;
+          }
+          if (tab === 'pages' && !owner()?.id) {
+            region = doc.pages.length ? 'page:' + doc.pages[0].id : 'home';
+            selected = 0;
+          }
+          if (tab === 'templates' && !Object.hasOwn(templateNames, region)) {
+            region = 'collection';
+            selected = 0;
+          }
+          if (tab === 'banner' && current()?.kind !== 'banner')
+            selected = Math.max(
+              0,
+              sections.findIndex((s) => s.kind === 'banner')
+            );
           break;
         case 'inspect':
+          historicalView = tab === 'pages' ? region : 'home';
+          tab = 'history';
           inspecting = state.history.find((v) => v.id === index);
           break;
         case 'device':
@@ -679,13 +1291,21 @@ const storefrontEditor = (() => {
         case 'inherit':
           current().background = '';
           break;
+        case 'addBanner':
         case 'add':
           selected = sections.length;
-          sections.push(structuredClone(state.info));
-          tab = 'home';
+          sections.push(
+            structuredClone(
+              state.components[
+                action === 'addBanner' ? 'banner' : $('#section-type').value
+              ]
+            )
+          );
+          tab = action === 'addBanner' ? 'banner' : regionTab();
           break;
         case 'remove':
-          if (!confirm('Remove this information section?')) return;
+          if (!confirm('Remove this section and all its blocks?')) return;
+          resetApproval();
           sections.splice(selected, 1);
           selected = Math.max(0, selected - 1);
           break;
@@ -714,6 +1334,8 @@ const storefrontEditor = (() => {
         case 'apply':
         case 'restore':
         case 'reset': {
+          if (action === 'apply' && !state.demo)
+            return await prepare(state.draft);
           const messages = {
             apply: `Approve and apply v${state.draft} to the local demo? This replaces the current demo design.`,
             restore: `Restore v${index} as a new draft? Unsaved edits will be lost.`,
@@ -727,7 +1349,10 @@ const storefrontEditor = (() => {
           await change(action, payload);
           inspecting = null;
           doc = structuredClone(state.document);
-          if (['restore', 'reset'].includes(action)) selected = 0;
+          if (['restore', 'reset'].includes(action)) {
+            selected = 0;
+            region = 'home';
+          }
           toast(
             action === 'apply' ? 'Design applied to the demo.' : 'Draft saved.'
           );
@@ -740,15 +1365,53 @@ const storefrontEditor = (() => {
       if (action === 'add')
         $('.cms-controls section:nth-child(2) input[type="text"]')?.focus();
       else if (action === 'inspect')
-        $('.cms-actions [data-cms="tab:history"]').focus();
+        $('.cms-actions [data-cms="tab:history"]')?.focus();
       else
         $(`[data-cms="${button.dataset.cms}"]`)?.focus({ preventScroll: true });
     } catch (error) {
       toast(error.message);
     }
   }
+  async function prepare(version) {
+    if (dirty()) return;
+    busy = true;
+    root.inert = true;
+    try {
+      review = await api('cms', {
+        action: 'prepare',
+        revision: state.revision,
+        version,
+      });
+      inspecting = state.history.find((v) => v.id === version);
+      historicalView = 'home';
+      tab = 'history';
+      draw();
+    } finally {
+      busy = false;
+      root.inert = false;
+    }
+  }
   function edited(event) {
     const el = event.target;
+    if (el.id === 'rights-checked') {
+      $('[data-cms="publish"]').disabled = !el.checked;
+      return;
+    }
+    if (el.id === 'template-picker') {
+      region = el.value;
+      selected = 0;
+      return draw();
+    }
+    if (el.id === 'historical-view') {
+      historicalView = el.value;
+      return queuePreview();
+    }
+    if (el.hasAttribute('data-pick')) {
+      const field = $(`[data-field="${el.dataset.pick}"]`);
+      field.value = el.value;
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+      return;
+    }
     if (el.type === 'search') {
       let count = 0;
       for (const asset of root.querySelectorAll('[data-search]')) {
@@ -763,6 +1426,8 @@ const storefrontEditor = (() => {
     if (!el.hasAttribute('data-field')) return;
     const binding = bindings[el.dataset.field];
     const { object, key } = binding;
+    if (key !== 'approved' && ['pages', 'layout', 'banner'].includes(tab))
+      resetApproval();
     if (binding.image) {
       setImage(binding, assetById(Number(el.value)));
       return draw();
@@ -774,13 +1439,58 @@ const storefrontEditor = (() => {
     if (el.type === 'color') el.nextElementSibling.value = el.value;
     if (el.type === 'text' && el.closest('.swatch') && el.validity.valid)
       el.previousElementSibling.value = el.value || '#ffffff';
+    const entry = el.closest('.cms-entry');
+    if (entry && ['label', 'title'].includes(key)) {
+      const name = object.title || object.label || 'Untitled';
+      entry.querySelector('summary').textContent = name;
+      for (const control of entry.querySelectorAll(
+        ':scope > .cms-row button'
+      )) {
+        const direction = control.dataset.cms.split(':').at(-1);
+        control.title =
+          (direction === 'remove'
+            ? 'Remove '
+            : direction === 'copy'
+              ? 'Duplicate '
+              : 'Move ') +
+          name +
+          (['up', 'down'].includes(direction) ? ' ' + direction : '');
+        control.setAttribute('aria-label', control.title);
+      }
+    }
     if (key === 'heading' && object.kind === 'info')
       $(`[data-cms="select:${selected}"]`).textContent = el.value;
-    if (key === 'visible' && $('.layers')) return draw();
+    if (
+      key === 'link' &&
+      el.previousElementSibling?.querySelector('[data-pick]')
+    ) {
+      const chooser = el.previousElementSibling.querySelector('[data-pick]');
+      chooser.value = el.value;
+      if (chooser.selectedIndex < 0) chooser.selectedIndex = 0;
+    }
+    if (key === 'visible' && object.kind && $('.layers')) return draw();
     status();
     queuePreview(220);
   }
-  function open(container, data) {
+  function open(container, data, initial = 'home') {
+    Object.assign(
+      kinds,
+      data.types,
+      data.demo
+        ? {
+            guides: 'Play guides',
+            catalog: 'Product collection',
+            info: 'Information',
+          }
+        : {}
+    );
+    tabs.brand = data.demo ? 'Branding' : 'Global Branding';
+    tabs.history = data.demo ? 'Version History' : 'Publication History';
+    region =
+      initial === 'pages' && data.document.pages.length
+        ? 'page:' + data.document.pages[0].id
+        : 'home';
+    review = null;
     root = document.createElement('div');
     root.className = 'cms';
     container.replaceChildren(root);
@@ -789,10 +1499,15 @@ const storefrontEditor = (() => {
     selected = 0;
     device = 'desktop';
     inspecting = null;
-    tab = 'home';
+    tab = initial;
     root.onclick = clicked;
     root.oninput = edited;
     root.ondragstart = (event) => {
+      if (event.target.closest('.cms-grip')) {
+        listDrag = event.target.closest('[data-list]').dataset;
+        event.dataTransfer.setData('text/plain', listDrag.position);
+        return;
+      }
       const layer = event.target.closest('[data-layer]');
       if (!layer) return;
       dragging = Number(layer.dataset.layer);
@@ -800,6 +1515,13 @@ const storefrontEditor = (() => {
       event.dataTransfer.effectAllowed = 'move';
     };
     root.ondragover = (event) => {
+      if (
+        listDrag &&
+        event.target.closest('[data-list]')?.dataset.list === listDrag.list
+      ) {
+        event.preventDefault();
+        return;
+      }
       const layer = event.target.closest('[data-layer]');
       if (!layer || dragging == null) return;
       event.preventDefault();
@@ -807,10 +1529,20 @@ const storefrontEditor = (() => {
       layer.classList.add('drop');
     };
     root.ondragend = () => {
-      dragging = null;
+      dragging = listDrag = null;
       $('.drop')?.classList.remove('drop');
     };
     root.ondrop = (event) => {
+      const item = event.target.closest('[data-list]');
+      if (listDrag && item?.dataset.list === listDrag.list) {
+        event.preventDefault();
+        editList(
+          Number(listDrag.list),
+          Number(listDrag.position),
+          Number(item.dataset.position)
+        );
+        return root.ondragend();
+      }
       const layer = event.target.closest('[data-layer]');
       if (!layer || dragging == null) return;
       event.preventDefault();

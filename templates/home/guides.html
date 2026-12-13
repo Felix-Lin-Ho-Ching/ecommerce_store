@@ -1,13 +1,13 @@
 <section
   data-block="$index"
   class="guides"
-  id="guides"
-  aria-labelledby="guides-title"
+  $anchor
+  aria-labelledby="guides-title-$index"
   tabindex="-1"
 >
   <div class="wrap">
     <p class="eyebrow"><i></i> $label</p>
-    <h2 id="guides-title">$heading</h2>
+    <h2 id="guides-title-$index">$heading</h2>
     $summary
     <div class="guide-grid">$items</div>
   </div>

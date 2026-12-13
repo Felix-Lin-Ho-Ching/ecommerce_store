@@ -22,13 +22,14 @@ CREATE TABLE campaigns(id INTEGER PRIMARY KEY,subject TEXT,body TEXT,recipients 
 def paths(db):
     return {"/": "Home", "/collections": "Collections"} | {
         "/products/" + r["id"]: r["name"]
-        for r in db.execute("SELECT id,name FROM products WHERE active=1")
+        for r in db.execute("SELECT id,name FROM storefront_products")
     }
 
 
-def sitemap(db, base):
+def sitemap(db, base, pages=()):
     urls = "".join(
-        "<url><loc>" + escape(base + path) + "</loc></url>" for path in paths(db)
+        "<url><loc>" + escape(base + path) + "</loc></url>"
+        for path in [*paths(db), *("/pages/" + page["slug"] for page in pages)]
     )
     return (
         '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
@@ -37,17 +38,35 @@ def sitemap(db, base):
     ).encode()
 
 
-def metadata(db, html, path, base):
+def metadata(db, html, path, base, page=None, doc=None):
     path = "/" if path == "/index.html" else path
-    if path not in paths(db):
+    if not page and path not in paths(db):
         return html.replace(
             "</head>", '<meta name="robots" content="noindex" /></head>'
         )
     original = unescape(html.split("<title>")[1].split("</title>")[0])
-    site = original.split(" | ")[0]
+    site = doc["brand"]["name"] if doc else original.split(" | ")[0]
     title = original if path == "/" else "Collections | " + site
     desc = "Browse the " + site + " collection."
-    image = "/hero.webp"
+    image = ""
+    if doc:
+        cover = next(
+            (
+                s["image"]
+                for s in doc["sections"]
+                if s["visible"] and s["kind"] == "banner" and s["image"]
+            ),
+            doc["brand"]["logo"],
+        )
+        if cover:
+            image = f"/cms-media/{cover['id']}.webp"
+        if path == "/collections":
+            tpl = doc["templates"]["collection"]
+            title = (tpl["title"] or "Collections") + " | " + site
+            desc = tpl["description"] or desc
+    if page:
+        title = page["seoTitle"] or page["title"] + " | " + site
+        desc = page["seoDescription"] or page["title"]
     url = base + path
     tags = ""
     if path.startswith("/products/"):
@@ -85,7 +104,7 @@ def metadata(db, html, path, base):
             + "</script>"
         )
     custom = db.execute("SELECT * FROM seo WHERE path=?", (path,)).fetchone()
-    if custom:
+    if custom and not page:
         title, desc = custom["title"], custom["description"]
     tags += f'<link rel="canonical" href="{escape(url)}" /><meta name="description" content="{escape(desc)}" />'
     for key, value in {
@@ -95,10 +114,12 @@ def metadata(db, html, path, base):
         "image": base + image,
         "type": "product" if path.startswith("/products/") else "website",
     }.items():
+        if key == "image" and not image:
+            continue
         tags += f'<meta property="og:{key}" content="{escape(value)}" />'
     tags += '<meta name="twitter:card" content="summary_large_image" />'
     return re.sub(
-        r"<title>.*?</title>",
+        r"<title>[\s\S]*?</title>",
         lambda m: "<title>" + escape(title) + "</title>" + tags,
         html,
         count=1,

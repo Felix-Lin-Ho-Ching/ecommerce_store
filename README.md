@@ -1,5 +1,7 @@
 # Foam Field
 
+The original demo is one storefront design. [Storefront Editor](docs/CMS_IMPLEMENTATION.md) now supports private drafts and reviewed production publications for an independent shop. [Paper Arc on desktop](docs/theme-desktop.png) and [mobile](docs/theme-mobile.png) show a fictional rebrand created entirely in the dashboard.
+
 A foam-dart toy storefront demo built with Python 3.12, SQLite and browser JavaScript. It uses sample AUD prices, stock and delivery options for six Sydney postcodes. Nerf is a Hasbro trademark. Main catalog photos are credited to Hasbro, and the banner image is illustrative. Commercial clearance is outstanding for all 13 images. See the [asset licensing register](docs/ASSET_LICENSING_REGISTER.md) and [nine open requirements](docs/FEATURE_STATUS.md#outstanding-commercial-requirements).
 
 ## Project structure
@@ -10,7 +12,7 @@ A foam-dart toy storefront demo built with Python 3.12, SQLite and browser JavaS
 | `auth.py` | Token generation and credential hashing shared with offline recovery |
 | `cms/` | Storefront Editor migration, version and media storage, content validation and rendering |
 | `mcf/` | Amazon SP-API client, offline provider, approval checks, SQLite migration and background jobs |
-| `catalog.json` | Sample product descriptions, prices and image paths used to seed a fresh database |
+| `catalog.json` | Sample product descriptions, prices and image paths used to seed a fresh demo database |
 | `public/` | Homepage, shop and admin page shells, browser JavaScript, stylesheets, photos and fonts |
 | `templates/` | Shared storefront header, footer and dialog markup inserted by the Python server |
 | `licenses/` | SIL Open Font License texts for the bundled fonts |
@@ -112,7 +114,7 @@ The main navigation, footer, collections and linked public pages on [TASER.com](
 | Shipping policies and eligibility | Parcel fees, postcode eligibility, free-shipping threshold and employee dispatch. Staff enter parcel tracking manually. |
 | Return, repair and replacement support | Return requests, full and partial refunds, SKU-level restocking and a warranty inquiry that staff can review. No automatic replacement guarantee or repair logistics. |
 | Product registration and product resources | Registration intake, manufacturer manual search, FAQ and play guides. |
-| Content hub, company pages and newsletter | Play and shopping guides, company and preview privacy information, and saved newsletter sign-ups. No publishing CMS, press feed or newsletter delivery provider. |
+| Content hub, company pages and newsletter | Editable pages, menus, sections, policies, reviewed publications and confirmed newsletter subscriptions. No press feed. |
 | Training and trainer resources | Workshop requests and host applications. No booking calendar or attendance system. |
 | Find a store | Staff-managed store directory with postcode and suburb search, opening hours and directions. Starts empty until staff publish locations. |
 | Dealer, affiliate and restricted external purchasing programmes | Staff-reviewed retail and affiliate inquiries. Partner accounts, commission tracking and external purchase programmes are outside this preview. |
@@ -128,16 +130,16 @@ Orders and Local delivery provide searchable queues and order detail. Orders sna
 
 Discounts creates percentage codes for checkout. Overview reports order totals net of refunds and exports transaction and fulfillment status to CSV. Inventory is tracked at a single stock location. Carrier label generation, provider inbox confirmation and merchant payouts remain external.
 
-### Module 02 · Storefront Editor
+### Module 1 · Storefront Editor
 
-In the local demo, sign in as an administrator and open **Storefront Editor** or go to `/admin?section=editor`. The first startup adds the CMS tables and records the original design as version 1. Back up an existing private demo database before upgrading.
+Sign in as an administrator at `/admin?section=editor`. **Pages** also opens directly at `/admin?section=pages`. Back up existing databases before upgrading. Startup preserves older designs, uploads and revision history.
 
-1. Edit **Homepage**, **Banners** and **Branding**. In **Layout**, drag a section or use its up and down buttons. Switch devices to change spacing and columns for each screen size.
-2. Add cleared images in **Media Library**. Record the source, permission and alternative text for each upload. Unverified uploads stay private. Library edits save immediately. Replacing an image preserves the originals used by saved versions. Save the draft to retain changes to image placements.
-3. Check **Preview**, then choose **Save draft**. Visitors see the last applied design until an administrator confirms **Apply to demo**.
-4. In **Version History**, [preview a saved design](docs/cms-version-preview.png) on any device size while keeping unsaved edits. Choose **Restore** or **Reset original design** to create a new draft for review.
+1. Under **Global Branding** choose **Start clean** for a neutral working copy. Configure the identity, header, navigation, announcement bar and footer. Demo mode calls this tab **Branding**.
+2. Add, duplicate, hide or reorder sections and their blocks. Choose a page template for collections, product details or the cart. Open **Pages** to add informational, contact or merchant-approved policy pages. Choose **Publish with website** for each page you want to release.
+3. Upload cleared artwork in **Media Library**. Set the alternative text, rights, permission record and source. Save the draft, then check desktop, tablet and mobile previews.
+4. Demo mode uses **Apply to demo**. Production mode uses **Review & publish**. Compare the proposed version to the live design, inspect each page, confirm commercial permissions and merchant approval, then confirm publication. **Publication History** supports comparison, restoration to draft and reviewed rollback.
 
-See the [implementation guide and screenshots](docs/CMS_IMPLEMENTATION.md) for migration behaviour, permissions, media limits and verification. Applying a design is restricted to demo mode. The [bundled image rights](docs/ASSET_LICENSING_REGISTER.md) remain unresolved.
+Production starts with a neutral storefront until an administrator publishes. Existing demo-only artwork stays unavailable in production. The [editor guide](docs/CMS_IMPLEMENTATION.md) covers migration, rollback, redirects, media and the local production test. Review the [deployment requirements](docs/DEPLOYMENT.md) separately. CMS configuration does not set the legal merchant identity, currency, taxes, delivery prices or product eligibility.
 
 ## Shopping pages and admin links
 
@@ -155,7 +157,7 @@ npx playwright install chromium firefox webkit
 npm run check
 npm run check:security
 npm run check:mcf
-python -m unittest checks.cms_checks checks.store_checks
+python -m unittest checks.cms_checks checks.publishing_checks checks.store_checks
 python -m pip install ruff==0.17.7 mypy==2.4.1 pip-audit==2.10.1 jsonschema==4.26.0
 ruff check server.py auth.py store cms mcf checks
 mypy --explicit-package-bases --check-untyped-defs --ignore-missing-imports server.py auth.py store cms mcf checks
@@ -173,7 +175,7 @@ In Windows PowerShell, use the `npm.cmd` and `npx.cmd` equivalents if script exe
 - `npm run check:browser` includes the HTTP check and runs Playwright and axe on Chromium, Firefox and WebKit at 1440, 768 and 320 CSS pixels. It checks public storefront pages, admin sign-in, informational navigation, catalog links, keyboard focus, reduced motion and browser errors. The test server uses a fresh demo database on loopback.
 - `python checks/security_checks.py` runs defensive HTTP, account, session, upload, logging, deletion and backup recovery checks with synthetic fixtures on an ephemeral loopback server. `npx playwright test --project=security` runs the Chromium privacy checks, which are also included in `npm run check:browser`.
 - `npx playwright test --project=commerce` uses an isolated mobile shopper, desktop administrator, test-only mailbox pipe and a synthetic puzzle. The full browser command includes this test.
-- `npm run check:cms` runs the CMS integration suite and its Chromium workflow on temporary databases. The browser workflow uses a separate demo on loopback port 4319. It is included in `npm run check:browser`.
+- `npm run check:cms` runs the demo and production publishing integration suites and both Chromium workflows. `npx playwright test --project=publishing` exercises the dashboard-only rebrand using a disposable loopback database, synthetic credentials and original artwork. It starts no external workers.
 - `npm run check:mcf` runs offline Python integration tests. GitHub Actions also runs the backend security suite, pinned Amazon model checks, browser projects and build smoke test. `npx playwright test --project=mcf` selects the Chromium puzzle workflow from the full suite. [API schema validation](AMAZON_MCF_SETUP.md#contract-and-sandbox-testing) uses a separate development dependency.
 - `npm run build` packages the Python runtime source, schema, templates, reviewed public file list and font notices into `dist/foamfield.zip` and smoke-tests the extracted demo and a separate deployment configuration with fictional settings. The archive includes images still awaiting publication rights.
 - `npm run format` formats the HTML page shells, shared templates and CSS.

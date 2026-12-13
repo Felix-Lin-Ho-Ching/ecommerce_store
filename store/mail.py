@@ -19,6 +19,7 @@ CREATE TABLE outbox(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, recipient TEXT N
 CREATE INDEX mail_ready ON outbox(status,due)
 """
 TEMPLATES = {
+    "support": ("Message received", "Your support reference is {detail}."),
     "verify": ("Verify your email", "Finish creating your account within 30 minutes."),
     "reset": (
         "Password reset",

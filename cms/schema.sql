@@ -35,3 +35,21 @@ CREATE TABLE IF NOT EXISTS cms_usage (
     PRIMARY KEY(version, slot)
 );
 CREATE INDEX IF NOT EXISTS cms_usage_by_media ON cms_usage(media,version);
+
+-- Slugs are permanently owned by a stable page ID. Resolve directly to the current publication.
+CREATE TABLE IF NOT EXISTS cms_paths (
+    slug TEXT PRIMARY KEY,
+    page_id TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS cms_reviews (
+    session_hash TEXT PRIMARY KEY,
+    token_hash TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    version INTEGER NOT NULL,
+    expires INTEGER NOT NULL
+);
+
+-- Do not expose historic demo listings backed by bundled artwork on live databases.
+CREATE VIEW IF NOT EXISTS storefront_products AS
+SELECT * FROM products WHERE active=1 AND
+    ((SELECT mode FROM instance_mode WHERE id=1)='demo' OR image LIKE '/product-photos/%');

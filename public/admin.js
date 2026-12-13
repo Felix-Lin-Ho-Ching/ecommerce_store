@@ -1,7 +1,7 @@
 const adminContent = document.querySelector('#admin-content');
 const adminNav = document.querySelector('#admin-nav');
 const signout = document.querySelector('#admin-signout');
-const tabs = new Map([['overview','Overview'],['editor','Storefront Editor'],['products','Products'],['inventory','Inventory'],['orders','Orders'],
+const tabs = new Map([['overview','Overview'],['editor','Storefront Editor'],['pages','Pages'],['products','Products'],['inventory','Inventory'],['orders','Orders'],
   ['delivery','Local delivery'],['mcf','Amazon MCF'],['customers','Customers'],['discounts','Discounts'],['reports','Reports'],['support','Support'],...operations.tabs]);
 let section = tabs.has(query.get('section')) ? query.get('section') : 'overview';
 let detailId = query.get('order') || '', directory = {accounts:[],audit:[]};
@@ -216,7 +216,7 @@ async function refreshAdmin() {
     config = settings;
     merchant = user?.role === 'admin' ? user : null;
     signout.hidden = !user;
-    document.querySelector('#identity').textContent = user?.email || 'Foam Field';
+    document.querySelector('#identity').textContent = user?.email || siteName;
     if (!merchant) {
       adminNav.innerHTML = '';
       adminContent.innerHTML = heading('Store admin','Sign in with a dispatcher account.') +
@@ -234,9 +234,9 @@ async function refreshAdmin() {
       return;
     }
     if (section === 'mcf') return await loadMCF(attempt);
-    if (section === 'editor') {
+    if (section === 'editor' || section === 'pages') {
       const data = await api('cms');
-      if (attempt === refreshId) storefrontEditor.open(adminContent, data);
+      if (attempt === refreshId) storefrontEditor.open(adminContent, data, section === 'pages' ? 'pages' : 'home');
       return;
     }
     const [productsResult, ordersResult, couponsResult, directoryResult] = await Promise.all([

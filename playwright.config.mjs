@@ -19,6 +19,11 @@ export default defineConfig({
       testMatch: 'commerce.spec.mjs',
       use: { browserName: 'chromium', trace: 'off' },
     },
+    {
+      name: 'publishing',
+      testMatch: 'publishing.spec.mjs',
+      use: { browserName: 'chromium', trace: 'off' },
+    },
     { name: 'http', testMatch: 'http.spec.mjs' },
     {
       name: 'cms',

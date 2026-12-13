@@ -25,7 +25,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 import cms
 import store.ops
 from auth import password_hash, token, token_verifier
-from cms.content import Invalid, original
+from cms.content import Invalid
 from cms.render import storefront
 from mcf import contracts
 from mcf.config import CATEGORIES, Config
@@ -40,7 +40,7 @@ STATIC_TYPES = {'.webp': 'image/webp', '.woff2': 'font/woff2'}
 # Publish reviewed files explicitly. Files placed in public/ are private by default.
 PUBLIC_FILES = frozenset({
     'index.html', 'shop.html', 'admin.html', 'style.css', 'shop.css', 'admin.css',
-    'app.js', 'shop.js', 'admin.js', 'operations.js', 'cms.js', 'cms.css', 'dm-sans.woff2', 'barlow-900-italic.woff2',
+    'theme.css', 'sample.js', 'app.js', 'shop.js', 'admin.js', 'operations.js', 'cms.js', 'cms.css', 'dm-sans.woff2', 'barlow-900-italic.woff2',
     'barlow-800.woff2', 'hero.webp',
     'commander.webp', 'commander-packaging.webp', 'commander-hasbro.webp',
     'eaglepoint.webp', 'eaglepoint-packaging.webp', 'eaglepoint-hasbro.webp',
@@ -49,6 +49,8 @@ PUBLIC_FILES = frozenset({
 })
 
 def public_file(filename):
+    if not DEMO and (filename.endswith('.webp') or filename=='sample.js'):
+        return None
     if filename in PUBLIC_FILES:
         file = PUBLIC / filename
         if file.resolve() == file and file.is_file():
@@ -193,7 +195,7 @@ with closing(connect()) as db, db:
     );
     """)
     db.executescript((ROOT / 'mcf' / 'schema.sql').read_text(encoding='utf-8'))
-    cms.migrate(db)
+    cms.migrate(db, DEMO)
     store.migrate(db)
     store.payments.bind(db, DEMO, STRIPE_KEY)
     now = int(time.time())
@@ -209,9 +211,9 @@ with closing(connect()) as db, db:
     legacy_sessions = db.execute('SELECT id FROM sessions WHERE length(id)=32').fetchall()
     db.executemany('UPDATE sessions SET id=? WHERE id=?',
                    ((token_verifier(row['id']), row['id']) for row in legacy_sessions))
-    db.executemany("""INSERT OR IGNORE INTO products(id,name,category,series,price,image,description,feature)
-                   VALUES (:id,:name,:category,:series,:price,:image,:description,:feature)""", CATALOG)
     if DEMO:
+        db.executemany("""INSERT OR IGNORE INTO products(id,name,category,series,price,image,description,feature)
+                   VALUES (:id,:name,:category,:series,:price,:image,:description,:feature)""", CATALOG)
         # Update only references to the original bundled illustrations. Keep staff photos and edits.
         db.executemany('UPDATE products SET image=? WHERE id=? AND image=?',
                        ((item['image'], item['id'], f"/{item['id']}.webp") for item in CATALOG))
@@ -316,7 +318,7 @@ def enroll_demo_customer(db, data):
 
 def catalog(db, include_archived=False):
     rows = db.execute("""SELECT id,name,category,series,price,image,description,feature,active
-                         FROM products WHERE active=1 OR ? ORDER BY rowid""", (include_archived,))
+                         FROM products WHERE id IN (SELECT id FROM storefront_products) OR ? ORDER BY rowid""", (include_archived,))
     products = {row['id']: dict(row, variants=[]) for row in rows}
     for row in db.execute('SELECT * FROM variants WHERE active=1 OR ? ORDER BY rowid', (include_archived,)):
         if row['product_id'] in products:
@@ -394,7 +396,7 @@ def product_photo(encoded, *, transparent=False):
 
 def manage_catalog(db, data):
     action = field(data, 'action')
-    product_id = data.get('id') or 'toy-' + secrets.token_hex(10)
+    product_id = data.get('id') or ('toy-' if DEMO else 'item-') + secrets.token_hex(10)
     require(isinstance(product_id, str), 'Invalid product.')
     product = db.execute('SELECT image,active FROM products WHERE id=?', (product_id,)).fetchone()
     if data.get('id') or action != 'save':
@@ -791,7 +793,7 @@ def fulfill(db, user, data):
 
 class Handler(BaseHTTPRequestHandler):
     timeout = 30
-    server_version = 'FoamField'
+    server_version = 'FoamField' if DEMO else 'Storefront'
     sys_version = ''
 
     def log_message(self, format, *args):
@@ -906,12 +908,30 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if self.command == 'GET' and url.path == '/sitemap.xml':
                 with closing(connect()) as db:
-                    self.send(200,store.marketing.sitemap(db,SITE_URL),'application/xml')
+                    db.execute('BEGIN')
+                    self.send(200,store.marketing.sitemap(db,SITE_URL,cms.pages(cms.applied(db,DEMO)).values()),'application/xml',no_store=True)
                 return
             if self.command == 'GET' and not url.path.startswith('/api/'):
                 filename = {'/': 'index.html', '/admin': 'admin.html'}.get(url.path, url.path.removeprefix('/'))
                 if url.path in ('/collections', '/cart', '/checkout', '/confirmation', '/tracking') or re.fullmatch(r'/products/[a-z0-9-]+', url.path):
                     filename = 'shop.html'
+                if re.fullmatch(r'/pages/[a-z0-9-]{1,80}',url.path):
+                    nonce=secrets.token_urlsafe(24)
+                    with closing(connect()) as db:
+                        db.execute('BEGIN')
+                        doc=cms.applied(db,DEMO)
+                        page=cms.resolve(db,doc,url.path[7:])
+                        canonical='/pages/'+page['slug']
+                        if url.path!=canonical:
+                            self.send_response(302)
+                            self.send_header('Location',canonical)
+                            self.send_header('Cache-Control','no-store')
+                            self.send_header('Content-Length','0')
+                            self.end_headers()
+                            return
+                        payload=render_public_html(PUBLIC/'index.html',nonce,path=canonical,snapshot=doc,view='page:'+page['id'],page=page)
+                        self.send(200,payload,'text/html; charset=utf-8',nonce=nonce)
+                        return
                 file = public_file(filename)
                 require(file, 'Page not found.', 404)
                 if file.suffix == '.html':
@@ -1083,14 +1103,20 @@ class Handler(BaseHTTPRequestHandler):
             action = data.get('action')
             if action == 'preview':
                 document = cms.preview(db, data)
-                return {'html': render_public_html(PUBLIC / 'index.html', 'preview', document).decode()}
+                return {'html': render_public_html(PUBLIC / 'index.html', 'preview', document,view=data.get('view','home')).decode()}
             upload = None
             if action in ('upload', 'replace'):
                 upload = cms.thumbnail(product_photo(data.get('photo'), transparent=True))
             db.execute('BEGIN IMMEDIATE')
             current = self.user(db)
             require(current and current['role'] == 'admin', 'Administrator sign-in required.', 403)
-            target = cms.change(db, data, current['email'], DEMO, upload)
+            if action in ('prepare','compare'):
+                document,result=cms.inspect_version(db,data,DEMO,self.session_id())
+                if action=='prepare':
+                    result['html']=render_public_html(PUBLIC/'index.html','preview',document).decode()
+                    audit(db,current,'CMS prepare',str(data['version']))
+                return result
+            target = cms.change(db, data, current['email'], DEMO, upload,self.session_id())
             reference = f"{data['id']} -> {target}" if action == 'replace' else target
             audit(db, current, 'CMS ' + action, reference)
             return cms.dashboard(db, DEMO) | {'target': int(target)}
@@ -1235,12 +1261,16 @@ class Handler(BaseHTTPRequestHandler):
         if route in ('/api/support', '/api/register', '/api/workshop', '/api/host', '/api/dealer', '/api/affiliate', '/api/warranty'):
             ticket = 'REQ-' + secrets.token_hex(5).upper()
             email = email_field(data, demo_address=True)
+            if route=='/api/support' and not DEMO:
+                store.accounts.limit(db,'support'+email,5)
             db.execute('INSERT INTO requests(id,kind,email,detail) VALUES (?,?,?,?)',
                        (ticket, route.removeprefix('/api/'), email, field(data, 'detail', 1000)))
+            if route=='/api/support':
+                store.mail.enqueue(db,'support',email,detail=ticket)
             return {'id': ticket}
         raise Failure('Page not found.', 404)
 
-def render_public_html(file, nonce='', preview=None, path='/'):
+def render_public_html(file, nonce='', preview=None, path='/', *, snapshot=None,view=None,page=None):
     html = file.read_text(encoding='utf-8')
     for name in ('store-header', 'store-footer', 'panel'):
         marker = f'<!-- {name} -->'
@@ -1250,20 +1280,18 @@ def render_public_html(file, nonce='', preview=None, path='/'):
         if marker in html:
             fragment = (TEMPLATES / f'{name}.html').read_text(encoding='utf-8')
             html = html.replace(marker, fragment.rstrip())
-    announcement = ('Storefront demo <span aria-hidden="true">✦</span> Sample prices and delivery areas' if DEMO else
-                    'Free local and parcel delivery on orders of $100 or more <span aria-hidden="true">✦</span> Local delivery by our team')
-    html = html.replace('<!-- store-announcement -->', announcement)
-    if file.name == 'admin.html':
-        html = html.replace('src="/cms.js"', f'src="/cms.js" nonce="{nonce}"')
-    else:
-        doc = preview
-        if doc is None:
-            with closing(connect()) as db:
-                doc = cms.applied(db) if DEMO else original()
-        html = storefront(html, doc, nonce, preview is not None)
-        if preview is None:
-            with closing(connect()) as db:
-                html = store.marketing.metadata(db,html,path,SITE_URL)
+    with closing(connect()) as db:
+        db.execute('BEGIN')
+        doc=preview or snapshot or cms.applied(db,DEMO)
+        if file.name=='admin.html':
+            html=html.replace('src="/cms.js"', f'src="/cms.js" nonce="{nonce}"')
+            if DEMO:
+                doc=cms.content.starter()
+        if view is None:
+            view='home' if file.name!='shop.html' else ('product' if path.startswith('/products/') else {'/collections':'collection','/cart':'cart'}.get(path,'checkout'))
+        html=storefront(html,doc,nonce,preview is not None,view,DEMO)
+        if preview is None and file.name!='admin.html':
+            html=store.marketing.metadata(db,html,path,SITE_URL,page,doc)
     return html.encode('utf-8')
 
 
@@ -1308,7 +1336,7 @@ if __name__ == '__main__':
     handler = logging.StreamHandler()
     handler.setFormatter(store.ops.Log())
     logging.basicConfig(handlers=[handler], level=logging.INFO)
-    LOGGER.info('Foam Field listening')
+    LOGGER.info('Storefront listening')
     host = '127.0.0.1'
     with StorefrontServer((host, int(os.getenv('PORT', '3000'))), Handler) as server:
         server.serve_forever()

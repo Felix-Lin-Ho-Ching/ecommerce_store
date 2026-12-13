@@ -1,12 +1,17 @@
 # FOAMFIELD feature status
 
-Reviewed on 13 December 2026 for `dev/frontend-maintenance`. The [demo acceptance report](DEMO_ACCEPTANCE_REPORT.md) covers the isolated, non-transactional preview. The nine commercial acceptance decisions below remain with the merchant and providers. Separate MCF checks used synthetic orders, simulated payment, mocked providers and published API models. No live or authorised sandbox transactions, deployments or commercial acceptances were performed.
+Reviewed on 14 December 2026 for `dev/frontend-maintenance`. The [demo acceptance report](DEMO_ACCEPTANCE_REPORT.md) covers the isolated, non-transactional preview. The nine commercial acceptance decisions below remain with the merchant and providers. Separate MCF checks used synthetic orders, simulated payment, mocked providers and published API models. No live or authorised sandbox transactions, deployments or commercial acceptances were performed.
 
-## Module 02 · Storefront Editor
+## Module 1 · Storefront customization
 
-**Implemented and tested in the local demo.** Administrators can edit homepage content and the responsive banner, manage design tokens and section layouts, and maintain an image library with provenance and usage records. Each banner image has its own alternative text. Replacements preserve images used in saved versions. Administrators can [inspect an earlier version](cms-version-preview.png) without changing the working copy. Saving and restoring create private versions. An administrator confirms each application to the demo. The CMS cannot publish to a live store.
+**Implemented and verified on loopback in both modes.** Administrators can replace the sample theme, edit the shared shell, arrange sections and blocks, configure responsive layouts, and author pages with stable identities, redirects and metadata. An administrator reviews the exact saved version, confirms rights and policy approval and publishes atomically. The live pointer persists across restarts. Demo application remains a separate action.
 
-The [implementation guide](CMS_IMPLEMENTATION.md) includes screenshots, migration details and test commands. [HTTP integration tests](../checks/cms_checks.py) cover access, draft isolation, validation, media, audit and rollback. The [Chromium workflow](../checks/cms.spec.mjs) checks responsive previews, keyboard and pointer reordering, the applied storefront and recovery. Uploaded images require documented permission for demo use. The CMS does not establish commercial clearance for any assets.
+- [Implementation guide](CMS_IMPLEMENTATION.md) covers the additive schema, legacy snapshots, private media, approval gates and rollback.
+- [Production integration tests](../checks/publishing_checks.py) check authorization, review expiry and reuse, concurrent edits, failure atomicity, page routes, asset protection and persistence.
+- [Browser rebrand](../checks/publishing.spec.mjs) starts with a legacy draft and creates Paper Arc using the dashboard. See the [editor](theme-editor.png), [desktop](theme-desktop.png) and [mobile](theme-mobile.png) captures.
+- [Demo integration](../checks/cms_checks.py) and [browser tests](../checks/cms.spec.mjs) retain the earlier editor, media, responsive layout and recovery coverage.
+
+Merchant review of rights and policy text remains necessary. Live providers, merchant configuration and hosting were outside this verification. US localization and Module 2 financial changes remain out of scope.
 
 ## Commerce implementation and acceptance matrix
 
@@ -27,9 +32,9 @@ The new modules share [server routes](../server.py), [validated operations](../s
 
 ### Local acceptance results
 
-The final Windows run passed 84 Python tests with zero failures (18 commerce, 25 security, 11 CMS and 30 Amazon MCF). Playwright passed 75 tests with zero failures (63 public storefront checks across three engines and three viewport sizes, seven security, two MCF, one CMS, one HTTP and one end-to-end commerce test). The new workflow pairs a mobile customer with a desktop administrator. The [Financials screenshot](commerce-financials.png) shows the simulated return after restocking. The [rendered invoice](commerce-invoice.png) uses a synthetic rate and issuer.
+The final Windows run passed 91 Python tests with zero failures (18 commerce, 25 security, 18 CMS and 30 Amazon MCF). Playwright passed 76 tests with zero failures (63 public storefront checks across three engines and three viewport sizes, seven security, two MCF, two CMS, one HTTP and one end-to-end commerce test). The new workflow pairs a mobile customer with a desktop administrator. The [Financials screenshot](commerce-financials.png) shows the simulated return after restocking. The [rendered invoice](commerce-invoice.png) uses a synthetic rate and issuer.
 
-All seven pinned Amazon model responses validated. Ruff, mypy on 35 Python files, JavaScript syntax, Stylelint and the extracted 65-file package smoke tests passed. npm audit and pip-audit reported no known vulnerabilities at the time of the run. The package imported with both demo and synthetic Stripe test settings. These checks made no provider transactions. See [test commands](../README.md#development-checks).
+All seven pinned Amazon model responses validated. Ruff, mypy on 37 Python files, JavaScript syntax, Stylelint and the extracted 67-file package smoke tests passed. npm audit and pip-audit reported no known vulnerabilities at the time of the run. The package imported with both demo and synthetic Stripe test settings. These checks made no provider transactions. See [test commands](../README.md#development-checks).
 
 ## Outstanding commercial requirements
 

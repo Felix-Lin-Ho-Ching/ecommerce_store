@@ -1,28 +1,29 @@
 const dialog = document.querySelector('#panel');
 const body = document.querySelector('#panel-body');
 const query = new URLSearchParams(location.search);
-const siteName = document.body.dataset.site || 'Foam Field';
+const siteName = document.body.dataset.site || 'Store';
+const sampleTheme = document.body.hasAttribute('data-sample');
 const currency = new Intl.NumberFormat('en-AU', { style: 'currency', currency: 'AUD' });
 const dates = new Intl.DateTimeFormat('en-AU', { timeZone: 'Australia/Sydney', dateStyle: 'medium', timeStyle: 'short' });
 const money = cents => currency.format(cents / 100);
 const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
 })[char]);
-let products = [], config = {}, filter = 'All', currentTrack = '', authMode = 'login';
+let products = [], config = {}, currentTrack = '', authMode = 'login';
 let cart = {};
 try { cart = JSON.parse(localStorage.getItem('foam-cart')) || {}; } catch {}
 let toastTimer;
 
 // A picture element swaps sources automatically but has only one alt attribute.
 function syncBannerAlt(doc) {
-  const source = doc.querySelector('.hero-photo source[data-alt]');
-  if (!source) return;
+  for (const source of doc.querySelectorAll('picture source[data-alt]')) {
   const image = source.parentElement.querySelector('img');
   const desktopAlt = image.alt;
   const mobile = doc.defaultView.matchMedia(source.media);
   const update = () => { image.alt = mobile.matches ? source.dataset.alt : desktopAlt; };
   mobile.addEventListener('change', update);
   update();
+  }
 }
 syncBannerAlt(document);
 
@@ -106,16 +107,80 @@ function card(product) {
       </div>
     </article>`;
 }
-function renderProducts() {
-  const grid = document.querySelector('#products');
-  if (!grid) return;
-  grid.innerHTML = products.filter(product => filter === 'All' || product.category === filter).map(card).join('') ||
-    '<p>No products in this category.</p>';
-  document.querySelectorAll('[data-filter]').forEach(button => {
-    button.classList.toggle('selected', button.dataset.filter === filter);
-    button.setAttribute('aria-pressed', String(button.dataset.filter === filter));
-  });
+const crumb = (label = 'Shop') => '<p class="crumb"><a href="/">Home</a> / ' + escape(label) + '</p>';
+const routeForm = (type, controls, label) => '<form method="post" class="panel-form" data-route-form="' + type + '">' +
+  controls + '<button class="button">' + label + '</button><output class="error" role="status"></output></form>';
+
+function productDetail(item) {
+  const gallery = [{url:item.image,label:'Product photo'},...(item.gallery || [])];
+  return crumb(item.category) + '<div class="shop-columns product-columns"><section class="shop-box" aria-label="Product gallery">' +
+    '<img class="shop-photo" id="main-photo" src="' + escape(item.image) + '" alt="' + escape(item.name) + '">' +
+    '<div class="gallery-buttons">' + gallery.map((photo,index) => '<button type="button" data-photo="' + escape(photo.url) +
+      '" data-caption="' + escape(item.name + ' — ' + photo.label) + '" aria-label="' + escape(photo.label) +
+      '" aria-pressed="' + (index === 0) + '"><img src="' + escape(photo.url) + '" alt=""></button>').join('') + '</div></section>' +
+    '<section class="shop-box"><p class="eyebrow">' + escape(item.series) + '</p><h1>' + escape(item.name) + '</h1><p>' +
+    escape(item.description) + '</p><p>' + escape(item.feature) + '</p>' +
+    (item.variants.some(variant => variant.stock > 0) ? routeForm('add',
+      '<label>Option<select class="field" name="variant">' + offers(item).map(variant => '<option value="' +
+      escape(variant.id) + '"' + (variant.stock ? '' : ' disabled') + '>' + escape(variant.label) + ' · ' +
+      money(variant.price) + ' · ' + (variant.stock ? variant.stock + ' available' : 'Sold out') + '</option>').join('') +
+      '</select></label>', 'Add to cart') : '<p>Sold out</p>') +
+    '<p><a href="/cart">View cart →</a></p><p>' + (item.variants.some(variant => variant.mcf) ?
+      'Amazon Standard is available for eligible options. Review your delivery fee and dates at checkout.' :
+      'Australian parcel delivery. Local employee delivery depends on your postcode.') + '</p></section></div>';
 }
+function renderProducts(doc = document, entries = products) {
+  const categories = [...new Set(entries.map(p => p.category))];
+  const sample = doc.body.hasAttribute('data-sample');
+  for (const grid of doc.querySelectorAll('[data-product-grid]')) {
+    const section = grid.closest('.catalog');
+    const filter = section?.dataset.category || 'All';
+    grid.innerHTML = entries.filter(product => filter === 'All' || product.category === filter).map(card).join('') ||
+      '<p>No products in this category.</p>';
+    const filters = section?.querySelector('.filters');
+    if (!filters) continue;
+    if (!filters.childElementCount) filters.innerHTML = ['All', ...categories].map(category =>
+      `<button type="button" data-filter="${escape(category)}">${escape(category === 'All' ? (sample ? 'All gear' : 'All products') : sample && category === 'Darts & Gear' ? 'Darts & gear' : category)}</button>`).join('');
+    filters.querySelectorAll('button').forEach(button => {
+      button.classList.toggle('selected', button.dataset.filter === filter);
+      button.setAttribute('aria-pressed', String(button.dataset.filter === filter));
+    });
+  }
+  for (const slot of doc.querySelectorAll('[data-featured],[data-example-product]')) {
+    const product = slot.dataset.featured ? entries.find(p => p.id === slot.dataset.featured) : entries[0];
+    slot.innerHTML = product ? (slot.dataset.featured ? card(product) : productDetail(product)) : '<p>Product unavailable</p>';
+  }
+}
+
+function setupRotations(doc) {
+  const win = doc.defaultView;
+  for (const group of doc.querySelectorAll('[data-cycle]')) {
+    const slides = [...group.querySelectorAll('[data-slide]')];
+    const seconds = Number(group.dataset.cycle);
+    const pause = group.querySelector('[data-step="pause"]');
+    let current = 0, paused = win.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const display = () => {
+      slides.forEach((slide, i) => { slide.hidden = i !== current; });
+      if (pause) pause.textContent = paused ? 'Play' : 'Pause';
+    };
+    const move = delta => {
+      current = (current + delta + slides.length) % slides.length;
+      display();
+    };
+    group.addEventListener('click', event => {
+      const step = event.target.dataset.step;
+      if (!step) return;
+      if (step === 'pause') { paused = !paused; display(); }
+      else move(Number(step));
+    });
+    if (seconds) win.setInterval(() => {
+      if (!paused && !doc.hidden && !group.matches(':hover,:focus-within')) move(1);
+    }, seconds * 1000);
+    display();
+  }
+  doc.querySelector('[data-dismiss]')?.addEventListener('click', e => { e.target.closest('.bulletin').hidden = true; });
+}
+setupRotations(document);
 const cartLines = () => availableOffers().filter(product => cart[product.id]);
 const cartTotal = () => cartLines().reduce((sum, product) => sum + cart[product.id] * product.price, 0);
 function cartView() {
@@ -340,55 +405,18 @@ function encodePhoto(file) {
   });
 }
 const information = {
-  safety: ['Set up a play zone', `
-    <p>
-      Choose an open area, agree on boundaries and set up targets away from roads, pets and bystanders.
-      Wear eye protection and follow the age and safety guidance on the product packaging.
-    </p>
-    <p>
-      For a target challenge, set up cardboard targets and take turns scoring points with foam darts.
-      Pause play before retrieving darts.
-    </p>`],
-  about: ['About ' + siteName, `
-    <p>
-      ${escape(siteName)} is a storefront demonstration for Nerf foam-dart toys and accessories.
-      Prices, stock, parcel shipping and local delivery are examples. Nerf is a Hasbro trademark.
-    </p>`],
   workshops: ['Play workshops', `
-    <p>Try the forms for requesting a workshop or applying to host one. Submissions are saved locally.</p>
+    <p>Request a workshop or apply to host one.</p>
     <div class="row">
       <button type="button" class="button" data-view="workshop">Request a workshop</button>
       <button type="button" class="secondary" data-view="host">Apply to host</button>
     </div>`],
   partners: ['Retail and affiliate partners', `
-    <p>Try the retail or affiliate inquiry form. The demo saves submissions for review in the staff portal.</p>
+    <p>Choose a retail or affiliate inquiry.</p>
     <div class="row">
       <button type="button" class="button" data-view="dealer">Retail partner inquiry</button>
       <button type="button" class="secondary" data-view="affiliate">Affiliate inquiry</button>
     </div>`],
-  resources: ['Product resources', `
-    <p>
-      <a href="https://instructions.hasbro.com/" target="_blank" rel="noopener noreferrer">
-        Search Hasbro product manuals <span aria-hidden="true">↗</span>
-      </a>
-    </p>
-    <details>
-      <summary>Which darts fit my blaster?</summary>
-      <p>Check the product packaging and manufacturer manual for the compatible dart type.</p>
-    </details>
-    <details>
-      <summary>How do I track delivery?</summary>
-      <p>Use the private tracking link from your order. The order history shows dispatch and arrival updates.</p>
-    </details>
-    <details>
-      <summary>How do I report a faulty toy?</summary>
-      <p>Submit a warranty request with the order reference and a description of the issue.</p>
-    </details>
-    <p class="row">
-      <button type="button" class="secondary" data-view="register">Register a product</button>
-      <button type="button" class="secondary" data-view="warranty">Request warranty help</button>
-      <button type="button" class="secondary" data-view="support">Contact the shop</button>
-    </p>`],
 };
 function showPrivacy() {
   const days = count => `${count} ${count === 1 ? 'day' : 'days'}`;
@@ -402,7 +430,7 @@ function showPrivacy() {
     You can delete a customer profile and its saved addresses. Order records, invoices and other inquiries
     remain available for separate review. Backups are managed separately.
   </p>` : '<p>Stripe hosts card entry and receives the receipt email at checkout. We use a mail provider for account links, order updates and confirmed subscriptions. Unsubscribe using a campaign link or delete your profile under Profile & privacy. Orders, invoices and support records are retained separately.</p>';
-  show('Privacy in the preview', `<p>
+  show(config.demo?'Privacy in the preview':'Account data and privacy', `<p>
     ${escape(siteName)} stores account emails, password hashes, order and delivery details, newsletter emails,
     and inquiry emails and messages in its local database. Staff can review inquiries.
   </p>` + retention + `<p>
@@ -456,7 +484,7 @@ async function view(name) {
   if (information[name]) return show(...information[name]);
   if (inquiries[name]) {
     const [title, label, submit] = inquiries[name];
-    return show(title, '<p>Staff can review your email and message. In the demo, use a fictional .test email and fictional details. Leave passwords and payment details out of your message.</p>' +
+    return show(title, '<p>Staff can review your email and message. ' + (config.demo ? 'In the demo, use a fictional .test email and fictional details. ' : '') + 'Leave passwords and payment details out of your message.</p>' +
       form(name, input('Email', 'email', 'email') + '<label>' + label +
       '<textarea required maxlength="1000" name="detail"></textarea></label>', submit));
   }
@@ -473,7 +501,7 @@ async function view(name) {
     case 'locations': case 'manage-locations': return storeLocations(name === 'manage-locations');
     case 'gift':
       await loadCatalog();
-      return show('Gift guide', '<p>Browse toys and gear by price, from foam dart refills to complete blasters.</p>' +
+      return show('Gift guide', '<p>Browse products by price.</p>' +
         products.slice().sort((a, b) => a.price - b.price).map(product => '<div class="entry row spread"><button class="name" data-product="' +
           escape(product.id) + '">' + escape(product.name) + '</button><b>' + money(product.price) + '</b></div>').join(''));
     case 'checkout': return checkoutView();
@@ -490,7 +518,7 @@ async function view(name) {
         (config.demo ? '<p>These are sample delivery options and prices for the demo.</p>' : '') +
         '<p>Choose parcel shipping or employee delivery at checkout. Dispatch assigns eligible local orders to a driver. ' +
         'Shipment status appears after staff record the shipment.</p><p>Delivery costs $5.95 locally or $9.95 by parcel. ' +
-        'Local and parcel delivery are free on orders of $100 or more. For eligible toys, Amazon Standard has a separate fee shown at checkout.</p>' +
+        'Local and parcel delivery are free on orders of $100 or more. For eligible products, Amazon Standard has a separate fee shown at checkout.</p>' +
         form('postcode', input('Check your postcode', 'postcode', 'text', 'inputmode="numeric" pattern="[0-9]{4}"'), 'Check local delivery') +
         '<p><a class="secondary" href="/tracking">Track an order</a></p>');
     case 'returns':
@@ -499,12 +527,12 @@ async function view(name) {
           '<label>Reason<textarea required maxlength="500" name="reason"></textarea></label>', 'Submit request'));
     case 'compare':
       if (!config.products) await loadCatalog();
-      return show('Compare blasters', `
+      return show(sampleTheme ? 'Compare blasters' : 'Compare products', `
         <table class="compare">
           <thead>
-            <tr><th scope="col">Blaster</th><th scope="col">Feature</th><th scope="col">Price</th></tr>
+            <tr><th scope="col">Product</th><th scope="col">Feature</th><th scope="col">Price</th></tr>
           </thead>
-          <tbody>${products.filter(item => item.category === 'Blasters').map(item => `
+          <tbody>${products.filter(item => !sampleTheme || item.category === 'Blasters').map(item => `
             <tr>
               <th scope="row"><a class="name" href="/products/${encodeURIComponent(item.id)}">${escape(item.name)}</a></th>
               <td>${escape(item.feature)}</td>
@@ -520,7 +548,7 @@ document.addEventListener('click', async event => {
   const data = button.dataset;
   try {
     if (button.id === 'close') return dialog.close();
-    if (data.filter) { filter = data.filter; return renderProducts(); }
+    if (data.filter) { button.closest('.catalog').dataset.category = data.filter; return renderProducts(); }
     if (data.view) return await view(data.view);
     if ('editProduct' in data) return await editProduct(data.editProduct);
     if ('locationEdit' in data) return await editLocation(data.locationEdit);

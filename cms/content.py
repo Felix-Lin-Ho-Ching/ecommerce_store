@@ -1,6 +1,9 @@
 """The entire editor vocabulary. Only fixed components and typed values cross this boundary."""
 
+import json
 import re
+from copy import deepcopy
+from urllib.parse import unquote
 
 DEVICES = ("desktop", "tablet", "mobile")
 FONTS = {
@@ -91,34 +94,6 @@ COLUMNS = {
 }
 
 
-def component(kind):
-    layout = {
-        device: dict(
-            width="auto",
-            padding=-1,
-            margin=0,
-            columns=0,
-            **({"height": 0} if kind == "banner" else {}),
-        )
-        for device in DEVICES
-    }
-    return dict(
-        kind=kind,
-        visible=True,
-        align="center" if kind == "perks" else "left",
-        background="",
-        layout=layout,
-        **COPY[kind],
-    )
-
-
-def original():
-    return {
-        "brand": BRAND,
-        "sections": [component(kind) for kind in COPY if kind != "info"],
-    }
-
-
 class Invalid(Exception):
     def __init__(self, message, status=400):
         super().__init__(message)
@@ -162,90 +137,642 @@ def colour(value):
     )
 
 
-def validate(doc):
-    keys(doc, ("brand", "sections"))
-    brand = doc["brand"]
-    keys(brand, BRAND)
-    plain(brand["name"], 60, True)
-    for name in ("primary", "secondary", "background", "text", "header", "footer"):
-        colour(brand[name])
-    for name in ("headingFont", "bodyFont"):
-        check(
-            isinstance(brand[name], str) and brand[name] in FONTS,
-            "Select a supported font.",
+BRAND.update(
+    tagline="Nerf Blasters & Gear",
+    mobileLogo=None,
+    width=1280,
+    headingSize=44,
+    button="solid",
+    border="solid",
+    borderWidth=1,
+    headerText="",
+    footerText="",
+    sample=True,
+)
+COLUMNS.update(
+    cards=4,
+    rich=3,
+    buttons=6,
+    faq=2,
+    contact=3,
+    form=1,
+    featured=4,
+    collections=4,
+    slideshow=1,
+    divider=1,
+    core=4,
+)
+KINDS = {
+    "banner": "Hero banner",
+    "perks": "Benefits",
+    "catalog": "Product grid",
+    "guides": "Content cards",
+    "newsletter": "Newsletter",
+    "info": "Image with text",
+    "cards": "Cards",
+    "rich": "Rich text",
+    "buttons": "Button group",
+    "faq": "FAQ accordion",
+    "contact": "Contact information",
+    "form": "Contact form",
+    "featured": "Featured products",
+    "collections": "Featured collections",
+    "slideshow": "Image slideshow",
+    "divider": "Divider & spacing",
+    "core": "Store content",
+}
+PAGES = {
+    "custom": "Custom page",
+    "about": "About us",
+    "contact": "Contact us",
+    "faq": "Frequently asked questions",
+    "shipping": "Shipping and delivery",
+    "returns": "Returns and refunds",
+    "privacy": "Privacy policy",
+    "terms": "Terms and conditions",
+    "warranty": "Warranty policy",
+}
+POLICY = ("shipping", "returns", "privacy", "terms", "warranty")
+RESERVED = [
+    "api",
+    "admin",
+    "products",
+    "product",
+    "collections",
+    "collection",
+    "account",
+    "accounts",
+    "checkout",
+    "cart",
+    "orders",
+    "tracking",
+    "confirmation",
+    "login",
+    "signup",
+    "logout",
+    "pages",
+    "cms-media",
+    "gallery-photos",
+    "product-photos",
+    "healthz",
+    "readyz",
+    "index",
+    "shop",
+    "sitemap",
+    "robots",
+]
+ACTIONS = [
+    "support",
+    "account",
+    "cart",
+    "staff",
+    "locations",
+    "shipping",
+    "returns",
+    "privacy",
+    "register",
+    "warranty",
+    "compare",
+    "gift",
+    "partners",
+    "workshops",
+    "workshop",
+    "dealer",
+    "host",
+    "affiliate",
+]
+DEMO_ACTIONS = ["safety", "about", "resources"]
+CROP = {"x": 50, "y": 50, "zoom": 100, "fit": "cover"}
+
+
+def link(label="New link", destination="/collections"):
+    return {"label": label, "link": destination, "device": "all", "children": []}
+
+
+def block(**changes):
+    return (
+        dict(
+            title="",
+            description="",
+            label="",
+            link="",
+            image=None,
+            mobileImage=None,
+            icon="",
+            style="plain",
+            align="left",
+            visible=True,
+            background="",
+            text="",
+            **CROP,
         )
-    number(brand["size"], 12, 22)
-    number(brand["radius"], 0, 32)
-    number(brand["spacing"], 8, 32)
-    number(brand["headerHeight"], 52, 128)
-    check(brand["footerAlign"] in ("left", "center", "right"))
-    sections = doc["sections"]
-    check(
-        isinstance(sections, list) and 5 <= len(sections) <= 25,
-        "Use up to 20 information sections.",
+        | changes
     )
-    required = set(COPY) - {"info"}
-    for section in sections:
-        check(isinstance(section, dict))
-        kind = section.get("kind")
-        check(isinstance(kind, str) and kind in COPY, "Unknown component.")
-        if kind != "info":
-            check(kind in required, "Each built-in component must appear once.")
-            required.remove(kind)
-        expected = component(kind)
-        keys(section, expected)
-        check(
-            type(section["visible"]) is bool
-            and section["align"] in ("left", "center", "right")
+
+
+def component(kind):
+    layout = {
+        d: dict(
+            width="auto",
+            padding=-1,
+            margin=0,
+            columns=0,
+            **({"height": 0} if kind in ("banner", "slideshow", "divider") else {}),
         )
-        if section["background"] != "":
-            colour(section["background"])
-        for name in ("label", "heading", "accent", "description"):
-            if name in section:
-                plain(
-                    section[name],
-                    1500 if name == "description" else 120,
-                    name == "heading",
+        for d in DEVICES
+    }
+    base = {
+        "kind": kind,
+        "visible": True,
+        "align": "center" if kind == "perks" else "left",
+        "background": "",
+        "layout": layout,
+        "blocks": [],
+    }
+    copy = deepcopy(COPY.get(kind, {"heading": KINDS[kind], "description": ""}))
+    if kind == "core":
+        return base
+    copy.pop("items", None)
+    if kind == "banner":
+        copy.update(bundled=False)
+    if kind == "info":
+        copy.update(mobileImage=None, **CROP)
+    if kind == "slideshow":
+        copy.update(interval=6)
+    if kind in ("form", "newsletter"):
+        copy["submit"] = "Send message" if kind == "form" else "Sign up"
+    if kind in (
+        "guides",
+        "perks",
+        "cards",
+        "buttons",
+        "featured",
+        "collections",
+        "faq",
+        "slideshow",
+    ):
+        base["blocks"] = [block(title="New item")]
+    return base | copy
+
+
+def section(kind):
+    """Neutral defaults for every inserted section."""
+    s = component(kind)
+    if "heading" in s:
+        s["heading"] = KINDS[kind]
+    for k in ("label", "accent", "description"):
+        if k in s:
+            s[k] = ""
+    if kind == "banner":
+        s["blocks"] = [block(label="Shop", link="/collections", style="accent")]
+    if kind == "buttons":
+        s["blocks"] = [block(label="Browse", link="/collections", style="solid")]
+    if kind == "divider":
+        s["heading"] = ""
+    return s
+
+
+def page_template(kind):
+    parts = [section({"faq": "faq", "contact": "form"}.get(kind, "rich"))]
+    parts[0]["heading"] = ""
+    if kind == "faq":
+        parts[0]["blocks"] = []
+    return {
+        "type": kind,
+        "title": PAGES[kind],
+        "slug": kind,
+        "status": "draft",
+        "approved": False,
+        "seoTitle": "",
+        "seoDescription": "",
+        "sections": parts,
+    }
+
+
+def shell(sample):
+    header = [link("Shop"), link("Track order", "/tracking")]
+    menus = [
+        link("Track order", "/tracking"),
+        link("Returns", "action:returns"),
+        link("Contact", "action:support"),
+        link("Staff portal", "action:staff"),
+    ]
+    if sample:
+        header[1:1] = [
+            link("Compare", "action:compare"),
+            link("Resources", "/#guides"),
+            link("Find a store", "action:locations"),
+        ]
+        menus = [
+            link(label, dst if dst.startswith("/") else "action:" + dst)
+            for label, dst in (
+                ("Track order", "/tracking"),
+                ("Returns", "returns"),
+                ("Product registration", "register"),
+                ("Contact", "support"),
+                ("Delivery areas", "shipping"),
+                ("Find a store", "locations"),
+                ("Partners", "partners"),
+                ("Warranty request", "warranty"),
+                ("About", "about"),
+                ("Privacy", "privacy"),
+                ("Store admin", "/admin"),
+                ("Staff portal", "staff"),
+            )
+        ]
+    return {
+        "pages": [],
+        "header": {
+            "items": header,
+            "layout": "spread",
+            "sticky": False,
+            "mobile": "inline",
+        },
+        "announcement": {
+            "visible": False,
+            "rotate": False,
+            "dismiss": False,
+            "seconds": 6,
+            "size": 14,
+            "align": "center",
+            "background": "#17235a",
+            "text": "#ffffff",
+            "items": [],
+        },
+        "footer": {
+            "logo": None,
+            "showLogo": True,
+            "description": "Storefront demo. Nerf is a Hasbro trademark. Main catalog photos are credited to Hasbro. The banner image is illustrative."
+            if sample
+            else "",
+            "contact": "",
+            "copyright": "",
+            "showDescription": True,
+            "showContact": True,
+            "showCopyright": True,
+            "showMenus": True,
+            "showSocial": True,
+            "showNewsletter": False,
+            "newsletter": "Newsletter",
+            "showPayments": False,
+            "columns": 3,
+            "groups": [{"title": "", "items": menus, "visible": True}],
+            "social": [],
+        },
+        "templates": {
+            k: {"title": title, "description": "", "sections": [component("core")]}
+            for k, title in (
+                ("collection", "Shop Nerf toys" if sample else "Shop"),
+                ("product", ""),
+                ("cart", "Your cart"),
+            )
+        },
+    }
+
+
+def original():
+    return upgrade(
+        {
+            "brand": {},
+            "sections": [
+                {"kind": kind, **deepcopy(values)}
+                for kind, values in COPY.items()
+                if kind != "info"
+            ],
+        }
+    )
+
+
+def upgrade(doc):
+    """Read v1 snapshots without rewriting the original bytes or IDs."""
+    if set(doc) != {"brand", "sections"}:
+        return doc
+    result = shell(True) | {"brand": BRAND | doc["brand"], "sections": []}
+    for old in doc["sections"]:
+        kind = old["kind"]
+        s = component(kind) | old
+        items = s.pop("items", [])
+        if kind == "perks":
+            s["blocks"] = [
+                block(title=t, icon=i, align="center")
+                for t, i in zip(items, "◎↝↺◇", strict=True)
+            ]
+        if kind == "guides":
+            s["blocks"] = [
+                block(
+                    title=items[2 * i],
+                    description=items[2 * i + 1],
+                    link="action:" + key,
+                    style="panel",
                 )
-        if "items" in section:
-            items = section["items"]
-            check(isinstance(items, list) and len(items) == len(COPY[kind]["items"]))
-            for item in items:
-                plain(item, 100, True)
-        if kind == "info":
-            check(section["imageSide"] in ("left", "right", "top", "bottom"))
+                for i, (key, _, _) in enumerate(GUIDES)
+            ]
         if kind == "banner":
-            colour(section["overlay"])
-            for name in ("opacity", "x", "y"):
-                number(section[name], 0, 100)
-            number(section["zoom"], 100, 250)
-            check(section["fit"] in ("cover", "contain"))
-        keys(section["layout"], DEVICES)
-        for settings in section["layout"].values():
-            keys(settings, expected["layout"]["desktop"])
-            check(settings["width"] in ("auto", "full", "contained", "narrow"))
-            number(settings["padding"], -1, 160)
-            number(settings["margin"], 0, 160)
-            number(settings["columns"], 0, COLUMNS[kind])
-            if kind == "banner":
-                number(settings["height"], 0, 1000)
-    check(not required, "Use visibility to hide a built-in component.")
+            s.update(
+                bundled=True,
+                blocks=[
+                    block(
+                        label="Shop blasters",
+                        link="/collections?category=Blasters",
+                        style="accent",
+                    ),
+                    block(label="Compare blasters", link="action:compare"),
+                ],
+            )
+        result["sections"].append(s)
+    return result
+
+
+def starter():
+    return shell(False) | {
+        "brand": BRAND
+        | {
+            "name": "Store",
+            "tagline": "",
+            "sample": False,
+            "headingFont": "System",
+            "primary": "#174f48",
+            "secondary": "#dabd87",
+            "footer": "#172c29",
+            "text": "#142722",
+        },
+        "sections": [section("catalog") | {"heading": "Shop"}],
+    }
+
+
+def sequence(items, limit=40):
+    check(
+        isinstance(items, list) and len(items) <= limit,
+        f"Use at most {limit} entries here.",
+    )
+    return items
+
+
+def flag(value):
+    check(type(value) is bool, "Expected an on/off setting.")
+
+
+def align(value):
+    check(value in ("left", "center", "right"), "Choose an alignment.")
+
+
+def destination(value, optional=False):
+    plain(value, 500, not optional)
+    if value == "" and optional:
+        return
+    check(
+        value == value.strip() and not re.search(r'[\s"\\\x60<>\x00-\x1f\x7f]', value),
+        "Remove spaces or unsafe characters from this link.",
+    )
+    if value in (
+        "/",
+        "/cart",
+        "/collections",
+        "/tracking",
+        "/admin",
+        "/#guides",
+        "/collections#collection-search",
+    ):
+        return
+    if value.startswith("action:"):
+        check(value[7:] in ACTIONS + DEMO_ACTIONS, "Unsupported store action.")
+        return
+    if re.fullmatch(r"page:[a-z0-9-]{1,64}|/products/[a-z0-9-]{1,100}", value):
+        return
+    if re.fullmatch(
+        r"/collections\?category=(?:[\w.-]|%[0-9A-Fa-f]{2}|\+){1,200}", value
+    ):
+        plain(unquote(value), 240, True)
+        return
+    check(
+        re.fullmatch(
+            r"https://(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}(?::443)?(?:[/?#][^\s]*)?",
+            value,
+        )
+        and not re.search(r"[\x00-\x1f\\]", unquote(value)),
+        "Choose a supported destination or a complete HTTPS address.",
+    )
+
+
+def validate_links(items, depth=0):
+    for item in sequence(items, 25):
+        keys(item, link())
+        plain(item["label"], 100, True)
+        destination(item["link"], bool(item["children"]))
+        check(item["device"] in ("all", "desktop", "mobile"))
+        check(depth < 2 or not item["children"], "Menus support three levels.")
+        validate_links(item["children"], depth + 1)
+
+
+def crop(item):
+    for k in ("x", "y"):
+        number(item[k], 0, 100)
+    number(item["zoom"], 100, 250)
+    check(item["fit"] in ("cover", "contain"))
+
+
+def validate_sections(items, template=False):
+    cores = 0
+    for s in sequence(items):
+        check(isinstance(s, dict))
+        kind = s.get("kind")
+        check(isinstance(kind, str) and kind in KINDS, "Unknown section.")
+        expected = component(kind)
+        keys(s, expected)
+        if kind == "core":
+            cores += 1
+            check(
+                s["visible"] and not s["blocks"],
+                "Keep the essential store content visible.",
+            )
+        flag(s["visible"])
+        align(s["align"])
+        if s["background"] != "":
+            colour(s["background"])
+        for key in ("label", "heading", "accent", "description", "submit"):
+            if key in s:
+                plain(s[key], 1500 if key == "description" else 120, key == "submit")
+        if kind == "info":
+            check(s["imageSide"] in ("left", "right", "top", "bottom"))
+        if kind in ("info", "banner"):
+            crop(s)
+        if kind == "banner":
+            colour(s["overlay"])
+            number(s["opacity"], 0, 100)
+            flag(s["bundled"])
+        if kind == "slideshow":
+            number(s["interval"], 0, 60)
+        for b in sequence(s["blocks"]):
+            keys(b, block())
+            plain(b["title"], 160)
+            plain(b["description"], 1500)
+            plain(b["icon"], 12)
+            plain(b["label"], 100)
+            destination(b["link"], True)
+            check(b["style"] in ("plain", "panel", "solid", "accent", "outline"))
+            for k in ("background", "text"):
+                if b[k] != "":
+                    colour(b[k])
+            align(b["align"])
+            flag(b["visible"])
+            crop(b)
+        keys(s["layout"], DEVICES)
+        for d, l in s["layout"].items():
+            keys(l, expected["layout"][d])
+            check(l["width"] in ("auto", "full", "contained", "narrow"))
+            number(l["padding"], -1, 160)
+            number(l["margin"], 0, 160)
+            number(l["columns"], 0, COLUMNS[kind])
+            if "height" in l:
+                number(l["height"], 0, 1000)
+    check(
+        cores == int(template),
+        "A shop template must have one locked store content section.",
+    )
+
+
+def validate(doc):
+    keys(doc, (*shell(False), "sections", "brand"))
+    check(
+        len(json.dumps(doc, ensure_ascii=False).encode("utf-8", "replace"))
+        <= 1_500_000,
+        "This design exceeds 1.5 MB.",
+    )
+    b = doc["brand"]
+    keys(b, BRAND)
+    plain(b["name"], 60, True)
+    plain(b["tagline"], 120)
+    for k in (
+        "primary",
+        "secondary",
+        "background",
+        "text",
+        "header",
+        "footer",
+        "headerText",
+        "footerText",
+    ):
+        if k not in ("headerText", "footerText") or b[k] != "":
+            colour(b[k])
+    for k in ("headingFont", "bodyFont"):
+        check(isinstance(b[k], str) and b[k] in FONTS, "Select a supported font.")
+    for k, low, high in (
+        ("size", 12, 22),
+        ("radius", 0, 32),
+        ("spacing", 8, 32),
+        ("headerHeight", 52, 128),
+        ("width", 720, 1920),
+        ("headingSize", 24, 80),
+        ("borderWidth", 0, 6),
+    ):
+        number(b[k], low, high)
+    align(b["footerAlign"])
+    flag(b["sample"])
+    check(
+        b["button"] in ("solid", "outline", "pill")
+        and b["border"] in ("solid", "dashed", "double", "none")
+    )
+    h = doc["header"]
+    keys(h, ("items", "layout", "sticky", "mobile"))
+    flag(h["sticky"])
+    check(
+        h["layout"] in ("spread", "center", "stacked")
+        and h["mobile"] in ("inline", "drawer")
+    )
+    validate_links(h["items"])
+    a = doc["announcement"]
+    keys(a, shell(False)["announcement"])
+    for k in ("visible", "rotate", "dismiss"):
+        flag(a[k])
+    number(a["seconds"], 3, 60)
+    number(a["size"], 11, 28)
+    align(a["align"])
+    colour(a["background"])
+    colour(a["text"])
+    for item in sequence(a["items"], 12):
+        keys(item, ("label", "link"))
+        plain(item["label"], 240, True)
+        destination(item["link"], True)
+    f = doc["footer"]
+    keys(f, shell(False)["footer"])
+    for k in f:
+        if k.startswith("show"):
+            flag(f[k])
+    number(f["columns"], 1, 6)
+    for k in ("description", "copyright", "contact", "newsletter"):
+        plain(f[k], 1500)
+    validate_links(f["social"], 2)
+    for item in f["social"]:
+        check(item["link"].startswith("https://"), "Social profiles need HTTPS links.")
+    for group in sequence(f["groups"], 12):
+        keys(group, ("title", "visible", "items"))
+        plain(group["title"], 120)
+        flag(group["visible"])
+        validate_links(group["items"])
+    validate_sections(doc["sections"])
+    keys(doc["templates"], ("collection", "product", "cart"))
+    for tpl in doc["templates"].values():
+        keys(tpl, ("title", "description", "sections"))
+        plain(tpl["title"], 120)
+        plain(tpl["description"], 1500)
+        validate_sections(tpl["sections"], True)
+    ids: set[str] = set()
+    slugs: set[str] = set()
+    for page in sequence(doc["pages"], 80):
+        keys(page, (*page_template("custom"), "id"))
+        plain(page["id"], 64, True)
+        plain(page["slug"], 80, True)
+        slug = page["slug"]
+        check(
+            re.fullmatch(r"[a-z0-9-]+", page["id"]) and page["id"] not in ids,
+            "Duplicate page identity.",
+        )
+        check(
+            re.fullmatch("[a-z0-9]+(-[a-z0-9]+)*", slug)
+            and slug not in slugs
+            and slug not in RESERVED,
+            "Choose a unique, non-reserved lowercase page slug.",
+        )
+        slugs.add(slug)
+        ids.add(page["id"])
+        plain(page["title"], 120, True)
+        plain(page["seoTitle"], 120)
+        plain(page["seoDescription"], 300)
+        flag(page["approved"])
+        check(
+            isinstance(page["type"], str)
+            and page["type"] in PAGES
+            and page["status"] in ("draft", "published", "archived")
+        )
+        validate_sections(page["sections"])
     for _, image, _ in references(doc):
         keys(image, ("id", "alt"))
         number(image["id"])
         plain(image["alt"], 240)
 
 
+def regions(doc):
+    yield "Home", doc["sections"], True
+    for name, tpl in doc["templates"].items():
+        yield name, tpl["sections"], True
+    for p in doc["pages"]:
+        yield "Page " + p["slug"], p["sections"], p["status"] == "published"
+
+
 def references(doc):
-    """Capture alt text per placement so library edits cannot change a saved page."""
-    for name in ("logo", "favicon"):
+    for name in ("logo", "mobileLogo", "favicon"):
         if doc["brand"][name] is not None:
             yield name, doc["brand"][name], True
-    for index, section in enumerate(doc["sections"], 1):
-        for name in ("image", "mobileImage"):
-            if section.get(name) is not None:
-                yield (
-                    f"{index}. {section['kind']} / {name}",
-                    section[name],
-                    section["visible"],
-                )
+    f = doc["footer"]
+    if f["logo"] is not None:
+        yield "footer logo", f["logo"], f["showLogo"]
+    for region, items, active in regions(doc):
+        for i, s in enumerate(items):
+            for j, b in enumerate([s, *s["blocks"]]):
+                for name in ("image", "mobileImage"):
+                    if b.get(name) is not None:
+                        yield (
+                            f"{region} / {i + 1}. {s['kind']} / {j} / {name}",
+                            b[name],
+                            active and s["visible"] and b["visible"],
+                        )

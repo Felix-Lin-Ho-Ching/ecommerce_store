@@ -1,0 +1,375 @@
+/* Shared presentation for validated theme components. */
+.wrap {
+  max-width: var(--max);
+}
+[hidden] {
+  display: none !important;
+}
+body:not([data-sample]) .logo {
+  font: bold clamp(1.25rem, 2vw, 2rem)/1.2 var(--heading);
+}
+body:not([data-sample]) main :is(h1, h2),
+.page-title {
+  font: bold clamp(1.6rem, 5vw, var(--heading-size))/1.12 var(--heading);
+  letter-spacing: -0.025em;
+  margin-block: 0 0.55em;
+}
+body:not([data-sample]) .hero {
+  background: var(--blue);
+  color: var(--on-primary);
+}
+body:not([data-sample]) .hero :is(h1, h2) {
+  font-size: clamp(2rem, 6vw, calc(1.65 * var(--heading-size)));
+  max-width: 18ch;
+  margin-bottom: 0.32em;
+  text-wrap: balance;
+}
+body:not([data-sample]) .hero em {
+  color: var(--accent);
+  font-style: normal;
+}
+body:not([data-sample]) .intro {
+  color: inherit;
+  max-width: 40ch;
+}
+body:not([data-sample]) .newsletter {
+  background: var(--blue);
+  color: var(--on-primary);
+}
+body:not([data-sample]) :is(.guides, .perks) {
+  background: color-mix(in srgb, var(--blue) 6%, var(--surface));
+  color: var(--ink);
+}
+body:not([data-sample])
+  :is(
+    .card,
+    .shop-box,
+    .secondary,
+    .panel-form input,
+    .panel-form textarea,
+    .field,
+    .theme-item.panel
+  ) {
+  border: var(--stroke);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--ink);
+}
+body:not([data-sample]) :is(.filters, .hero-links) {
+  flex-wrap: wrap;
+}
+body:not([data-sample]) .guide-grid span {
+  color: inherit;
+}
+body[data-buttons='pill'] :is(.button, .secondary, .card-bottom button) {
+  border-radius: 100vw;
+}
+body[data-buttons='outline'] .button,
+.button.outlined {
+  background: transparent;
+  border: 2px solid currentcolor;
+  color: inherit;
+}
+.sticky {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+}
+.nav,
+.menu-wide,
+.foot-links,
+.signup {
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+.menu-wide,
+.foot-links,
+.signup,
+.controls {
+  display: flex;
+  gap: var(--space);
+  align-items: center;
+}
+.foot-links {
+  justify-content: var(--footer-align);
+  margin-top: 0.65rem;
+}
+.foot-signup {
+  margin-block: var(--space);
+}
+.signup {
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+.signup input {
+  border: var(--stroke);
+  border-radius: var(--radius);
+  padding: 0.7rem;
+  max-width: 100%;
+}
+.signup label,
+.nav nav {
+  min-width: 0;
+}
+.center .nav,
+.stacked .nav {
+  justify-content: center;
+}
+.stacked .nav nav {
+  order: 3;
+  flex-basis: 100%;
+  justify-content: center;
+  padding-bottom: var(--space);
+}
+.nav nav {
+  gap: var(--space);
+}
+header:not(.stacked) .nav nav {
+  flex-shrink: 2;
+}
+nav summary,
+.theme-faq summary {
+  cursor: pointer;
+  font-weight: 700;
+}
+nav details {
+  position: relative;
+}
+.submenu {
+  display: grid;
+  gap: 0.9rem;
+  padding: 1rem;
+  text-align: left;
+  min-width: min(12rem, 70vw);
+}
+.nav .submenu {
+  position: absolute;
+  right: 0;
+  z-index: 6;
+  background: var(--header);
+  border: var(--stroke);
+  border-radius: var(--radius);
+  box-shadow: 0 10px 24px #0002;
+  max-height: 70vh;
+  overflow: auto;
+}
+.nav .submenu .submenu {
+  position: static;
+  box-shadow: none;
+  padding-inline: 0.5rem;
+  min-width: 0;
+}
+.foot-groups {
+  display: grid !important;
+  grid-template-columns: repeat(var(--groups), minmax(0, 1fr));
+  overflow-wrap: anywhere;
+}
+.foot-groups > div:only-child {
+  grid-column: 1/-1;
+}
+.bulletin {
+  position: relative;
+  padding: 0.65rem 2.75rem;
+  overflow-wrap: anywhere;
+}
+.bulletin a {
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+.bulletin button,
+.controls button {
+  font: inherit;
+  background: transparent;
+  color: inherit;
+  border: none;
+  min-width: 28px;
+  min-height: 28px;
+}
+.bulletin [data-dismiss] {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+}
+.controls {
+  justify-content: center;
+  gap: 4px;
+}
+.controls button {
+  border: 1px solid;
+  border-radius: var(--radius);
+}
+.bulletin .controls {
+  display: inline-flex;
+  margin-left: 1rem;
+  font-size: 0.85em;
+}
+.bulletin [data-slide]:not([hidden]) {
+  display: inline;
+}
+.theme-section,
+.page-title {
+  padding-block: calc(var(--space) * 2);
+}
+.theme-section p,
+.theme-item .block-copy {
+  line-height: 1.6;
+}
+.theme-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  gap: var(--space);
+}
+.theme-item {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.theme-item.panel {
+  padding: var(--space);
+}
+.guide-grid .theme-item.panel {
+  padding: 0;
+}
+.guide-grid .theme-item > :is(button, a):only-child {
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 1.4rem;
+  border: var(--stroke);
+  border-radius: var(--radius);
+  background: inherit;
+  color: inherit;
+  text-align: inherit;
+}
+.theme-item .block-copy {
+  display: block;
+  margin-block: 0.5rem 1rem;
+}
+.theme-item > b {
+  font-size: 1.25em;
+}
+.theme-item .button {
+  margin-top: 0.5em;
+}
+.hero-links .button {
+  margin-top: 0;
+}
+.theme-photo {
+  display: block;
+  position: relative;
+  overflow: hidden;
+  aspect-ratio: 3/2;
+  border-radius: var(--radius);
+  margin-bottom: var(--space);
+}
+.theme-photo img {
+  height: 100%;
+  object-fit: cover;
+}
+.info-block:is([data-side='left'], [data-side='top']) picture {
+  order: -1;
+}
+.theme-slideshow .theme-photo {
+  aspect-ratio: 5/2;
+}
+.theme-faq .theme-grid {
+  grid-template-columns: 1fr;
+}
+.theme-faq details {
+  padding: 1em 0;
+  border-bottom: var(--stroke);
+}
+.theme-divider hr {
+  border: 0;
+  border-bottom: var(--stroke);
+}
+.theme-form form {
+  max-width: 40rem;
+}
+.theme-form label {
+  text-align: left;
+}
+.theme-buttons .theme-grid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr));
+}
+@media (width > 660px) {
+  .only-mobile {
+    display: none;
+  }
+}
+@media (width <= 950px) {
+  .nav nav {
+    flex-basis: 100%;
+    order: 3;
+    justify-content: center;
+  }
+  .nav .submenu {
+    position: static;
+    box-shadow: none;
+  }
+  .nav {
+    padding-block: 12px;
+  }
+  .foot-groups {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (width <= 660px) {
+  .only-desktop {
+    display: none;
+  }
+  .nav nav {
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .foot-groups {
+    grid-template-columns: 1fr;
+  }
+  .theme-slideshow .theme-photo {
+    aspect-ratio: 1;
+  }
+  .bulletin .controls {
+    display: flex;
+    margin: 0.5em auto 0;
+  }
+  .theme-section,
+  .page-title {
+    padding-block: var(--space);
+  }
+  .nav .submenu {
+    max-width: 80vw;
+  }
+  body:not([data-sample]) .hero:has(.hero-photo source) {
+    align-items: start;
+  }
+  body:not([data-sample]) .hero-content {
+    margin-block: 0;
+    padding-top: 32px;
+  }
+}
+body:not([data-sample]) .hero .intro {
+  margin-top: 0;
+}
+
+body:not([data-sample]) .card .photo {
+  background: var(--surface);
+}
+body:not([data-sample]) .photo span {
+  background: var(--surface);
+  color: var(--ink);
+}
+body:not([data-sample]) .hero-content {
+  overflow-wrap: anywhere;
+}
+body:not([data-sample]) .card .photo img {
+  padding: 0;
+  aspect-ratio: 1;
+  object-fit: cover;
+}
+
+body:not([data-sample]) .catalog .eyebrow:has(i:only-child) {
+  margin-bottom: 8px;
+}
+body:not([data-sample]) .theme-item[data-item].panel {
+  padding: var(--space);
+}

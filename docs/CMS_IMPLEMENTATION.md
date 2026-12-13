@@ -1,50 +1,66 @@
-# Module 02 · Storefront Editor
+# Module 1 · Storefront Editor
 
-The editor runs inside FOAMFIELD’s existing admin dashboard. It uses Python, SQLite, Pillow and browser JavaScript. Changes apply only to a local demo. No hosting, deployment, payment or fulfilment service is required.
+The [editor](../public/cms.js) is part of the existing administrator dashboard. It stores complete website designs in SQLite and renders them through the same Python components for visitors and private previews. The Paper Arc example below was created in a disposable local database using only dashboard controls.
 
-![Homepage editing with a private desktop preview](cms-editor.png)
+![Editor showing the responsive Paper Arc site](theme-editor.png)
 
-## Editing a local demo
+[Published desktop](theme-desktop.png) · [Published mobile](theme-mobile.png) · [Dashboard rebrand test](../checks/publishing.spec.mjs)
 
-Follow the [local setup](../README.md#preview), use a private demo database and sign in at [Storefront Editor](http://localhost:3000/admin?section=editor) with the demo dispatcher account. The following screenshots show a fictional “Field Days” design with original artwork drawn by the browser test. It exists only in a temporary test database.
+## Author a site
 
-| View | What to do |
+Sign in at `/admin`, then open **Storefront Editor**. **Pages** is also available in the main sidebar. The draft is shared among administrators. A visitor, customer or driver cannot read it.
+
+| Area | Controls and behaviour |
 | --- | --- |
-| [Homepage](cms-editor.png) | Select a section to edit its text. Add up to 20 information sections with an optional image and text alignment. Use the eye to hide a section, drag the row or activate the arrow buttons with Enter or Space. Built-in sections can be hidden. Custom sections can also be removed. **Restore default homepage** resets the working sections, including the banner, and keeps the branding. |
-| [Banners](cms-banner.png) | Choose or upload a desktop image and an optional mobile crop. The alternative text follows the selected image as the viewport changes. Edit the eyebrow, heading, accent line and description. Set the focal point, fit, zoom, overlay and opacity. The minimum height is specific to the device. Zero lets the text determine the height. |
-| [Branding](cms-branding.png) | Edit the website name, logo, favicon, colour palette, header height, footer alignment, typefaces, body size, radius and spacing. The admin shell keeps its own styling. |
-| [Layout](cms-layout.png) | Choose a section and device, then adjust width, vertical margin, padding and the columns available for that component. A padding value of `-1` preserves the original spacing. Background and visibility apply across devices. |
-| [Media Library](cms-library.png) | Search names, alternative text, source and licence records. **Details** shows usage by version and placement. **Replace** uploads a new file and changes matching placements in the working copy. |
-| [Preview](cms-mobile.png) | Inspect the unsaved design at 1440, 768 and 390 CSS pixels. The preview is scaled to fit the available space. The tablet rules cover widths above 660 through 950 pixels. At 660 pixels or below the mobile image takes precedence. |
-| [Version History](cms-history.png) | Review timestamp, editor, source and applied status. Choose [Preview](cms-version-preview.png) on a row to inspect the saved design at any of the three widths. **Back to history** preserves unsaved edits. Restoring or resetting creates a new draft. |
+| Global Branding | Change the display name, title suffix, logo, mobile logo, favicon, palette, typography, button and border styles, page width and spacing. The administrator shell uses production identity and retains its operational styling. The demo has a neutral admin shell and calls this tab Branding. |
+| Header and Navigation | Choose layout, sticky behaviour and inline or expandable mobile navigation. Edit labels and targets. Add up to three levels of links. Set device visibility on each entry. Leave a parent destination empty to use it only as a dropdown. Search, account, cart and keyboard skip links remain available. |
+| Announcement Bar | Add text and optional destinations. Set colours, size, alignment, rotation speed and dismissal. Multiple announcements and slides have manual controls. Automatic rotation starts paused when reduced motion is requested. The demo warning is independent. |
+| Footer | Set the logo, company description, contact, copyright, groups, columns, social links, newsletter, colours and visibility. Payment display follows the application checkout mode. Published policies remain available even when footer menus are hidden. |
+| Homepage and Banners | Select a section type, then add, duplicate, reorder, hide or remove a section. Repeat within a section to edit individual blocks. Drag the grip or use the labelled arrows with Enter or Space. Banners support desktop and mobile art, focal points, fit, zoom, overlay, height and editable actions. Restore default homepage changes only the working homepage. |
+| Layout | Choose 1440, 768 or 390 pixel previews. Each section stores width, vertical padding, margin, supported columns and applicable minimum heights by device. Use −1 for default padding and zero for automatic columns and height. Tablet styling covers 661–950 pixels, mobile up to 660. |
+| Page Templates | Add content before or after the locked shopping component on collection, product and cart pages. The component can move but cannot be deleted or hidden. The product preview shows a current example product and the cart preview uses an empty cart. Catalog data is read at display time. |
+| Media Library | Search, inspect rights and saved placements, upload, replace and edit alternative text. See the media lifecycle below. |
+| Preview and Publication History | Inspect the current working copy, preview a saved snapshot, compare any two versions or restore a version. Use the page selector when previewing a saved version. The demo calls this tab Version History. |
 
-**Save draft** records the working copy. It is shared by administrators. The **Apply to demo** button becomes available for a saved draft in demo mode. Review the design, confirm the change and open the [applied storefront](cms-storefront.png) in a separate browser session. The confirming administrator can also be the author. There is no separate reviewer role.
+**Start clean** in Global Branding replaces the working design, menus and pages with a neutral starter. **Remove sample styling** keeps an older design's editable sections and removes the sample theme styling and bundled banner flag. Review every inherited word, link, asset and claim. Use the Marketing screen to review any pre-existing SEO overrides for the homepage, catalog or products. They take precedence over default title formatting.
 
-Application, restoration, reset, section removal and permanent file deletion require confirmation in the UI. Leaving with unsaved design edits prompts for confirmation. A stale editor receives HTTP 409. Record any unsaved work before reloading and reconciling it with the latest draft.
+## Sections, cards and pages
 
-## Persistence and recovery
+Available sections include hero, slideshow, image with text, rich text, product grid, featured products and collections, benefits, cards, button groups, FAQ, newsletter, contact details and form, and divider or spacing. The older guides become editable cards. A block can have its own title, description, image pair, crop, icon, label, link, colours, alignment and visibility. Featured product and collection blocks need matching catalog destinations. Product grids use the same public catalog as shopping pages.
 
-Back up the private SQLite database before upgrading. At startup, after the existing database mode checks, [the migration](../cms/schema.sql) and initial version are created in a write transaction. Repeated startups retain the current pointers and existing commerce records. The original design is version 1.
+In **Pages**, choose Custom page, About us, Contact us, Frequently asked questions, Shipping and delivery, Returns and refunds, Privacy policy, Terms and conditions or Warranty policy. Supply the title, slug, SEO fields and sections. Rich text supports **bold** with `**text**`, emphasis with `_text_` and lists with `- ` at the beginning of a line. Images and links use structured fields. Contact forms create support tickets and queue an acknowledgement with the ticket reference through the existing mail outbox.
 
-| Table | Stored data |
+A new or duplicated page starts as a private draft with its own ID. Choose **Publish with website** to include it on the next release. Archive it and remove its public links to retire it on the next release. A policy requires visible merchant-supplied text and an approval checkbox. The editor clears approval on content edits. A publication also requires an administrator's confirmation. The templates supply no legal terms. The merchant decides which policies are required and verifies their content.
+
+Addresses use `/pages/<slug>`. Slugs must be lowercase alphanumerics separated by single hyphens. Reserved routes and duplicate slugs are rejected. Menus link by stable page ID. A previously published address issues a non-cacheable 302 directly to the latest published slug for that same page. Rollback can reverse the redirect. A different page cannot take an old address. Draft and archived pages and their former addresses return 404. Only current published pages enter the sitemap and canonical metadata.
+
+## Publish or recover
+
+1. **Save draft** creates an immutable snapshot. Unsaved edits prompt before leaving. Another administrator's save or library change causes a stale write to return 409. Preserve local work and reconcile it with the new draft.
+2. Inspect **Preview**. Production **Review & publish** returns the exact saved preview, a field comparison and a 15-minute review token. The database stores a digest tied to the session, version and revision. Only the current draft or an earlier production publication qualifies.
+3. Check the details, confirm commercial rights and merchant approval, and choose **Confirm publication**. The server rechecks the administrator session, token, revision, asset records, visible destinations, policy text, approval flags and page addresses. The author may confirm their own release. There is no separate reviewer role.
+4. **Roll back** selects an earlier publication and uses the same gates. Publication and rollback both append versions and set the live and working pointers together. **Restore** or **Reset original design** instead creates a private draft. History and assets remain intact.
+5. Demo databases retain the independent **Apply to demo** confirmation. A production request cannot use it. Production ignores legacy demonstration applications and starts with a neutral design until an approved publication exists. Restart uses the persisted publication.
+
+## Storage, migration and access
+
+Back up the database before upgrading. Startup runs the [idempotent schema](../cms/schema.sql) inside the application startup transaction. It preserves the earlier four tables, IDs, uploaded bytes, history and commerce data. The reader upgrades older designs in memory, including editable card destinations. Only new snapshots use the extended structure. The CMS migration is separate from numbered commerce migrations.
+
+| SQLite object | Purpose |
 | --- | --- |
-| `cms_versions` | Complete design JSON, action, source version, editor identity and UTC timestamp. Applying, restoring and resetting append versions. |
-| `cms_state` | A single row with draft and applied version IDs and an optimistic concurrency counter for all writes. |
-| `cms_media` | Normalised WebP bytes, thumbnail, dimensions, name, alternative text, rights status, provenance, licence notes, uploader and creation time. |
-| `cms_usage` | Version, image, placement and visibility. All saved references protect their files from deletion, including hidden and historical placements. |
-| Existing `admin_audit` | Administrator, CMS action, version or media ID and time. Recent events appear under **Reports**. |
+| `cms_versions` | Full document, action, source version, editor and UTC timestamp. The original version remains available. |
+| `cms_state` | One working pointer, one applied pointer and a monotonic revision shared with the library. |
+| `cms_media` and `cms_usage` | Processed WebPs, thumbnails, dimensions, metadata and per-version references. Hidden and historical placements protect original files. |
+| New `cms_paths` | Published slug ownership for redirects. |
+| New `cms_reviews` | One expiring review per session with a token digest. |
+| New `storefront_products` view | Public active products. Production excludes historic bundled sample listings and uses uploaded product photos. Existing products, inventory and orders are retained. New production databases skip the demo catalog seed. |
+| Existing `admin_audit` | The administrator, CMS action, version or media ID and time. |
 
-[Server handlers](../server.py) check the session and administrator role before accepting CMS requests. A write takes an immediate SQLite transaction, rechecks the session and revision, and saves the mutation, references and audit record together. A failure rolls back the whole change. The CMS writes no catalogue, stock, payment, order or MCF records. Product cards in the preview use the existing public catalogue.
+[Server handlers](../server.py) validate administrator permissions, browser origin and fetch metadata. `GET /api/cms` returns private editor state. JSON actions include `preview`, `compare`, `save`, `prepare`, `publish`, `apply`, `restore`, `reset`, `upload`, `replace`, `metadata` and `delete`. Mutations use an immediate SQLite transaction. A failed audit or any failed validation rolls back the mutation, including review consumption, paths and pointer changes.
 
-To roll back a visible design, restore a previous version, review the new draft and confirm **Apply to demo**. The original saved version remains available. The existing [demo recovery procedure](../README.md#restore-a-synthetic-demo) applies to the entire database, including CMS content. Keep backups private. A restored demo retains its existing account lock and reactivation requirements.
+[Validation](../cms/content.py) restricts fields, IDs, colours, numeric ranges, fonts and component choices. Documents are limited to 1.5 MB, 80 pages, 40 sections per region and 40 blocks per section. Links allow known store paths, catalog references, page IDs, supported actions or validated HTTPS addresses. External destinations never embed scripts or remote images. [Rendering](../cms/render.py) escapes text and emits validated CSS tokens in a nonce-authorized stylesheet. The preview is an inert sandboxed frame with no script or form permissions. Query parameters cannot select private designs.
 
-## Rendering and access
-
-- `GET /api/cms` returns the admin editor state. JSON posts to the same route support `preview`, `save`, `apply`, `restore`, `reset`, `upload`, `replace`, `metadata` and `delete`. Writes require the current revision. Apply, restore, reset, replace and delete also require an explicit confirmation flag. The server checks browser request origin and fetch metadata, and returns non-cacheable responses.
-- Preview accepts either a working `document` or a saved `version` ID. Inspecting a saved design leaves the revision, draft and applied version unchanged. The preview shows the selected layout and content with the current public catalogue.
-- [Validation](../cms/content.py) restricts document fields, component counts, plain text, image IDs, font names, colours, numeric ranges and layout choices. [Rendering](../cms/render.py) escapes copy and substitutes it into [fixed HTML templates](../templates/home). Typed settings produce shared CSS variables and responsive rules in a nonce-authorised stylesheet. There is no free-form HTML, CSS, JavaScript or remote asset URL input.
-- The [editor](../public/cms.js) sends unsaved state for validation and rendering without storing a version. Its preview is an inert sandboxed frame with no script or form privileges. Public routes read only the applied snapshot in demo mode. Live mode retains the original storefront and rejects application. A query parameter cannot select a draft.
-- `/cms-media/<id>.webp` serves only visible applied demo images to visitors. Unused, hidden-only, historical-only and draft-only files require admin access. The `-thumb.webp` variant is private. Neither the library metadata nor the version list is embedded in public HTML.
+Only visible applied assets are public at `/cms-media/<id>.webp`. Production also requires commercial clearance. Draft-only, hidden-only, unused and historical-only assets, all thumbnails and the library metadata require administrator access.
 
 ## Media and rights
 
@@ -54,33 +70,22 @@ Library changes persist immediately. Each saved design keeps its image IDs and a
 
 **Replace** assigns a fresh media ID and requires a new rights assessment. After confirmation, an unused original is removed in the transaction that stores the new image and audits both IDs. If any saved version uses the original, the library keeps it so that historical previews and restores continue to work. A failed replacement leaves the original intact.
 
-Uploads default to **Unverified** and cannot appear in a newly applied visible placement until an administrator records the source and permission basis. A rights label records the administrator's assessment. It grants no commercial permission. Remove an image from the applied design before changing it back to unverified. The [13 bundled WebPs](ASSET_LICENSING_REGISTER.md) remain outside the upload library and still lack commercial clearance.
+Uploads default to **Unverified** and cannot appear in a newly applied visible placement until an administrator records the source and permission basis. A rights label records the administrator's assessment. It grants no commercial permission. Production requires **Original work** or **Licensed** with source and permission evidence for all visible placements. Remove an image from the live design before revoking clearance. Rollback checks the current rights record again. The [13 bundled WebPs](ASSET_LICENSING_REGISTER.md) remain outside the upload library and still lack commercial clearance.
 
 ## Verification
 
-Run from the repository root with the Python environment active and the [development dependencies](../README.md#development-checks) installed.
+Run these commands with the Python environment active and the [development dependencies](../README.md#development-checks) installed.
 
 ```sh
 npm run check:cms
+python -m unittest checks.mcf_checks checks.security_checks checks.cms_checks checks.publishing_checks checks.store_checks
 npm run check:static
-python -m unittest checks.cms_checks checks.security_checks checks.mcf_checks
 npm run check:browser
-ruff check server.py auth.py cms mcf checks
-mypy --explicit-package-bases --check-untyped-defs --ignore-missing-imports cms mcf server.py auth.py checks
 npm run build
 ```
 
-The [integration tests](../checks/cms_checks.py) use temporary databases and synthetic images. They exercise migration and restart, administrator and origin checks, input rejection, hidden media, rights, replacement, draft isolation, historical preview, restoration, stale revisions and rollback on audit failure. The [Chromium test](../checks/cms.spec.mjs) uses a separate temporary server on port 4319. It tests the editor, three preview widths, an anonymous visitor, keyboard and drag reordering, responsive alternative text, media editing, reset and overflow at 768 and 320 pixels. Set `CMS_SCREENSHOTS=1` when running the CMS browser project to regenerate the nine PNGs in this directory.
+The [production fixture](../checks/publishing_demo.py) uses a temporary SQLite database, random credentials, placeholder test settings and a loopback-only HTTP server. It starts no SMTP, Stripe or Amazon workers. The [production checks](../checks/publishing_checks.py) exercise restart, schema upgrade, authorization, conflicts, rollback, redirects, policy approval, private media, catalog references, contact tickets and malicious inputs. The [browser workflow](../checks/publishing.spec.mjs) starts with a legacy draft, creates the sample puzzle catalog and artwork, edits and publishes Paper Arc, checks an independent visitor session on desktop and mobile and rolls back a URL change. Set `THEME_SCREENSHOTS=1` for the publishing project to regenerate the three screenshots.
 
-### Local results on 13 December 2026
+The [demo integration tests](../checks/cms_checks.py) and [demo browser workflow](../checks/cms.spec.mjs) cover legacy behaviour, uploads, isolation, responsive alternative text, drag and keyboard controls, accessibility and recovery. [Feature status](FEATURE_STATUS.md) records the complete local verification.
 
-| Check | Result |
-| --- | --- |
-| Python integration and regression suites | 66 passed, including 11 CMS tests |
-| Playwright and served HTML | 74 passed, including the Chromium editor workflow and storefront regressions across Chromium, Firefox and WebKit |
-| Static checks | Four JavaScript files passed syntax checks and four stylesheets passed Stylelint. Ruff passed on the changed Python files. The branch still has two import-order findings in the unrelated demo recovery scripts. |
-| Type and dependency checks | mypy passed on 21 Python files. pip reported no broken requirements. |
-| Offline MCF regression | All seven contract examples validated against checksum-pinned models. No live provider requests or orders were made. |
-| Runtime archive | 53 files packaged, extracted and smoke-tested against a temporary database |
-
-The editor supports one responsive hero and predefined sections. Preview is visual only. Check contrast and wrapping with the chosen text, images and colours before applying. History and media are retained in SQLite without automatic pruning. Monitor database and backup size as versions accumulate. Commercial publication, asset clearance and production acceptance remain outside this module.
+Content publication changes the site's SQLite state. Infrastructure deployment, browser testing against a public host, verification of actual licences, policy review, mail delivery and live payment or fulfilment transactions remain separate. Legal seller identity, eligibility rules, taxes, shipping rates and currency remain in their existing systems.

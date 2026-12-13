@@ -134,7 +134,8 @@
 .cms-tabs button {
   background: none;
   color: var(--quiet);
-  padding: 12px 5px 15px;
+  padding: 9px 5px;
+  font-size: 13px;
   border: 0;
   border-bottom: 3px solid transparent;
   border-radius: 0;
@@ -478,4 +479,100 @@
   .cms .tool {
     min-width: 25px;
   }
+}
+
+.cms-list,
+.cms-entry,
+.cms-changes {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.cms-entry {
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+  padding: 12px;
+  background: #f8faff;
+}
+.cms-entry .cms-entry {
+  padding: 8px;
+  background: white;
+}
+.cms-entry .cms-actions {
+  gap: 3px;
+}
+.cms-grip {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  cursor: grab;
+  color: var(--quiet);
+  font-size: 12px;
+}
+.cms-entry summary,
+.cms-changes summary {
+  overflow-wrap: anywhere;
+  color: var(--active);
+  font-weight: 700;
+  padding: 5px 0;
+  cursor: pointer;
+}
+.cms-entry details[open] > summary {
+  margin-bottom: 10px;
+}
+.cms-entry .cms-pair {
+  grid-template-columns: repeat(auto-fit, minmax(min(106px, 100%), 1fr));
+}
+.cms-entry .cms-image {
+  display: flex;
+  flex-wrap: wrap;
+}
+.cms-entry .cms-image label {
+  flex: 1;
+}
+.cms button.selected-page {
+  background: var(--wash);
+  color: var(--active);
+}
+.cms-changes :is(del, ins) {
+  display: block;
+  padding: 8px;
+  overflow-wrap: anywhere;
+}
+.cms-changes del {
+  background: #fff1f0;
+  color: #862631;
+}
+.cms-changes ins {
+  background: #edf8ed;
+  color: #14613b;
+}
+.cms-preview #historical-view {
+  width: auto;
+  max-width: 40%;
+}
+.cms-title,
+.cms-card,
+.cms button {
+  overflow-wrap: anywhere;
+}
+.cms-card > .cms-list .cms-entry {
+  min-width: 0;
+}
+.cms .cms-toggle input {
+  flex: none;
+}
+.cms .cms-tabs {
+  gap: 2px 9px;
+}
+
+.cms .cms-preview-error {
+  overflow-wrap: anywhere;
+}
+.cms .cms-entry .swatch {
+  gap: 3px;
+}
+.cms .cms-entry .swatch input[type='text'] {
+  font-size: 12px;
 }
