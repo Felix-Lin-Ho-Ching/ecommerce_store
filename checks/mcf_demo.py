@@ -1,6 +1,7 @@
 """Start a disposable, credential-free MCF demo with an approved synthetic puzzle."""
 
 import os
+import sys
 from contextlib import closing
 from dataclasses import replace
 from io import BytesIO
@@ -19,7 +20,7 @@ def main():
                 "LOCAL_POSTCODES",
             ):
                 os.environ.pop(key)
-        os.environ.update(DEMO_MODE="1", MCF_MODE="mock", DATABASE_PATH=str(Path(directory) / "test.sqlite3"))
+        os.environ.update(STORE_MARKET="US" if "--us" in sys.argv else "AU", DEMO_MODE="1", MCF_MODE="mock", DATABASE_PATH=str(Path(directory) / "test.sqlite3"))
         import server
         from mcf.config import Permit, digest
         from mcf.service import Service, candidate

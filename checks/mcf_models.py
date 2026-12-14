@@ -44,7 +44,13 @@ def main():
         "sellers-api-model/sellers.json",
         "497862ea32de8040453649986e2cd7c6fcc15b55e8022becc783e4a6d6ffcffd",
     )
-    cfg = sandbox()
+    for country in ("US","AU"):
+        validate_market(outbound,fba,sellers,country)
+
+
+def validate_market(outbound,fba,sellers,country):
+    cfg = sandbox(country)
+    cart = CART if country=="AU" else CART | {"state":"MA","suburb":"Boston","postcode":"02108-1234"}
     permit = Permit(V1, "Puzzles", "a" * 64, "SELLER-1", "B000000001", "Sky puzzle")
     lines = [{"sellerSku": permit.sellerSku, "qty": 2}]
     responses: list[tuple[int, dict]] = []
@@ -88,8 +94,8 @@ def main():
         api = Amazon(cfg, send)
         responses.append((200, {"payload": [{
             "marketplace": {
-                "id": cfg.market, "countryCode": "AU", "name": "Australia",
-                "defaultCurrencyCode": "AUD", "defaultLanguageCode": "en_AU", "domainName": "amazon.com.au",
+                "id": cfg.market, "countryCode": country, "name": "Australia" if country=="AU" else "United States",
+                "defaultCurrencyCode": cfg.currency, "defaultLanguageCode": "en_"+country, "domainName": "amazon.com.au" if country=="AU" else "amazon.com",
             },
             "participation": {"isParticipating": True, "hasSuspendedListings": False},
             "storeName": "Synthetic Toys",
@@ -107,10 +113,10 @@ def main():
             )
         )
         api.inventory([permit])
-        preview = order_body(lines, address(CART))
+        preview = order_body(lines, address(cart,country))
         responses.append((200, mock.preview(preview)))
         api.preview(preview)
-        order = order_body(lines, address(CART), "FF-123")
+        order = order_body(lines, address(cart,country), "FF-123")
         responses.append((202, mock.create(order)))
         api.create(order)
         responses.append((200, mock.get("FF-123")))

@@ -2,7 +2,7 @@
 
 The original demo is one storefront design. [Storefront Editor](docs/CMS_IMPLEMENTATION.md) now supports private drafts and reviewed production publications for an independent shop. [Paper Arc on desktop](docs/theme-desktop.png) and [mobile](docs/theme-mobile.png) show a fictional rebrand created entirely in the dashboard.
 
-A foam-dart toy storefront demo built with Python 3.12, SQLite and browser JavaScript. It uses sample AUD prices, stock and delivery options for six Sydney postcodes. Nerf is a Hasbro trademark. Main catalog photos are credited to Hasbro, and the banner image is illustrative. Commercial clearance is outstanding for all 13 images. See the [asset licensing register](docs/ASSET_LICENSING_REGISTER.md) and [nine open requirements](docs/FEATURE_STATUS.md#outstanding-commercial-requirements).
+A foam-dart toy storefront demo built with Python 3.12, SQLite and browser JavaScript. New stores use sample USD prices, stock and domestic shipping zones. See [US market setup](docs/US_MARKET.md) for business details, delivery, tax and financial reporting. Existing Australian databases retain AUD. Nerf is a Hasbro trademark. Main catalog photos are credited to Hasbro, and the banner image is illustrative. Commercial clearance is outstanding for all 13 images. See the [asset licensing register](docs/ASSET_LICENSING_REGISTER.md) and [nine open requirements](docs/FEATURE_STATUS.md#outstanding-commercial-requirements).
 
 ## Project structure
 
@@ -30,15 +30,16 @@ py -3.12 -m venv .venv
 .venv\Scripts\activate.bat
 python -m pip install -r requirements.txt
 set DEMO_MODE=1
-set DATABASE_PATH=work\store.sqlite3
+set STORE_MARKET=US
+set DATABASE_PATH=work\us-demo.sqlite3
 python server.py
 ```
 
-If you manage Python with uv, use `uv venv --python 3.12 --seed .venv` to create the virtual environment. On macOS and Linux, activate it with `source .venv/bin/activate`. Run the same pip command and start with `DEMO_MODE=1 DATABASE_PATH=work/store.sqlite3 python server.py`. Open `http://localhost:3000`.
+If you manage Python with uv, use `uv venv --python 3.12 --seed .venv` to create the virtual environment. On macOS and Linux, activate it with `source .venv/bin/activate`. Run the same pip command and start with `DEMO_MODE=1 STORE_MARKET=US DATABASE_PATH=work/us-demo.sqlite3 python server.py`. Open `http://localhost:3000`.
 
 ### Demo and customer data
 
-The demo includes the sample product catalog, sample stock and postcode coverage, and simulated payment. The demo server binds to IPv4 loopback. The `@foamfield.test` accounts below are public demo sign-ins. Demo staff seeding uses these accounts and ignores live staff environment variables. Use fictional names, addresses, emails and passwords you created for the demo. Treat the demo database as private because it saves information entered in forms.
+The demo includes the sample product catalog, sample stock and shipping zones, and simulated payment. The demo server binds to IPv4 loopback. The `@foamfield.test` accounts below are public demo sign-ins. Demo staff seeding uses these accounts and ignores live staff environment variables. Use fictional names, addresses, emails and passwords you created for the demo. Treat the demo database as private because it saves information entered in forms.
 
 Keep live databases, backups, exports, uploads and environment credentials outside the repository. Store local demo data under `work/`. Keep customer emails, addresses, private tracking links, order exports and request text out of commits, screenshots and shared logs.
 
@@ -66,7 +67,7 @@ The demo removes expired sessions and invitations and ages out support inquiries
 
 ### Walk through a fresh demo
 
-1. Add a toy to the cart and choose local employee delivery with postcode `2000`.
+1. In **Admin → US market**, add a local delivery zone for MA with a demo fee. Add an item to the cart and select local delivery with a fictional Boston address and ZIP `02108`.
 2. Try a declined payment, then approve it and keep the private tracking link. You can also cancel and return to your saved cart. No payment credentials are required.
 3. In the staff portal, use `dispatch@foamfield.test` / `demo-dispatch` and assign the order.
 4. In a separate browser session, use `driver@foamfield.test` / `demo-driver`. Mark it out for delivery, then record a delivery note or a failed attempt.
@@ -88,7 +89,7 @@ For local QA explicitly set `DEMO_MODE=1` and `MCF_MODE=disabled`. Use fictional
 | Employees | In **Admin → Employees**, invite a staff member, set the department and role, then open their mock email using the mailbox helper. Assign work after activation. The staff portal shows **My tasks**. Deactivation ends sessions. |
 | Messages and marketing | Edit transactional templates or retry failed jobs in **Email**. Enter a newsletter address on the homepage and run `python -m checks.mailbox shopper@example.test newsletter` to get its confirmation link. After confirmation the command provides an opt-out link. **Marketing** manages campaigns, subscribers and public search metadata. |
 | Orders and parcels | Configure percentage codes in **Discounts**. Use **Shipments** for paid parcels, **Local delivery** for assigned drivers and **Amazon MCF** only for approved mappings. Review returns, refunds and restocking in **Orders**. |
-| Invoices and reports | Set explicit postcode rules in **Tax & invoices** before checkout. Paid orders and refunds create private PDFs in the customer order history and admin dashboard. **Payments** checks provider totals. **Financials** holds prospective unit costs, UTC reports and CSV export. **Reports** retains the original order view. |
+| Invoices and reports | Set explicit destination rules in **Tax & invoices** before checkout. Paid orders and refunds create private PDFs in the customer order history and admin dashboard. **Payments** checks provider totals. **Financials** holds prospective unit costs, UTC reports and CSV export. **Reports** retains the original order view. |
 
 The [implementation and acceptance matrix](docs/FEATURE_STATUS.md) describes migration order and coverage. Review [deployment, credentials, backups and rollback](docs/DEPLOYMENT.md) before configuring any non-demo environment.
 
@@ -98,9 +99,9 @@ Use the [deployment checklist](docs/DEPLOYMENT.md) for the full environment, mer
 
 ## Amazon MCF
 
-Read [Amazon MCF setup](AMAZON_MCF_SETUP.md) and [.env.example](.env.example) before configuring a provider. MCF is disabled by default. No seeded listing qualifies. Run `python -m checks.mcf_demo` for an isolated ordinary puzzle checkout on loopback port 4318. Admin → Amazon MCF contains the mapping, availability, reconciliation and cancellation controls. The [implementation report](docs/AMAZON_MCF_IMPLEMENTATION.md) lists changes, verification and launch dependencies.
+Read [Amazon MCF setup](AMAZON_MCF_SETUP.md) and [.env.example](.env.example) before configuring a provider. MCF is disabled by default. No seeded listing qualifies. Run `python -m checks.mcf_demo --us` for an isolated ordinary puzzle checkout on loopback port 4318. Admin → Amazon MCF contains the mapping, availability, reconciliation and cancellation controls. The [implementation report](docs/AMAZON_MCF_IMPLEMENTATION.md) lists changes, verification and launch dependencies.
 
-Australian checkout offers Amazon Standard only for fully eligible carts. It uses the estimated Amazon fee in AUD and keeps FBA inventory separate from local stock. The free shipping threshold covers local and parcel methods. The Amazon client, optional shipment email and credentials require separate merchant verification. No real shipments or messages are part of the local tests.
+Domestic checkout offers Amazon Standard only for fully eligible carts. It uses the estimated Amazon fee in the store currency and keeps FBA inventory separate from local stock. The free shipping threshold covers local and parcel methods. The Amazon client, optional shipment email and credentials require separate merchant verification. No real shipments or messages are part of the local tests.
 
 ## Reference feature audit
 
@@ -143,7 +144,7 @@ Production starts with a neutral storefront until an administrator publishes. Ex
 
 ## Shopping pages and admin links
 
-The storefront links to `/collections`, `/products/<id>`, `/cart`, `/checkout`, `/confirmation` and `/tracking`. Confirmation and tracking use a private order token. Checkout validates an Australian postcode, shows eligible delivery methods and obtains a server-calculated quote. The server compares the quote with current prices, stock and discounts before creating the order. Demo approval and stock changes are transactional.
+The storefront links to `/collections`, `/products/<id>`, `/cart`, `/checkout`, `/confirmation` and `/tracking`. Confirmation and tracking use a private order token. Checkout validates the US state and ZIP code or the legacy Australian postcode, shows eligible delivery methods and obtains a server-calculated quote. The server compares the quote with current prices, stock and discounts before creating the order. Demo approval and stock changes are transactional.
 
 The admin includes Customers and Reports, plus order detail URLs that require an admin session. Drivers see only their active, assigned, paid local deliveries. Product galleries support bundled packaging photos and additional uploaded images. The Reports section includes stock and catalog related staff activity in the audit history and an order CSV export. Preview payments and refunds remain simulated. Live payments, automated email and live carrier services require separate merchant integrations.
 
@@ -157,7 +158,7 @@ npx playwright install chromium firefox webkit
 npm run check
 npm run check:security
 npm run check:mcf
-python -m unittest checks.cms_checks checks.publishing_checks checks.store_checks
+python -m unittest checks.cms_checks checks.publishing_checks checks.store_checks checks.market_checks
 python -m pip install ruff==0.17.7 mypy==2.4.1 pip-audit==2.10.1 jsonschema==4.26.0
 ruff check server.py auth.py store cms mcf checks
 mypy --explicit-package-bases --check-untyped-defs --ignore-missing-imports server.py auth.py store cms mcf checks

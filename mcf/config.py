@@ -87,6 +87,14 @@ class Config:
     smtp: tuple = field(repr=False)
 
     @property
+    def country(self):
+        return {"ATVPDKIKX0DER":"US","A39IBJ37TRP1C6":"AU"}[self.market]
+
+    @property
+    def currency(self):
+        return "USD" if self.country=="US" else "AUD"
+
+    @property
     def endpoint(self):
         if self.mode not in ("production", "sandbox"):
             raise RuntimeError("Offline modes have no network endpoint.")
@@ -94,15 +102,17 @@ class Config:
         return f"https://{prefix}sellingpartnerapi-{self.region}.amazon.com"
 
     @classmethod
-    def load(cls, demo):
+    def load(cls, demo, country="AU"):
         env = os.environ
         mode = env.get("MCF_MODE", "disabled")
-        market = env.get("MCF_MARKETPLACE_ID", "A39IBJ37TRP1C6")
-        region = env.get("MCF_REGION", "fe")
+        expected = {"US":"ATVPDKIKX0DER", "AU":"A39IBJ37TRP1C6"}[country]
+        market = env.get("MCF_MARKETPLACE_ID", expected)
+        region = env.get("MCF_REGION", MARKETS[expected])
         service = env.get("MCF_SERVICE_ID", "")
         account = env.get("MCF_SELLER_ID", "")
         if (
             mode not in ("disabled", "mock", "sandbox", "production")
+            or market != expected
             or MARKETS.get(market) != region
             or not re.fullmatch(r"[A-Za-z0-9_-]{0,40}", service)
         ):
@@ -128,7 +138,6 @@ class Config:
                 demo
                 or env.get("DEMO_MODE") != "0"
                 or env.get("MCF_PRODUCTION_ENABLED") != "1"
-                or market != "A39IBJ37TRP1C6"
                 # Pin the grant recorded by the operator at seller self-authorisation.
                 # The Sellers API confirms participation but does not return seller IDs.
                 or env.get("MCF_VERIFIED_GRANT_SHA256") != digest([account, market, credentials[0], credentials[2]])

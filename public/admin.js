@@ -88,10 +88,10 @@ function renderMCF(data) {
     '<div class="row spread"><h2>SKU mappings and inventory</h2><span class="muted">' +
     (data.inventoryPending ? 'Syncing inventory…' : data.connection ?
       'Last check · ' + escape(data.connection.created) + ' UTC' : 'Awaiting inventory sync') + '</span></div>' +
-    (inventory.length ? table(['Toy variant','Store SKU','Amazon SKU','Mapping','Available','Checked (Sydney)',''],inventory) :
+    (inventory.length ? table(['Toy variant','Store SKU','Amazon SKU','Mapping','Available','Checked (' + (usStore ? config.timezone : 'Sydney') + ')',''],inventory) :
       '<p class="table-card admin-empty">No eligible toy listings. Create a toy in Products for independent review.</p>') +
     '<h2>Fulfilment orders</h2>' +
-    (orders.length ? table(['Order ID','Status','Fee','Shipment and tracking','Synced (Sydney)','Actions'],orders) :
+    (orders.length ? table(['Order ID','Status','Fee','Shipment and tracking','Synced (' + (usStore ? config.timezone : 'Sydney') + ')','Actions'],orders) :
       '<p class="table-card admin-empty">Amazon orders will appear here after checkout.</p>') +
     '<h2>Failed requests</h2>' +
     (data.failures.length ? table(['Operation','Reference','Error','Attempts','Next retry'],data.failures.map(job =>
@@ -183,7 +183,7 @@ function renderAdmin(data, coupons) {
   } else if (section === 'reports') {
     adminContent.innerHTML = heading('Reports','Review recorded sales, refunds and staff activity.',actionButton('Export orders CSV','export'));
     listControls('<input class="field" type="date" aria-label="Orders from date">', q => {
-      const matching = shopOrders.filter(order => !q || new Intl.DateTimeFormat('en-CA',{timeZone:'Australia/Sydney',year:'numeric',month:'2-digit',day:'2-digit'})
+      const matching = shopOrders.filter(order => !q || new Intl.DateTimeFormat('en-CA',{timeZone:config.timezone,year:'numeric',month:'2-digit',day:'2-digit'})
         .format(new Date(order.created.replace(' ','T') + 'Z')) >= q);
       const paid = matching.filter(order => ['paid','refunded','refund pending','refund failed'].includes(order.payment));
       const gross = paid.reduce((sum,order) => sum+order.total,0);
@@ -213,7 +213,7 @@ async function refreshAdmin() {
   try {
     const [{user}, settings] = await Promise.all([api('me'),api('catalog')]);
     if (attempt !== refreshId) return;
-    config = settings;
+    applySettings(settings);
     merchant = user?.role === 'admin' ? user : null;
     signout.hidden = !user;
     document.querySelector('#identity').textContent = user?.email || siteName;
@@ -268,7 +268,7 @@ function editVariant(item, productId) {
   const labels = adjusting ? hidden('label',item.label) + hidden('sku',item.sku) + hidden('price',(item.price / 100).toFixed(2)) +
     hidden('active',String(Boolean(item.active))) :
     input('Variant name','label','text',valueAttr(item?.label)) + input('SKU','sku','text',valueAttr(item?.sku)) +
-    input('Price (AUD)','price','number','step="0.01" min="0.01" ' + valueAttr(item ? (item.price / 100).toFixed(2) : '')) +
+    input('Price (' + currencyCode + ')','price','number','step="0.01" min="0.01" ' + valueAttr(item ? (item.price / 100).toFixed(2) : '')) +
     '<label>Availability<select name="active"><option value="true">Sellable</option><option value="false"' +
     (item && !item.active ? ' selected' : '') + '>Hidden</option></select></label>';
   show(adjusting ? 'Adjust stock' : item ? 'Edit variant' : 'Add variant',
@@ -378,7 +378,7 @@ document.addEventListener('click', async event => {
         const raw = String(value ?? '');
         return '"' + (/^[=+@\-\t\r\n]/.test(raw) ? "'" : '') + raw.replaceAll('"','""') + '"';
       };
-      const rows = [['Order','Date (UTC)','Payment','Fulfillment','Total AUD','Refunded AUD'],
+      const rows = [['Order','Date (UTC)','Payment','Fulfillment','Total ' + currencyCode,'Refunded ' + currencyCode],
         ...shopOrders.map(order => [order.id,order.created,order.payment,order.state,
           (order.total / 100).toFixed(2),(order.refunded / 100).toFixed(2)])];
       const url = URL.createObjectURL(new Blob([rows.map(row => row.map(cell).join(',')).join('\r\n')],{type:'text/csv'}));

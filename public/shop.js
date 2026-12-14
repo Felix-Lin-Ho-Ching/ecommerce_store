@@ -96,7 +96,7 @@ function summary(quote) {
   return '<h2>Order summary</h2>' + quote.items.map(item => priceRow(item.qty + ' × ' + item.name,item.price * item.qty)).join('') +
     priceRow('Subtotal',quote.subtotal) + priceRow('Discount',-quote.discount) + priceRow('Delivery',quote.shipping) + taxLine(quote.tax) +
     (quote.estimate ? '<p>Amazon Standard · estimated delivery ' + escape(quote.estimate.earliest) +
-      ' to ' + escape(quote.estimate.latest) + ' (UTC)</p>' : '') + '<hr>' + priceRow('Total AUD',quote.total);
+      ' to ' + escape(quote.estimate.latest) + ' (UTC)</p>' : '') + '<hr>' + priceRow('Total ' + currencyCode,quote.total);
 }
 let reviewedOrder;
 async function checkoutPage() {
@@ -111,11 +111,11 @@ async function checkoutPage() {
       '<p>Checkout as a guest or <button class="name" data-view="account">sign in</button>.</p>') +
     routeForm('review',input('Full name','name','text','autocomplete="name"') +
       input('Email','email','email','autocomplete="email" value="' + escape(user?.role === 'customer' ? user.email : '') + '"') +
-      input('Street address','street','text','autocomplete="address-line1"') +
+      (usStore ? usAddress() : input('Street address','street','text','autocomplete="address-line1"') +
       input('Suburb','suburb','text','autocomplete="address-level2"') +
       '<label>State or territory<select class="field" name="state" autocomplete="address-level1">' +
       ['NSW','ACT','VIC','QLD','SA','WA','TAS','NT'].map(state => '<option>' + state + '</option>').join('') + '</select></label>' +
-      input('Postcode','postcode','text','inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="postal-code"') +
+      input('Postcode','postcode','text','inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="postal-code"')) +
       '<label>Delivery method<select class="field" name="method"><option value="parcel">Parcel delivery</option></select></label>' +
       '<label>Discount code (optional)<input name="coupon" maxlength="24"></label>','Review order') + '</section>' +
     '<aside class="shop-box shop-side" id="quote"><h2>Order summary</h2>' + priceRow('Subtotal',cartTotal()) +
@@ -153,7 +153,31 @@ async function checkoutPage() {
       (config.demo ? 'Use fictional details only.' : 'Amazon receives these details when you review your order.') +
       (user?.role === 'customer' ? '' : ' Sign in before checkout to see package tracking. Guest links show order status only.') + '</small>');
   }
-  postcode.addEventListener('input', () => {
+  if (usStore) {
+    const labels = {parcel:'Parcel delivery', local:'Local delivery', mcf:'Amazon Standard'};
+    const updateDelivery = () => {
+      const previous = select.value;
+      const zip = postcode.value.trim().slice(0,5);
+      const state = form.elements.state.value;
+      const matches = config.zones.filter(z => z.states.split(',').includes(state) &&
+        (!z.low || (z.low <= zip && zip <= z.high)));
+      select.replaceChildren();
+      select.required = true;
+      for (const [method,label] of Object.entries(labels)) {
+        if (method === 'mcf' ? !amazonStock : !localStock) continue;
+        const options = matches.filter(z => z.method === method);
+        const zone = options.find(z => z.low) || options[0];
+        if (!zone) continue;
+        const fee = zone.threshold != null && cartTotal() >= zone.threshold ? 0 : zone.fee;
+        select.add(new Option(label + ' · ' + (method === 'mcf' ? 'Quote on review' : money(fee)),method));
+      }
+      if (!select.length) select.add(new Option(state && zip.length === 5 ? 'No delivery to this address' : 'Enter state and ZIP code',''));
+      if ([...select.options].some(o => o.value === previous)) select.value = previous;
+    };
+    postcode.addEventListener('input',updateDelivery);
+    form.elements.state.addEventListener('change',updateDelivery);
+    updateDelivery();
+  } else postcode.addEventListener('input', () => {
     const eligible = localStock && config.postcodes.includes(postcode.value);
     const local = select.querySelector('option[value="local"]');
     if (eligible && !local) select.add(new Option('Local employee delivery','local'));

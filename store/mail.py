@@ -10,6 +10,7 @@ import time
 from contextlib import closing
 from email.message import EmailMessage
 
+from . import market
 from .common import check, field, number, rows, valid
 
 SCHEMA = """
@@ -75,7 +76,7 @@ def notify(db, oid, event, detail="", amount=None):
                 kind,
                 order["email"],
                 order=oid,
-                amount=f"AUD {value / 100:.2f}",
+                amount=f"{market.currency(db)} {value / 100:.2f}",
                 detail=detail if event == "Shipped" else event,
             )
 

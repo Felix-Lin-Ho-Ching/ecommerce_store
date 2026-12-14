@@ -3,8 +3,24 @@ const body = document.querySelector('#panel-body');
 const query = new URLSearchParams(location.search);
 const siteName = document.body.dataset.site || 'Store';
 const sampleTheme = document.body.hasAttribute('data-sample');
-const currency = new Intl.NumberFormat('en-AU', { style: 'currency', currency: 'AUD' });
-const dates = new Intl.DateTimeFormat('en-AU', { timeZone: 'Australia/Sydney', dateStyle: 'medium', timeStyle: 'short' });
+const usStore = document.documentElement.lang === 'en-US';
+const currencyCode = usStore ? 'USD' : 'AUD';
+const currency = new Intl.NumberFormat(document.documentElement.lang, {style:'currency', currency:currencyCode});
+let dates;
+function applySettings(settings) {
+  config = settings;
+  dates = new Intl.DateTimeFormat(document.documentElement.lang, {
+    timeZone:config.timezone, dateStyle:'medium', timeStyle:'short'
+  });
+}
+function usAddress() {
+  return input('Street address','street','text','maxlength="80" autocomplete="address-line1"') +
+    input('City','suburb','text','maxlength="50" autocomplete="address-level2"') +
+    '<label>State<select name="state" required autocomplete="address-level1"><option value="">Select state</option>' +
+    config.states.map(code => '<option>' + code + '</option>').join('') + '</select></label>' +
+    input('ZIP code','postcode','text','pattern="[0-9]{5}(-[0-9]{4})?" maxlength="10" autocomplete="postal-code"') +
+    '<input type="hidden" name="country" value="US">';
+}
 const money = cents => currency.format(cents / 100);
 const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
@@ -127,7 +143,7 @@ function productDetail(item) {
       '</select></label>', 'Add to cart') : '<p>Sold out</p>') +
     '<p><a href="/cart">View cart →</a></p><p>' + (item.variants.some(variant => variant.mcf) ?
       'Amazon Standard is available for eligible options. Review your delivery fee and dates at checkout.' :
-      'Australian parcel delivery. Local employee delivery depends on your postcode.') + '</p></section></div>';
+      usStore ? 'US delivery options and rates are calculated at checkout.' : 'Australian parcel delivery. Local employee delivery depends on your postcode.') + '</p></section></div>';
 }
 function renderProducts(doc = document, entries = products) {
   const categories = [...new Set(entries.map(p => p.category))];
@@ -195,7 +211,7 @@ function cartView() {
 async function checkoutView() {
   await loadCatalog();
   if (!cartLines().length) return cartView();
-  if (cartLines().some(item => item.mcf)) return location.assign('/checkout');
+  if (usStore || cartLines().some(item => item.mcf)) return location.assign('/checkout');
   const { user } = await api('me');
   show('Checkout', '<p><b>Subtotal ' + money(cartTotal()) + ' AUD</b></p>' +
     (config.demo ? '<p class="muted">Demo checkout. Use fictional details and an email ending in .test.</p>' : '') +
@@ -225,7 +241,7 @@ function orderDetails(order, staff = false) {
   return '<div class="entry"><strong>' + escape(order.id) + '</strong><p>Payment <b>' + escape(order.payment) +
     '</b> · Delivery <b>' + escape(order.state) + '</b></p><p>' +
     (order.method === 'mcf' ? 'Amazon MCF' : order.method === 'local' ? 'Local employee delivery' : 'Parcel delivery') +
-    '</p>' + items + '<p>Delivery fee ' + money(order.shipping) + ' · Total <strong>' + money(order.total) + ' AUD</strong></p>' +
+    '</p>' + items + '<p>Delivery fee ' + money(order.shipping) + ' · Total <strong>' + money(order.total) + ' ' + currencyCode + '</strong></p>' +
     (staff ? '<p>' + escape(order.name) + ' · ' + escape(order.email) + '</p><p>' + escape(order.address) + ' · ' + escape(order.postcode) + '</p>' : '') +
     taxLine(order.tax) +
     (order.documents || []).map(doc => '<p><a class="secondary" download href="/api/invoices/' + doc.id + '.pdf">' +
@@ -241,7 +257,7 @@ function orderDetails(order, staff = false) {
     (staff && order.refund_id ? '<p class="muted">Refund ' + escape(order.refund_id) + '</p>' : '') +
     '<details><summary>Order history</summary><ul>' + order.history.map(event =>
       '<li>' + escape(event.event) + ' · ' + escape(dates.format(new Date(event.created.replace(' ', 'T') + 'Z'))) +
-      ' Sydney time</li>').join('') + '</ul></details></div>';
+      ' ' + escape(usStore ? config.timezone : 'Sydney time') + '</li>').join('') + '</ul></details></div>';
 }
 const validTrackingCode = code => typeof code === 'string' && code.length === 32 && /^[A-Za-z0-9_-]+$/.test(code);
 function parseTracking(value) {
@@ -384,7 +400,7 @@ async function editProduct(id) {
       '<label>Category<select name="category">' + ['Blasters', 'Darts & Gear', 'Puzzles', 'Building Sets', 'Plush Toys', 'Board Games'].map(category =>
         '<option' + (category === item?.category ? ' selected' : '') + '>' + category + '</option>').join('') + '</select></label>' +
       input('Series', 'series', 'text', value('series') + ' maxlength="40"') +
-      input('Price (AUD)', 'price', 'number', 'min="0.01" max="9999.99" step="0.01" value="' +
+      input('Price (' + currencyCode + ')', 'price', 'number', 'min="0.01" max="9999.99" step="0.01" value="' +
         (item ? ((item.variants.find(variant => variant.id === item.id)?.price ?? item.price) / 100).toFixed(2) : '') + '"') +
       input('Key feature', 'feature', 'text', value('feature') + ' maxlength="100"') +
       '<label>Description<textarea name="description" required maxlength="2000">' +
@@ -439,13 +455,13 @@ function showPrivacy() {
     status, items, totals and the event timeline. Sign in to the account used for checkout to see recorded delivery details.
   </p><p>When you choose Amazon delivery, the store uses your name, delivery address and selected items
     for Amazon delivery estimates and fulfilment. Shipment updates may be emailed to the checkout address.
-    Opening Directions sends the listed store address and postcode to Google Maps.</p>`);
+    Opening Directions sends the listed store address and postal code to Google Maps.</p>`);
 }
 const inquiries = {
   support: ['Contact the shop', 'How can we help?', 'Send request'],
   register: ['Register a product', 'Product name and order number', 'Register product'],
   warranty: ['Request warranty help', 'Order number, product name and issue', 'Send warranty request'],
-  workshop: ['Request a workshop', 'Suburb, group size and preferred dates', 'Send workshop request'],
+  workshop: ['Request a workshop', 'City, group size and preferred dates', 'Send workshop request'],
   host: ['Apply to host', 'Your organisation, location and experience', 'Send application'],
   dealer: ['Retail partner inquiry', 'Your business, location and products of interest', 'Send inquiry'],
   affiliate: ['Affiliate inquiry', 'Your website or channel and audience', 'Send inquiry']
@@ -455,13 +471,13 @@ async function storeLocations(manage) {
   const listing = places => places.length ? places.map(place => '<article class="entry"><b>' + escape(place.name) +
     '</b><p>' + escape(place.address) + ' · ' + escape(place.postcode) + '</p><p>' + escape(place.hours) +
     '</p><a href="https://www.google.com/maps/search/?api=1&amp;query=' +
-    encodeURIComponent(place.address + ' ' + place.postcode + ' Australia') + '" target="_blank" rel="noopener noreferrer">Directions ↗</a>' +
+    encodeURIComponent(place.address + ' ' + place.postcode + (usStore ? ' United States' : ' Australia')) + '" target="_blank" rel="noopener noreferrer">Directions ↗</a>' +
     (manage ? '<p class="row"><button class="secondary" data-location-edit="' + escape(place.id) + '">Edit location</button>' +
       '<button class="secondary" data-location-remove="' + escape(place.id) + '">Remove location</button></p>' : '') + '</article>').join('') :
     '<p>No stores found. You can still check parcel and local delivery options online.</p>';
   show(manage ? 'Manage store locations' : 'Find a store',
     (manage ? '<p class="row"><button class="button" data-location-edit="">Add location</button><button class="secondary" data-view="staff">Back to dispatch</button></p>' :
-      '<label>Search by postcode or suburb<input class="field" id="location-search" type="search"></label>') +
+      '<label>' + (usStore ? 'Search by ZIP code or city' : 'Search by postcode or suburb') + '<input class="field" id="location-search" type="search"></label>') +
     '<div id="location-results">' + listing(locations) + '</div>');
   document.querySelector('#location-search')?.addEventListener('input', event => {
     const term = event.target.value.trim().toLowerCase();
@@ -473,10 +489,10 @@ async function editLocation(id) {
   const { locations } = await api('locations');
   const place = locations.find(item => item.id === id);
   const fieldValue = key => 'value="' + escape(place?.[key]) + '"';
-  show(place ? 'Edit location' : 'Add location', '<p>Store name, address, postcode and hours are public. Use a business location.</p>' + form('manage-locations',
+  show(place ? 'Edit location' : 'Add location', '<p>Store name, address, postal code and hours are public. Use a business location.</p>' + form('manage-locations',
     '<input type="hidden" name="id" value="' + escape(id) + '">' +
-    input('Store name', 'name', 'text', fieldValue('name')) + input('Address and suburb', 'address', 'text', fieldValue('address')) +
-    input('Postcode', 'postcode', 'text', fieldValue('postcode') + ' inputmode="numeric" pattern="[0-9]{4}"') +
+    input('Store name', 'name', 'text', fieldValue('name')) + input(usStore ? 'Address, city and state' : 'Address and suburb', 'address', 'text', fieldValue('address')) +
+    input(usStore ? 'ZIP code' : 'Postcode', 'postcode', 'text', fieldValue('postcode') + (usStore ? ' pattern="[0-9]{5}(-[0-9]{4})?"' : ' inputmode="numeric" pattern="[0-9]{4}"')) +
     input('Opening hours', 'hours', 'text', fieldValue('hours')), 'Save location') +
     '<p><button class="secondary" data-view="manage-locations">Back to locations</button></p>');
 }
@@ -514,6 +530,12 @@ async function view(name) {
         form('track', input('Tracking link or code', 'token'), 'Track order'));
     case 'shipping':
       if (!config.postcodes) await loadCatalog();
+      if (usStore) return show('US delivery',
+        '<p>Enter your state and ZIP code at checkout for eligible services. Free delivery thresholds apply before discounts.</p>' +
+        config.zones.map(z => '<div class="entry"><b>' + escape(z.name) + '</b> · ' +
+          (z.method === 'mcf' ? 'Amazon Standard · quoted at checkout for eligible items' :
+            (z.method === 'local' ? 'Local delivery' : 'Parcel') + ' · ' + money(z.fee) + (z.threshold == null ? '' : ' · Free from ' + money(z.threshold))) +
+          '<p>' + escape(z.states.split(',').join(', ')) + (z.low ? ' · ZIP ' + escape(z.low + '–' + z.high) : '') + '</p></div>').join(''));
       return show('Shipping & local delivery',
         (config.demo ? '<p>These are sample delivery options and prices for the demo.</p>' : '') +
         '<p>Choose parcel shipping or employee delivery at checkout. Dispatch assigns eligible local orders to a driver. ' +
@@ -659,7 +681,7 @@ document.addEventListener('submit', async event => {
   finally { buttons.forEach(button => { button.disabled = false; }); }
 });
 async function loadCatalog() {
-  config = await api('catalog');
+  applySettings(await api('catalog'));
   products = config.products;
   cart = Object.fromEntries(Object.entries(cart).filter(([id, qty]) => availableOffers().some(product => product.id === id) &&
     Number.isInteger(qty) && qty >= 1 && qty <= 20));
@@ -690,8 +712,8 @@ async function profilePage() {
     form('profile', hiddenAction('name') + input('Full name','name','text','value="' + escape(name) + '"'),'Save name') +
     '<h3>Delivery addresses</h3>' + addresses.map(a => form('profile', hiddenAction('remove') +
       '<input type="hidden" name="id" value="' + a.id + '"><p>' + escape([a.street,a.suburb,a.state,a.postcode].join(', ')) + '</p>', 'Remove address')).join('') +
-    form('profile', hiddenAction('address') + input('Street','street') + input('Suburb','suburb') +
-      input('State code','state') + input('Postcode','postcode'), 'Save address') +
+    form('profile', hiddenAction('address') + (usStore ? usAddress() : input('Street','street') + input('Suburb','suburb') +
+      input('State code','state') + input('Postcode','postcode')), 'Save address') +
     form('newsletter',hiddenAction('leave'),'Unsubscribe from marketing') +
     '<details><summary>Delete account</summary><p>Your sign-in, profile, saved addresses and subscriptions will be removed. We retain order and support records separately.</p>' +
     form('profile', hiddenAction('delete') + input('Confirm password','password','password','autocomplete="current-password"'),'Delete permanently') +

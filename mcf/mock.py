@@ -38,7 +38,7 @@ class Mock:
             "serviceTier": "STANDARD",
             "deliveryInterval": {"startTime": moment(3), "endTime": moment(5)},
         }
-        fee = {"currencyCode": "AUD", "amount": "7.50"}
+        fee = {"currencyCode": "USD" if body["origin"]["countryCode"]=="US" else "AUD", "amount": "7.50"}
         price = {"rollupPrices": [{"type": "MCFTransportationFee", "value": fee}], "totalPrice": fee}
         offer = {"estimatedPrice": price, "fulfillmentConfiguration": {"serviceLevel": level}}
         items = [

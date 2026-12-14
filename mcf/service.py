@@ -53,7 +53,7 @@ def note(db, scope, target, event):
     db.execute("INSERT INTO mcf_log(scope,target,event) VALUES (?,?,?)", (scope, target, event))
 
 
-def delivery(order):
+def delivery(order,country="AU"):
     parts = order["address"].rsplit(", ", 2)
     if len(parts) != 3:
         raise Problem("address")
@@ -64,7 +64,7 @@ def delivery(order):
             "suburb": parts[1],
             "state": parts[2],
             "postcode": order["postcode"],
-        }
+        }, country
     )
 
 
@@ -100,7 +100,7 @@ class Service:
         return item, permit, row
 
     def public_availability(self, db, products):
-        if self.cfg.market != "A39IBJ37TRP1C6":
+        if self.cfg.market not in ("A39IBJ37TRP1C6","ATVPDKIKX0DER"):
             return
         for product in products:
             for variant in product["variants"]:
@@ -114,7 +114,7 @@ class Service:
                     variant["stock"] = max(variant["stock"], row["available"])
 
     def bind(self, db, lines):
-        if not lines or len(lines) > 50 or self.cfg.market != "A39IBJ37TRP1C6":
+        if not lines or len(lines) > 50 or self.cfg.market not in ("A39IBJ37TRP1C6","ATVPDKIKX0DER"):
             raise Problem("ineligible")
         bound = []
         for line in lines:
@@ -175,11 +175,11 @@ class Service:
 
     def quote(self, db, lines, data):
         try:
-            destination = address(data)
+            destination = address(data, self.cfg.country)
             bound = self.bind(db, lines)
             self.check_stock(bound)
             preview = self.api.preview(order_body(bound, destination))
-            return shipping(preview, bound), bound, destination
+            return shipping(preview, bound, self.cfg.currency), bound, destination
         except MALFORMED:
             raise Problem("invalid_response") from None
 
@@ -187,7 +187,7 @@ class Service:
         # Salt the digest with the secret quote key so low-entropy address fields
         # cannot be recovered by guessing from a snapshot of the database.
         bound = self.bind(db, quote["items"])
-        return digest([self.scope, key, address(data), bound, quote])
+        return digest([self.scope, key, address(data, self.cfg.country), bound, quote])
 
     def issue_quote(self, db, data, quote, key):
         snapshot = self.quote_snapshot(db, data, quote, key)
@@ -478,9 +478,9 @@ class Service:
         with closing(self.connect()) as db:
             if self.bind(db, json.loads(row["items"])) != lines:
                 raise Problem("ineligible")
-        destination = delivery(row)
+        destination = delivery(row,self.cfg.country)
         self.check_stock(lines)
-        estimate = shipping(self.api.preview(order_body(lines, destination)), lines)
+        estimate = shipping(self.api.preview(order_body(lines, destination)), lines,self.cfg.currency)
         if estimate["fee"] != row["fee"]:
             raise Problem("fee_changed")
         body = order_body(lines, destination, ref)
@@ -491,7 +491,7 @@ class Service:
                 return 0, "cancellation_pending"
             if (
                 self.bind(db, json.loads(latest["items"])) != lines
-                or delivery(latest) != destination
+                or delivery(latest,self.cfg.country) != destination
                 or latest["intent"] != row["intent"]
                 or latest["phase"] != row["phase"]
             ):

@@ -1,16 +1,19 @@
-"""AUD minor units, configured postcode ranges and immutable invoice snapshots."""
+"""Market-specific rates, integer minor units and immutable invoice snapshots."""
 
 import io
 import json
 import os
 import textwrap
+from datetime import UTC, datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import reportlab
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen.canvas import Canvas
 
+from . import market
 from .common import check, field, number, rows
 
 SCHEMA = """
@@ -26,23 +29,41 @@ for face, filename in (("Regular", "Vera.ttf"), ("Bold", "VeraBd.ttf")):
 
 
 def dashboard(db, user, demo, query):
+    us = market.currency(db) == "USD"
+    zone = market.profile(db)["timezone"] if us else "UTC"
+    tz = ZoneInfo(zone)
+
+    def local_stamp(stamp):
+        return (
+            datetime.fromisoformat(stamp)
+            .replace(tzinfo=UTC)
+            .astimezone(tz)
+            .strftime("%Y-%m-%d %H:%M:%S")
+        )
+
+    db.create_function("store_time", 1, local_stamp)
     return {
-        "rules": rows(db, "SELECT * FROM tax_rules ORDER BY low"),
+        "timezone": zone,
+        "rules": rows(db, "SELECT * FROM sales_rates ORDER BY state, low")
+        if us
+        else rows(db, "SELECT * FROM tax_rules ORDER BY low"),
         "totals": rows(
             db,
-            """SELECT substr(created,1,7) month,coalesce(name,'Unconfigured') name,mode,bps,
+            """SELECT substr(store_time(created),1,7) month,coalesce(name,'Unconfigured') name,mode,bps,
        sum(CASE WHEN kind='INV' THEN amount ELSE -amount END) gross,
        sum(CASE WHEN kind='INV' THEN tax ELSE -tax END) tax FROM documents LEFT JOIN order_tax USING(order_id)
        GROUP BY month,name,mode,bps ORDER BY month DESC""",
         ),
         "documents": rows(
             db,
-            "SELECT id,order_id,kind,amount,tax,created FROM documents ORDER BY id DESC",
+            "SELECT id,order_id,kind,amount,tax,store_time(created) created FROM documents ORDER BY id DESC",
         ),
     }
 
 
 def change(db, user, demo, data):
+    if market.currency(db) == "USD":
+        return market.rate_change(db, data)
     if data.get("action") == "remove":
         key = number(data, "id")
         check(db.execute("DELETE FROM tax_rules WHERE id=?", (key,)).rowcount)
@@ -116,8 +137,10 @@ def document(db, oid, credit=None, reason=""):
         "SELECT amount FROM order_discounts WHERE order_id=?", (oid,)
     ).fetchone()
     snapshot = {k: order[k] for k in ("name", "items", "subtotal", "shipping", "total")}
+    sale = db.execute("SELECT * FROM order_market WHERE order_id=?", (oid,)).fetchone()
     snapshot.update(
-        seller=os.getenv("INVOICE_ISSUER", "Demo store"),
+        currency=sale["currency"] if sale else market.currency(db),
+        seller=sale["seller"] if sale else os.getenv("INVOICE_ISSUER", "Demo store"),
         discount=discount[0] if discount else 0,
         rule=info,
         reason=reason,
@@ -180,6 +203,7 @@ def download(db, user, key):
 def render(doc):
     data = json.loads(doc["snapshot"])
     rule = data["rule"]
+    code = data.get("currency", "AUD")
     out = io.BytesIO()
     c = Canvas(out, pagesize=(595, 842))
     title = "Invoice" if doc["kind"] == "INV" else "Credit note"
@@ -198,7 +222,7 @@ def render(doc):
         c.drawRightString(551, 744, "Order " + doc["order_id"])
         c.setFillColorRGB(0.09, 0.14, 0.24)
         c.setFont("Regular", 9)
-        c.drawRightString(551, 30, "AUD    /    Page " + str(c.getPageNumber()))
+        c.drawRightString(551, 30, code + "    /    Page " + str(c.getPageNumber()))
         return 682
 
     y = page()
@@ -234,10 +258,11 @@ def render(doc):
             line(f"Against INV-{data['invoice']:07d}", bold=True)
         line(data["reason"] or "Refund")
     y -= 14
-    line(f"{rule['name']} / {rule['mode']} / {rule['bps'] / 100:.2f}%")
+    percent = f"{rule['bps'] / 100:.4f}".rstrip("0").rstrip(".")
+    line(f"{rule['name']} / {rule['mode']} / {percent}%")
     line("Tax component", doc["tax"])
     line(
-        "Total paid (AUD)" if doc["kind"] == "INV" else "Amount credited (AUD)",
+        f"Total paid ({code})" if doc["kind"] == "INV" else f"Amount credited ({code})",
         doc["amount"],
         True,
     )

@@ -8,7 +8,7 @@ import time
 
 from auth import password_hash, token, token_verifier
 
-from . import mail
+from . import mail, market
 from .common import address, check, field, number, rows
 
 SCHEMA = """
@@ -172,9 +172,13 @@ def profile(db, user, data=None):
         )
     elif action == "address":
         state = field(data, "state").upper()
-        postcode = field(data, "postcode", 4)
+        us = market.currency(db) == "USD"
+        postcode = (
+            market.location(data)["postcode"] if us else field(data, "postcode", 4)
+        )
         check(
-            state in ["NSW", "VIC", "TAS", "QLD", "ACT", "NT", "SA", "WA"]
+            us
+            or state in ["NSW", "VIC", "TAS", "QLD", "ACT", "NT", "SA", "WA"]
             and re.fullmatch("[0-9]{4}", postcode),
             "Check state and postcode.",
         )

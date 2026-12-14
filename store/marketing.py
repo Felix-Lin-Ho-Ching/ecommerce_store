@@ -8,7 +8,7 @@ from html import escape, unescape
 
 from auth import token, token_verifier
 
-from . import accounts, mail
+from . import accounts, mail, market
 from .common import check, field, rows
 
 SCHEMA = """
@@ -81,7 +81,7 @@ def metadata(db, html, path, base, page=None, doc=None):
                 "@type": "Offer",
                 "sku": v["sku"],
                 "url": url,
-                "priceCurrency": "AUD",
+                "priceCurrency": market.currency(db),
                 "price": f"{v['price'] / 100:.2f}",
                 "availability": "https://schema.org/"
                 + ("InStock" if v["stock"] else "OutOfStock"),

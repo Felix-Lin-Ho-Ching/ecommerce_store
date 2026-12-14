@@ -23,6 +23,7 @@ if __name__ == '__main__':
 
     with TemporaryDirectory(prefix='foamfield-qa-') as directory:
         os.environ['DEMO_MODE'] = '1'
+        os.environ['STORE_MARKET'] = 'AU'
         os.environ['DATABASE_PATH'] = str(Path(directory) / 'demo.sqlite3')
 
         from server import Handler, StorefrontServer

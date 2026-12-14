@@ -54,7 +54,6 @@ def configure(demo, base):
         base.startswith("https://")
         and os.getenv("DATABASE_PATH")
         and os.getenv("BACKUP_DIR")
-        and os.getenv("INVOICE_ISSUER")
         and os.getenv("STRIPE_WEBHOOK_SECRET", "").startswith("whsec_")
         and len(os.getenv("ACCOUNT_SECRET", "")) >= 32
         and mail.configured()

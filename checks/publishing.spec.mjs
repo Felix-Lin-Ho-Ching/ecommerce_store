@@ -181,7 +181,7 @@ test('an owner transforms the legacy draft into a fictional puzzle shop and publ
       for (const [label, value] of Object.entries({
         'Product name': title,
         Series: 'Studio editions',
-        'Price (AUD)': '25',
+        'Price (USD)': '25',
         'Key feature': '16 pieces',
         Description: 'A geometric paper puzzle.',
       }))

@@ -2,11 +2,21 @@ const operations = (() => {
   const tabs = new Map([['mail', 'Email']]);
   tabs.set('team', 'Employees');
   tabs.set('parcels', 'Shipments');
+  if (usStore) tabs.set('market', 'US market');
   tabs.set('tax', 'Tax & invoices');
   tabs.set('payments', 'Payments');
   tabs.set('finance', 'Financials');
   tabs.set('marketing', 'Marketing');
-  const pages = { marketing, finance, payments, tax, parcels, team, mail };
+  const pages = {
+    market,
+    marketing,
+    finance,
+    payments,
+    tax,
+    parcels,
+    team,
+    mail,
+  };
   const value = (name, v) =>
     `<input type="hidden" name="${name}" value="${escape(v)}">`;
   const text = (label, name, v = '', type = 'text', extra = '') =>
@@ -183,61 +193,217 @@ const operations = (() => {
       )
     );
   }
-  function tax({ rules, totals, documents }) {
+  const optional = (label, name, current, attrs = '') =>
+    `<label>${label}<input name="${name}" value="${escape(current)}" ${attrs}></label>`;
+  const stateList = () => config.states.map((s) => [s, s]);
+  const limits = (r) =>
+    optional('First ZIP (optional)', 'low', r.low, 'pattern="[0-9]{5}"') +
+    optional('Last ZIP (optional)', 'high', r.high, 'pattern="[0-9]{5}"');
+  const remove = (r) =>
+    editor('remove', value('id', r.id), 'Remove', 'Remove for future orders?');
+  function market({ profile: p, zones, timezones, demo }) {
+    const zone = (z = {}) =>
+      editor(
+        'zone',
+        value('id', z.id || '') +
+          text('Zone name', 'name', z.name) +
+          select(
+            'Delivery method',
+            'method',
+            [
+              ['parcel', 'Parcel'],
+              ['local', 'Local delivery'],
+              ['mcf', 'Amazon Standard'],
+            ],
+            z.method
+          ) +
+          text('States (comma separated or ALL)', 'states', z.states) +
+          limits(z) +
+          text(
+            'Delivery fee (USD)',
+            'fee',
+            z.fee == null ? '0.00' : (z.fee / 100).toFixed(2),
+            'number',
+            'step="0.01" min="0"'
+          ) +
+          optional(
+            'Free from (USD, optional)',
+            'threshold',
+            z.threshold == null ? '' : (z.threshold / 100).toFixed(2),
+            'type="number" step="0.01" min="0"'
+          ),
+        z.id ? 'Update zone' : 'Create zone'
+      );
     return (
-      heading(
-        'Tax & invoices',
-        'Rates apply to new Australian orders only. Unmatched postcodes have no configured tax.'
+      heading('US market', 'United States · USD · One currency per database') +
+      (demo
+        ? '<p>Demo data only. Replace sample settings before launch.</p>'
+        : '') +
+      card(
+        'Business details',
+        '<p>These details appear on invoices and credit notes. The time zone sets financial reporting dates.</p>' +
+          editor(
+            'business',
+            text('Legal business name', 'company', p.company) +
+              text('Business email', 'email', p.email, 'email') +
+              text('Street address', 'street', p.street) +
+              text('City', 'suburb', p.suburb) +
+              select(
+                'State',
+                'state',
+                [['', 'Select state'], ...stateList()],
+                p.state
+              ) +
+              text('ZIP code', 'postcode', p.postcode) +
+              select(
+                'Store time zone',
+                'timezone',
+                timezones.map((t) => [t, t]),
+                p.timezone
+              ),
+            'Save business details'
+          )
       ) +
-      fold(
-        'Add jurisdiction',
-        editor(
-          'add',
-          text('Jurisdiction', 'name') +
-            text('First postcode', 'low') +
-            text('Last postcode', 'high') +
-            text(
-              'Rate in basis points (100 = 1%)',
-              'bps',
-              '',
-              'number',
-              'min="0" max="10000"'
-            ) +
-            select('Prices', 'mode', [
-              ['inclusive', 'Inclusive'],
-              ['exclusive', 'Exclusive'],
-            ]) +
-            select('Delivery', 'delivery', [
+      card(
+        'Domestic shipping',
+        '<p>Only covered destinations can check out. ZIP ranges override statewide rates. Free delivery uses the subtotal before discounts. Amazon quotes its own fee and ignores both price fields.</p>' +
+          '<p>Set destination rates in <a href="/admin?section=tax">Tax &amp; invoices</a>. Manage approved items in <a href="/admin?section=mcf">Amazon MCF</a>.</p>' +
+          fold('Add shipping zone', zone()) +
+          zones
+            .map((z) =>
+              fold(
+                z.name +
+                  ' · ' +
+                  z.method +
+                  ' · ' +
+                  (z.method === 'mcf' ? 'Amazon quote' : money(z.fee)),
+                zone(z) + remove(z)
+              )
+            )
+            .join('')
+      )
+    );
+  }
+  function salesTax(rules) {
+    const rule = (r = {}) =>
+      editor(
+        'add',
+        value('id', r.id || '') +
+          text('Jurisdiction', 'name', r.name) +
+          select(
+            'State',
+            'state',
+            [['', 'Select state'], ...stateList()],
+            r.state
+          ) +
+          limits(r) +
+          text(
+            'Combined sales tax (%)',
+            'rate',
+            r.ppm == null ? '' : r.ppm / 10000,
+            'number',
+            'min="0" max="100" step="0.0001"'
+          ) +
+          select(
+            'Delivery',
+            'delivery',
+            [
               [0, 'Exempt'],
               [1, 'Taxable'],
-            ]),
-          'Save rule'
-        )
-      ) +
-      table(
-        ['Jurisdiction', 'Postcodes', 'Rate', 'Prices', 'Delivery', 'Action'],
-        rules.map((r) => [
-          escape(r.name),
-          r.low + ' – ' + r.high,
-          r.bps / 100 + '%',
-          r.mode,
-          r.delivery ? 'Taxable' : 'Exempt',
-          editor(
-            'remove',
-            value('id', r.id),
-            'Remove',
-            'Remove for future orders?'
+            ],
+            r.delivery
           ),
-        ])
-      ) +
+        r.id ? 'Update rule' : 'Save rule'
+      );
+    return (
+      heading('Tax & invoices', 'US sales tax · USD · Added after discounts') +
+      '<p>Set a reviewed rate for each destination, including zero where applicable. ZIP ranges override state defaults. ZIP codes can cross tax boundaries. This tool does not determine tax obligations or file returns.</p>' +
+      '<p>Unmatched destinations ' +
+      (config.demo
+        ? 'use zero only in this demo.'
+        : 'are blocked at checkout.') +
+      '</p>' +
+      fold('Add jurisdiction', rule()) +
+      rules
+        .map((r) =>
+          fold(
+            r.state +
+              ' · ' +
+              r.name +
+              (r.low ? ' · ' + r.low + '–' + r.high : '') +
+              ' · ' +
+              r.ppm / 10000 +
+              '%',
+            rule(r) + remove(r)
+          )
+        )
+        .join('')
+    );
+  }
+  function tax({ rules, totals, documents, timezone }) {
+    return (
+      (usStore
+        ? salesTax(rules)
+        : heading(
+            'Tax & invoices',
+            'Rates apply to new Australian orders only. Unmatched postcodes have no configured tax.'
+          ) +
+          fold(
+            'Add jurisdiction',
+            editor(
+              'add',
+              text('Jurisdiction', 'name') +
+                text('First postcode', 'low') +
+                text('Last postcode', 'high') +
+                text(
+                  'Rate in basis points (100 = 1%)',
+                  'bps',
+                  '',
+                  'number',
+                  'min="0" max="10000"'
+                ) +
+                select('Prices', 'mode', [
+                  ['inclusive', 'Inclusive'],
+                  ['exclusive', 'Exclusive'],
+                ]) +
+                select('Delivery', 'delivery', [
+                  [0, 'Exempt'],
+                  [1, 'Taxable'],
+                ]),
+              'Save rule'
+            )
+          ) +
+          table(
+            [
+              'Jurisdiction',
+              'Postcodes',
+              'Rate',
+              'Prices',
+              'Delivery',
+              'Action',
+            ],
+            rules.map((r) => [
+              escape(r.name),
+              r.low + ' – ' + r.high,
+              r.bps / 100 + '%',
+              r.mode,
+              r.delivery ? 'Taxable' : 'Exempt',
+              editor(
+                'remove',
+                value('id', r.id),
+                'Remove',
+                'Remove for future orders?'
+              ),
+            ])
+          )) +
       card(
         'Tax after credits',
         table(
-          ['Month · UTC', 'Jurisdiction', 'Rate', 'Total incl. tax', 'Tax'],
+          ['Month · ' + timezone, 'Jurisdiction', 'Rate', 'Total incl. tax', 'Tax'],
           totals.map((t) => [
             t.month,
             escape(t.name),
-            (t.bps || 0) / 100 + '%',
+            Number(((t.bps || 0) / 100).toFixed(4)) + '%',
             money(t.gross),
             money(t.tax),
           ])
@@ -246,7 +412,7 @@ const operations = (() => {
       card(
         'Documents',
         table(
-          ['Issued · UTC', 'Order', 'Amount', 'Tax', 'Download'],
+          ['Issued · ' + timezone, 'Order', 'Amount', 'Tax', 'Download'],
           documents.map((d) => [
             d.created,
             escape(d.order_id),
@@ -323,7 +489,14 @@ const operations = (() => {
     return (
       heading(
         'Financials',
-        start + ' to ' + end + ' · UTC · Invoice and credit dates',
+        start +
+          ' to ' +
+          end +
+          ' · ' +
+          (usStore ? config.timezone : 'UTC') +
+          ' · ' +
+          currencyCode +
+          ' · Invoice and credit dates',
         `<a class="secondary" download="finance.csv" href="/api/finance.csv?${escape(search)}">Export CSV</a>`
       ) +
       '<form class="panel-form ops-filter" action="/admin">' +

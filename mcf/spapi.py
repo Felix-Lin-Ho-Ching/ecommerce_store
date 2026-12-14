@@ -108,7 +108,7 @@ class Amazon:
             return access
 
     def verify_marketplace(self, access):
-        # FE Sellers v1 supports the Amazon Fulfillment role. Limit participation
+        # Sellers v1 supports the Amazon Fulfillment role. Limit participation
         # lookups, but never carry verification across a token refresh.
         with self.verification_lock:
             if access == self.access and time.monotonic() < self.verified_until:
@@ -118,8 +118,8 @@ class Amazon:
                 matches = [r for r in result["payload"] if r["marketplace"]["id"] == self.cfg.market]
                 valid = (
                     len(matches) == 1
-                    and matches[0]["marketplace"]["countryCode"] == "AU"
-                    and matches[0]["marketplace"]["defaultCurrencyCode"] == "AUD"
+                    and matches[0]["marketplace"]["countryCode"] == self.cfg.country
+                    and matches[0]["marketplace"]["defaultCurrencyCode"] == self.cfg.currency
                     and matches[0]["participation"]["isParticipating"] is True
                     and matches[0]["participation"]["hasSuspendedListings"] is False
                 )

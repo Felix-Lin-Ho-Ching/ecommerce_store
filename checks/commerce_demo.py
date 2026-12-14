@@ -16,7 +16,7 @@ def main():
             os.environ.pop(key)
     with TemporaryDirectory() as folder:
         os.environ.update(
-            DEMO_MODE="1",
+            STORE_MARKET="US" if "--us" in sys.argv else "AU", DEMO_MODE="1",
             MCF_MODE="disabled",
             PUBLIC_URL="",
             DATABASE_PATH=str(Path(folder) / "commerce.sqlite3"),

@@ -268,3 +268,99 @@ test('desktop administrator and mobile customer complete a synthetic sale and re
     await stopped;
   }
 });
+
+test('US business, ZIP pricing and tax reach mobile checkout and financials', async ({
+  browser,
+}) => {
+  const child = spawn('python', ['-u', '-m', 'checks.commerce_demo', '--us'], {
+    stdio: ['pipe', 'pipe', 'inherit'],
+  });
+  const lines = createInterface({ input: child.stdout })[
+    Symbol.asyncIterator
+  ]();
+  const baseURL = (await lines.next()).value;
+  const admin = await browser.newPage({
+    baseURL,
+    viewport: { width: 1440, height: 900 },
+  });
+  const mobile = await browser.newPage({
+    baseURL,
+    viewport: { width: 375, height: 812 },
+  });
+  const errors = [];
+  for (const page of [admin, mobile])
+    page.on('pageerror', (e) => errors.push(e.message));
+  try {
+    await admin.goto('/admin');
+    await fill(admin.locator('main'), {
+      email: 'dispatch@foamfield.test',
+      password: 'demo-dispatch',
+    });
+    await click(admin, 'Sign in');
+    await click(admin, 'US market');
+    const profile = admin.locator('[data-operation=business]');
+    await profile.locator('[name=company]').fill('Sample Books LLC');
+    await profile
+      .locator('[name=timezone]')
+      .selectOption('America/Los_Angeles');
+    await send(admin, profile, 'Save business details');
+    await expect(profile.locator('[name=company]')).toHaveValue(
+      'Sample Books LLC'
+    );
+    await open(admin, 'Add shipping zone');
+    const zone = admin.locator('[data-operation=zone]').first();
+    await fill(zone, {
+      name: 'Test ZIP',
+      states: 'MA',
+      low: '02108',
+      high: '02108',
+      fee: '3.25',
+    });
+    await send(admin, zone, 'Create zone');
+    await expect(
+      admin.locator('summary').filter({ hasText: 'Test ZIP' })
+    ).toBeVisible();
+    await click(admin, 'Tax & invoices');
+    await open(admin, 'Add jurisdiction');
+    const rule = admin.locator('[data-operation=add]').first();
+    await rule.locator('[name=state]').selectOption('MA');
+    await fill(rule, { name: 'Test rate', rate: '8.875' });
+    await send(admin, rule, 'Save rule');
+    await expect(
+      admin.locator('summary').filter({ hasText: 'Test rate' })
+    ).toBeVisible();
+    await mobile.goto('/products/commander');
+    await click(mobile, 'Add to cart');
+    await expect(mobile.locator('main')).toContainText('Added to your cart.');
+    await mobile.goto('/checkout');
+    const form = mobile.locator('main form[data-route-form=review]');
+    await fill(form, {
+      name: 'Example Buyer',
+      email: 'buyer@example.test',
+      street: '1 Test Street',
+      suburb: 'Boston',
+      postcode: '02108-1234',
+    });
+    await form.locator('[name=state]').selectOption('MA');
+    await click(mobile, 'Review order');
+    await expect(mobile.locator('#quote')).toContainText('Total USD');
+    await expect(mobile.locator('#quote')).toContainText('$30.41');
+    await expect(mobile.locator('body')).not.toContainText('AUD');
+    expect(
+      await mobile.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth
+      )
+    ).toBe(true);
+    await click(mobile, 'Continue to demo payment');
+    await click(mobile, 'Simulate payment');
+    await expect(mobile.locator('main')).toContainText('Order confirmed');
+    await click(admin, 'Financials');
+    await expect(admin.locator('main')).toContainText('America/Los_Angeles');
+    await expect(admin.locator('main')).toContainText('$30.41');
+    expect(errors).toEqual([]);
+  } finally {
+    child.stdin.end();
+    await admin.close();
+    await mobile.close();
+  }
+});

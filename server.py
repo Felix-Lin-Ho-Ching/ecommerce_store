@@ -63,7 +63,6 @@ SESSION_TTL = DAY
 DEMO_INVITE_TTL = 30 * 60
 TOKEN_PATTERN = re.compile(r'[A-Za-z0-9_-]{32}')
 DEMO = os.getenv('DEMO_MODE', '1') == '1'
-CURRENCY = 'aud'
 STRIPE_KEY = os.getenv('STRIPE_SECRET_KEY')
 WEBHOOK_SECRET = os.getenv('STRIPE_WEBHOOK_SECRET')
 BASE = os.getenv('PUBLIC_URL', '').rstrip('/')
@@ -76,10 +75,6 @@ DB_PATH.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
 EMAIL = re.compile(r'[^@\s]+@[^@\s]+\.[^@\s]+')
 if not DEMO and not (STRIPE_KEY and WEBHOOK_SECRET and BASE.startswith('https://') and os.getenv('ADMIN_PASSWORD') and os.getenv('DRIVER_PASSWORD')):
     raise SystemExit('Live mode requires Stripe credentials, an HTTPS PUBLIC_URL and staff passwords.')
-try:
-    MCF_CONFIG = Config.load(DEMO)
-except ValueError as exc:
-    raise SystemExit(str(exc)) from None
 
 store.ops.configure(DEMO, BASE)
 MONITOR = store.ops.Monitor()
@@ -154,6 +149,15 @@ except FileExistsError:
     pass
 with closing(connect()) as db, db:
     bind_database_mode(db)
+    COUNTRY = store.market.bind(db)
+    US = COUNTRY == 'US'
+    if not US and not DEMO and not os.getenv('INVOICE_ISSUER'):
+        raise SystemExit("Australian stores require INVOICE_ISSUER.")
+    CURRENCY = store.market.currency(db).lower()
+    try:
+        MCF_CONFIG = Config.load(DEMO, COUNTRY)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
     db.executescript("""
     PRAGMA journal_mode=WAL;
     CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, email TEXT UNIQUE, salt TEXT, hash TEXT, role TEXT);
@@ -197,6 +201,7 @@ with closing(connect()) as db, db:
     db.executescript((ROOT / 'mcf' / 'schema.sql').read_text(encoding='utf-8'))
     cms.migrate(db, DEMO)
     store.migrate(db)
+    store.market.initialize(db, DEMO)
     store.payments.bind(db, DEMO, STRIPE_KEY)
     now = int(time.time())
     if 'created' not in {column['name'] for column in db.execute('PRAGMA table_info(subscriptions)')}:
@@ -408,7 +413,7 @@ def manage_catalog(db, data):
     category = field(data, 'category')
     require(category in ('Blasters', 'Darts & Gear', *CATEGORIES), 'Choose a product category.')
     price = field(data, 'price', 9)
-    require(re.fullmatch(r'[0-9]{1,6}(\.[0-9]{1,2})?', price), 'Enter a valid AUD price.')
+    require(re.fullmatch(r'[0-9]{1,6}(\.[0-9]{1,2})?', price), f'Enter a valid {CURRENCY.upper()} price.')
     dollars, _, cents = price.partition('.')
     price = int(dollars) * 100 + int(cents.ljust(2, '0'))
     require(0 < price <= 999999, 'Enter a price between $0.01 and $9,999.99.')
@@ -536,14 +541,21 @@ def checkout_quote(db, data, *, estimate=None):
             require(variant['stock'] >= qty, f"Insufficient stock for {product['name']} ({variant['label']}).", 409)
         name = product['name'] + (' — ' + variant['label'] if variant['label'] != 'Standard' else '')
         lines.append({'name': name, 'price': variant['price'], 'qty': qty, 'variant': variant['id'], 'sku': variant['sku']})
-    postcode = field(data, 'postcode', 4)
-    require(re.fullmatch(r'[0-9]{4}', postcode), 'Enter an Australian postcode.')
+    destination = store.market.location(data) if US else None
+    postcode = destination['postcode'] if destination else field(data, 'postcode', 4)
+    require(US or re.fullmatch(r'[0-9]{4}', postcode), 'Enter an Australian postcode.')
     method = field(data, 'method')
     require(method in ('local', 'parcel', 'mcf'), 'Choose a delivery method.')
-    require(method != 'local' or postcode in POSTCODES, 'This postcode is outside the local delivery zone.')
+    require(US or method != 'local' or postcode in POSTCODES, 'This postcode is outside the local delivery zone.')
     subtotal = sum(line['price'] * line['qty'] for line in lines)
-    shipping = 0 if subtotal >= 10000 else (595 if method == 'local' else 995)
-    extra = {}
+    extra: dict = {}
+    if destination:
+        revision = db.execute('SELECT revision FROM business').fetchone()[0]
+        require('company' in store.market.profile(db), 'Store setup is incomplete.', 409)
+        zone, shipping = store.market.shipping(db, destination, method, subtotal)
+        extra.update(zone=zone, revision=revision, currency='USD')
+    else:
+        shipping = 0 if subtotal >= 10000 else (595 if method == 'local' else 995)
     if method == 'mcf':
         require(not RESTORED_DEMO, 'Amazon delivery is disabled after demo recovery.', 409)
         if estimate is None:
@@ -556,7 +568,8 @@ def checkout_quote(db, data, *, estimate=None):
         coupon = db.execute('SELECT percent FROM coupons WHERE code=? AND active=1', (code,)).fetchone()
         require(coupon, 'This discount code is unavailable.')
         discount = subtotal * coupon['percent'] // 100
-    tax = store.tax.quote(db, postcode, subtotal-discount, shipping)
+    tax = (store.market.tax(db, destination, subtotal-discount, shipping, DEMO)
+           if destination else store.tax.quote(db, postcode, subtotal-discount, shipping))
     extra['tax'] = tax
     total = subtotal + shipping - discount
     if tax['mode'] == 'exclusive':
@@ -572,7 +585,7 @@ def checkout(db, data, customer):
     preview = None
     expected = data.get('expected')
     attempt = None
-    if data.get('method') != 'mcf' and (not DEMO or isinstance(expected,dict)):
+    if data.get('method') != 'mcf' and (US or not DEMO or isinstance(expected,dict)):
         require(isinstance(expected,dict),'Review your order first.',409)
         expected = dict(expected)
         attempt = expected.pop('checkoutKey', None)
@@ -600,11 +613,15 @@ def checkout(db, data, customer):
     if method == 'mcf':
         require(quote == preview and MCF.bind(db, lines) == bound, 'Review the changed cart.', 409)
         MCF.validate_quote(db, data, quote, key, consume=True)
+    if US:
+        addr = store.market.location(data)
+        address = ', '.join(addr[k] for k in ('street','suburb','state'))
+    elif method == 'mcf':
         destination = contracts.address(data)
-        address = ', '.join(destination[key] for key in ('addressLine1', 'city', 'stateOrRegion'))
+        address = ', '.join(destination[k] for k in ('addressLine1', 'city', 'stateOrRegion'))
     else:
         address = field(data, 'address', 300)
-    postcode = field(data, 'postcode', 4)
+    postcode = field(data, 'postcode', 10 if US else 4)
     order_id, tracking = 'FF-' + secrets.token_hex(6).upper(), token()
     require(store.parcels.approved(lines, DEMO), 'These goods have not been approved for this payment provider.', 403)
     if attempt:
@@ -616,6 +633,8 @@ def checkout(db, data, customer):
        (order_id, tracking, customer_id, email, name, address, postcode, method, json.dumps(lines),
         subtotal, shipping, total, 'pending', 'awaiting payment'))
     db.execute("INSERT INTO order_tax VALUES(:order_id,:name,:bps,:mode,:goods,:shipping)", quote['tax'] | {'order_id': order_id})
+    if US:
+        store.market.snapshot(db, order_id, quote, addr['state'])
     store.finance.snapshot(db, order_id, lines)
     record(db, order_id, 'Order created')
     if discount:
@@ -947,7 +966,7 @@ class Handler(BaseHTTPRequestHandler):
         except (Failure, Invalid, store.Invalid) as exc:
             self.send(exc.status, {'error': str(exc)})
         except Problem as exc:
-            errors = {'address': 'Enter a valid Australian street address, suburb, state and postcode.',
+            errors = {'address': 'Check US street address, city, state and ZIP code.' if US else 'Enter a valid Australian street address, suburb, state and postcode.',
                       'disabled': 'Amazon delivery is disabled.',
                       'quote_expired': 'This estimate changed, expired or was already used. Check your orders before reviewing again.',
                       'stock': 'Insufficient Amazon inventory.',
@@ -992,8 +1011,10 @@ class Handler(BaseHTTPRequestHandler):
                 require(user and user['role'] == 'admin', 'Administrator required.',403)
                 return MONITOR.stats(db)
             if route == '/api/catalog':
-                result = {'products': catalog(db), 'demo': DEMO, 'postcodes': sorted(POSTCODES)}
-                if not RESTORED_DEMO and MCF.cfg.approvals:
+                result = {'products': catalog(db), 'demo': DEMO, 'postcodes': [] if US else sorted(POSTCODES), **store.market.public(db)}
+                if US and (RESTORED_DEMO or not MCF.cfg.approvals):
+                    result['zones'] = [z for z in result['zones'] if z['method'] != 'mcf']
+                if not RESTORED_DEMO and MCF.cfg.approvals and (not US or any(z['method']=='mcf' for z in result['zones'])):
                     MCF.public_availability(db, result['products'])
                 if DEMO:
                     result['restored_demo'] = RESTORED_DEMO
@@ -1206,8 +1227,11 @@ class Handler(BaseHTTPRequestHandler):
             elif data.get('action') == 'remove':
                 db.execute('DELETE FROM locations WHERE id=?', (field(data, 'id'),))
             else:
-                postcode = field(data, 'postcode', 4)
-                require(re.fullmatch(r'[0-9]{4}', postcode), 'Enter an Australian postcode.')
+                postcode = field(data, 'postcode', 10 if US else 4)
+                if US:
+                    store.market.zip_code(postcode)
+                else:
+                    require(re.fullmatch(r'[0-9]{4}', postcode), 'Enter an Australian postcode.')
                 values = (field(data, 'name'), field(data, 'address'), postcode, field(data, 'hours'))
                 if data.get('id'):
                     updated = db.execute('UPDATE locations SET name=?,address=?,postcode=?,hours=? WHERE id=?',
@@ -1272,6 +1296,8 @@ class Handler(BaseHTTPRequestHandler):
 
 def render_public_html(file, nonce='', preview=None, path='/', *, snapshot=None,view=None,page=None):
     html = file.read_text(encoding='utf-8')
+    if US:
+        html = html.replace('lang="en-AU"', 'lang="en-US"')
     for name in ('store-header', 'store-footer', 'panel'):
         marker = f'<!-- {name} -->'
         if name == 'panel' and preview is not None:

@@ -11,7 +11,16 @@ STATES = {"NSW", "VIC", "ACT", "TAS", "NT", "QLD", "SA", "WA"}
 LEVEL = {"serviceTiers": ["STANDARD"]}
 
 
-def address(data):
+def address(data, country="AU"):
+    if country=="US":
+        from store import market
+        from store.common import Invalid
+        try:
+            data = data | market.location(data)
+        except Invalid:
+            raise Problem("address") from None
+    elif country!="AU":
+        raise Problem("address")
     values = [data.get(k) for k in ("name", "street", "suburb", "state", "postcode")]
     if not all(isinstance(v, str) and v.strip() and v.isprintable() for v in values):
         raise Problem("address")
@@ -24,10 +33,8 @@ def address(data):
         or not any(c.isdigit() for c in street)
         or len(city) > 50
         or not re.fullmatch(r"[^\W\d_][\w .'-]*", city)
-        or state not in STATES
-        or not re.fullmatch("[0-9]{4}", post)
-        or int(post) < 800
-        or data.get("country", "AU") != "AU"
+        or (country=="AU" and (state not in STATES or not re.fullmatch("[0-9]{4}",post) or int(post)<800))
+        or data.get("country",country)!=country
     ):
         raise Problem("address")
     return {
@@ -36,7 +43,7 @@ def address(data):
         "city": city,
         "stateOrRegion": state,
         "postalCode": post,
-        "countryCode": "AU",
+        "countryCode": country,
     }
 
 
@@ -52,7 +59,7 @@ def order_body(lines, destination, ref=None):
         items.append(item)
     result: dict = {
         "destination": {"deliveryAddress": destination},
-        "origin": {"countryCode": "AU"},
+        "origin": {"countryCode": destination["countryCode"]},
         "fulfillmentConfiguration": {"serviceLevel": LEVEL},
         "lineItems": items,
     }
@@ -82,7 +89,7 @@ def stamp(value):
     return dt.astimezone(UTC)
 
 
-def shipping(preview, lines):
+def shipping(preview, lines, currency="AUD"):
     if preview.get("constraints") or not preview["plannedShipments"]:
         raise Problem("unavailable")
     total = 0
@@ -99,7 +106,7 @@ def shipping(preview, lines):
             raise Problem("unavailable")
         offer, level = choices[0]
         price = offer["estimatedPrice"]["totalPrice"]
-        if price["currencyCode"] != "AUD" or not re.fullmatch(r"\d{1,6}(\.\d{1,8})?", price["amount"]):
+        if price["currencyCode"] != currency or not re.fullmatch(r"\d{1,6}(\.\d{1,8})?", price["amount"]):
             raise Problem("unavailable")
         cents = Decimal(price["amount"]) * 100
         if int(cents) != cents:

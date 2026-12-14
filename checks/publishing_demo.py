@@ -76,7 +76,7 @@ def main():
             del os.environ[key]
     with TemporaryDirectory() as folder:
         os.environ.update(
-            settings(folder), DATABASE_PATH=str(Path(folder) / "site.sqlite3")
+            settings(folder), STORE_MARKET="US", DATABASE_PATH=str(Path(folder) / "site.sqlite3")
         )
         import server
 

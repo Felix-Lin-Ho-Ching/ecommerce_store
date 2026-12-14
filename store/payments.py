@@ -6,7 +6,7 @@ import time
 
 from auth import token
 
-from . import mail, tax
+from . import mail, market, tax
 from .common import check, field, rows
 
 SCHEMA = """
@@ -62,7 +62,7 @@ def change(db, user, demo, data, provider):
         )
         check(
             intent["id"] == order["intent"]
-            and intent["currency"] == "aud"
+            and intent["currency"] == market.currency(db).lower()
             and intent["status"] == "succeeded",
             "Provider status mismatch.",
             409,
@@ -71,7 +71,7 @@ def change(db, user, demo, data, provider):
         captured = intent["amount_received"]
         remote = charge["amount_refunded"]
         balance = charge.get("balance_transaction")
-        if balance and balance["currency"] == "aud":
+        if balance and balance["currency"] == market.currency(db).lower():
             fee, net = balance["fee"], balance["net"]
     status = (
         "mock"
@@ -132,7 +132,7 @@ def refund(db, order, amount, items, demo, provider, adjust):
             "id": "mock_" + key,
             "amount": attempt["amount"],
             "status": "succeeded",
-            "currency": "aud",
+            "currency": market.currency(db).lower(),
             "payment_intent": order["intent"],
         }
     elif attempt["provider_id"]:
@@ -172,7 +172,7 @@ def apply(db, order, result, adjust, key=None):
     check(
         result["payment_intent"] == order["intent"]
         and result["amount"] == amount
-        and result["currency"] == "aud",
+        and result["currency"] == market.currency(db).lower(),
         "Refund mismatch.",
         409,
     )

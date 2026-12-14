@@ -4,7 +4,9 @@ import csv
 import io
 import json
 from datetime import UTC, date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
+from . import market
 from .common import check, field, number, rows
 
 SCHEMA = """
@@ -34,8 +36,8 @@ def change(db, user, demo, data):
     return variant
 
 
-def period(query):
-    today = datetime.now(UTC).date()
+def period(query, zone=UTC):
+    today = datetime.now(zone).date()
     kind = query.get("period", ["monthly"])[0]
     end = today
     if kind == "custom":
@@ -53,13 +55,26 @@ def period(query):
 
 
 def dashboard(db, user, demo, query):
-    start, end, kind = period(query)
-    bounds = (start, end + " 23:59:59")
+    code = market.currency(db)
+    tz = market.profile(db)["timezone"] if code == "USD" else "UTC"
+    zone = ZoneInfo(tz)
+    start, end, kind = period(query, zone)
+
+    def midnight(value):
+        return datetime.fromisoformat(value).replace(tzinfo=zone)
+
+    try:
+        bounds = tuple(
+            t.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S")
+            for t in (midnight(start), midnight(end) + timedelta(days=1))
+        )
+    except OverflowError:
+        raise ValueError("Date range out of bounds") from None
     sales: dict = {}
     gross = discounts = tax = refunds = captured = shipping = cost = 0
     missing = False
     for doc in db.execute(
-        "SELECT * FROM documents WHERE created BETWEEN ? AND ?", bounds
+        "SELECT * FROM documents WHERE created>=? AND created<?", bounds
     ):
         if doc["kind"] == "CN":
             refunds += doc["amount"]
@@ -95,7 +110,7 @@ def dashboard(db, user, demo, query):
     for row in db.execute(
         """SELECT change,cents FROM stock_history h LEFT JOIN sale_costs c
         ON h.variant_id=c.variant AND h.reason IN ('Restock '||c.order_id,'Partial return '||c.order_id)
-        WHERE h.created BETWEEN ? AND ? AND (reason LIKE 'Partial return FF-%' OR reason LIKE 'Restock FF-%')
+        WHERE h.created>=? AND h.created<? AND (reason LIKE 'Partial return FF-%' OR reason LIKE 'Restock FF-%')
         AND EXISTS (SELECT 1 FROM documents WHERE kind='INV' AND h.reason IN ('Restock '||order_id,'Partial return '||order_id))""",
         bounds,
     ):
@@ -121,10 +136,12 @@ def dashboard(db, user, demo, query):
     reconciliation = rows(
         db,
         """SELECT DISTINCT d.order_id,o.payment,o.total,r.captured,r.refunded,r.fee,r.net,r.status,r.checked
-        FROM documents d JOIN orders o ON o.id=d.order_id LEFT JOIN reconciliation r ON d.order_id=r.order_id WHERE d.created BETWEEN ? AND ?""",
+        FROM documents d JOIN orders o ON o.id=d.order_id LEFT JOIN reconciliation r ON d.order_id=r.order_id WHERE d.created>=? AND d.created<?""",
         bounds,
     )
     return {
+        "currency": code,
+        "timezone": tz,
         "start": start,
         "end": end,
         "period": kind,
@@ -138,7 +155,13 @@ def dashboard(db, user, demo, query):
 def export(report):
     buf = io.StringIO()
     writer = csv.writer(buf)
-    writer.writerow(["From UTC", "Through UTC", "Amounts in AUD cents"])
+    writer.writerow(
+        [
+            "From " + report["timezone"],
+            "Through " + report["timezone"],
+            "Amounts in " + report["currency"] + " cents",
+        ]
+    )
     writer.writerow([report["start"], report["end"]])
     writer.writerows(report["totals"].items())
     for key in ("sales", "inventory", "reconciliation"):

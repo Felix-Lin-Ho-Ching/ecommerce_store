@@ -18,6 +18,7 @@ def main():
         "auth.py",
         "store/__init__.py",
         "store/common.py",
+        "store/market.py",
         "store/mail.py",
         "store/ops.py",
         "store/marketing.py",
@@ -70,6 +71,7 @@ def main():
     }
     with TemporaryDirectory() as tmp:
         env.update(
+            STORE_MARKET="US",
             DEMO_MODE="1",
             MCF_MODE="mock",
             DATABASE_PATH=str(Path(tmp) / "source.sqlite3"),
@@ -107,7 +109,7 @@ def main():
                     (
                         "import server; from contextlib import closing\n"
                         "with closing(server.connect()) as db:\n"
-                        '    assert server.catalog(db) and server.MCF.dashboard(db)["mode"]=="mock"\n'
+                        '    assert server.CURRENCY=="usd" and server.catalog(db) and server.MCF.dashboard(db)["mode"]=="mock"\n'
                         '    assert server.cms.dashboard(db, True)["draft"] == 1\n'
                         "assert all(server.public_file(name) for name in server.PUBLIC_FILES)\n"
                         'assert server.render_public_html(server.PUBLIC/"index.html")\n'

@@ -2,19 +2,19 @@
 
 **Default state** — Disabled, empty approvals, no Amazon traffic, no shipment email. None of the bundled listings qualifies. A merchant must independently verify each physical product, seller account and listing. Only ordinary puzzles, building sets, plush toys and board games are supported. Restricted goods are ineligible.
 
-This integration supports a single merchant. Checkout uses domestic Australian addresses, AUD and Amazon Standard. All cart lines must qualify together. The app retains its existing parcel and local delivery workflows. It never silently changes a paid order to another method.
+This integration supports a single merchant. US stores use domestic US addresses, USD and Amazon Standard. Add an Amazon Standard delivery zone under **US market**. Australian stores retain domestic AU addresses and AUD. All cart lines must qualify together. The app retains its existing parcel and local delivery workflows. It never silently changes a paid order to another method.
 
 ## Run an isolated mock
 
 Use Python 3.12 with [the runtime dependency](requirements.txt) installed. From the repository root run the following command.
 
 ```sh
-python -m checks.mcf_demo
+python -m checks.mcf_demo --us
 ```
 
 1. Open [the local MCF dashboard](http://127.0.0.1:4318/admin?section=mcf) and sign in with the [demo dispatcher](README.md#walk-through-a-fresh-demo). This helper starts a temporary database with a fictional Sky puzzle and a matching mock permit. It ignores production settings.
-2. Choose **Enable** and wait for the inventory check. Expect verified stock of 25. In a separate browser session, sign in under Account with `buyer@fixture.test` and `fictional-buyer`, then add the puzzle from the collection and use fictional AU details with a `.test` email.
-3. Choose **Amazon Standard**, review the fee of AUD 7.50 and simulate payment. Return to the dispatcher dashboard to follow the order. Mock status advances on a poll every 15 seconds or on **Reconcile**. Try cancellation before dispatch on a separate order. Stop the helper with Ctrl+C.
+2. Choose **Enable** and wait for the inventory check. Expect verified stock of 25. In a separate browser session, sign in under Account with `buyer@fixture.test` and `fictional-buyer`, then add the puzzle from the collection and use a fictional US address in Boston, MA 02108 with a `.test` email.
+3. Choose **Amazon Standard**, review the fee of USD 7.50 and simulate payment. Return to the dispatcher dashboard to follow the order. Mock status advances on a poll every 15 seconds or on **Reconcile**. Try cancellation before dispatch on a separate order. Stop the helper with Ctrl+C.
 4. For the normal storefront run `python server.py`. This path has no test permit. Mock and sandbox modes require a demo database. Leave `MCF_MODE=disabled` for normal operation without Amazon.
 
 ## Register and authorise an Amazon application
@@ -31,7 +31,7 @@ python -m checks.mcf_demo
 | Setting | Configuration |
 | --- | --- |
 | `MCF_MODE` | `disabled` (default) skips the worker, outbound client, approvals and Amazon checkout. `mock` is offline and demo-only. `sandbox` requires `DEMO_MODE=1` and synthetic data. `production` requires `DEMO_MODE=0` and all production checks below. |
-| `MCF_REGION`, `MCF_MARKETPLACE_ID` | Use `fe` and `A39IBJ37TRP1C6` for Australia. Sandbox inventory-only pairs are `na` with `ATVPDKIKX0DER` for the US and `eu` with `A1F83G8C2ARO7P` for the UK. Other combinations fail startup. See [endpoints](https://developer-docs.amazon.com/sp-api/docs/sp-api-endpoints) and [marketplace IDs](https://developer-docs.amazon.com/sp-api/docs/marketplace-ids). |
+| `MCF_REGION`, `MCF_MARKETPLACE_ID` | Use `na` and `ATVPDKIKX0DER` for US stores. Use `fe` and `A39IBJ37TRP1C6` for Australia. Other combinations fail startup. See [endpoints](https://developer-docs.amazon.com/sp-api/docs/sp-api-endpoints) and [marketplace IDs](https://developer-docs.amazon.com/sp-api/docs/marketplace-ids). |
 | `MCF_SELLER_ID`, `MCF_SERVICE_ID` | Seller ID required for both connected modes. Leave the optional service identifier empty unless Amazon provides one for the Outbound service header. |
 | `MCF_LWA_CLIENT_ID`, `MCF_LWA_CLIENT_SECRET`, `MCF_LWA_REFRESH_TOKEN` | Required for sandbox and production. The token exchange uses `api.amazon.com`. API hosts are fixed by mode and region. |
 | `MCF_TIMEOUT_SECONDS` | Network timeout between 1 and 30 seconds, default 10. |
@@ -48,7 +48,7 @@ For a private application, the merchant must check the seller ID in Seller Centr
 python -c "import os; from mcf.config import digest; print(digest([os.environ['MCF_'+k] for k in ('SELLER_ID','MARKETPLACE_ID','LWA_CLIENT_ID','LWA_REFRESH_TOKEN')]))"
 ```
 
-Save the result privately as `MCF_VERIFIED_GRANT_SHA256`. Keep that value independent of the running server. Computing it automatically on startup would defeat the check. On each new access token and at most five minutes between checks during use, the client also requires active, unsuspended Australian participation through the [Sellers API](https://developer-docs.amazon/sp-api/docs/sellers-api). That operation confirms marketplace access. The account-to-token association relies on the merchant's independent verification.
+Save the result privately as `MCF_VERIFIED_GRANT_SHA256`. Keep that value independent of the running server. Computing it automatically on startup would defeat the check. On each new access token and at most five minutes between checks during use, the client also requires active, unsuspended participation in the configured marketplace through the [Sellers API](https://developer-docs.amazon/sp-api/docs/sellers-api). That operation confirms marketplace access. The account-to-token association relies on the merchant's independent verification.
 
 ## Approve and verify a SKU
 
@@ -80,7 +80,7 @@ Use exact categories `Puzzles`, `Building Sets`, `Plush Toys` or `Board Games`. 
 
 | Operation | HTTP request | Success cases checked |
 | --- | --- | --- |
-| `getMarketplaceParticipations` | `GET /sellers/v1/marketplaceParticipations` | Production check for active AU participation and AUD currency |
+| `getMarketplaceParticipations` | `GET /sellers/v1/marketplaceParticipations` | Production check for active participation and matching currency for US or AU |
 | `getInventorySummaries` | `GET /fba/inventory/v1/summaries` | 200 with details, marketplace and seller SKUs |
 | `getOrderPreview` | `POST /fulfillment/outbound/2026-07-04/previews` | 200 with quantities, delivery interval and estimated fee |
 | `createOrder` | `POST /fulfillment/outbound/2026-07-04/orders` | 200 order or 202 processing |
@@ -111,7 +111,7 @@ Local examples and mock tests provide no evidence of Amazon account authorisatio
 
 1. Provision a private live database, protected HTTPS origin, supervised single server process and [verified Stripe setup](README.md#stripe-connection). Set distinct staff credentials, `PUBLIC_URL`, live Stripe key and webhook signing secret. Confirm payment, cancellation, refund and settlement controls separately.
 2. With Amazon checkout unavailable, prepare the approved listings and live permits. Confirm role approval, account identity, authorised inventory, fee policy, shipping service and customer disclosures. For an approved launch set `DEMO_MODE=0`, `MCF_MODE=production` and both production flags to 1. Restart and enable only reviewed mappings. A failed startup or missing verification should block release.
-3. The app charges the summed Standard estimate in AUD cents. The estimate is single-use, tied to the reviewed address and items, and expires after ten minutes. The app validates inventory and delivery again at checkout and before submission. The existing free delivery threshold applies to local and parcel shipping only. A verified live Stripe event must match the stored session, amount, currency and payment intent requirements. Amazon inventory remains separate from local stock. A preview does not reserve Amazon stock.
+3. The app charges the summed Standard estimate in the store currency, in cents. The estimate is single-use, tied to the reviewed address and items, and expires after ten minutes. The app validates inventory and delivery again at checkout and before submission. The existing free delivery threshold applies to local and parcel shipping only. A verified live Stripe event must match the stored session, amount, currency and payment intent requirements. Amazon inventory remains separate from local stock. A preview does not reserve Amazon stock.
 4. Monitor **Amazon MCF** for the last inventory result, failures and recent events. Inventory refreshes every ten minutes with enabled mappings. Order polling runs every five minutes while active. A paid order uses its store ID as the permanent Amazon reference. The worker sends `SHIP` with `FILL_OR_KILL` and tracks each returned shipment, line, package and final shortfall. Reconcile any undelivered units and financial adjustments manually.
 5. Only the linked customer and authorised dispatcher see carrier and package numbers. Guests see a status summary via the private order link. Optional email sends a generic status to the checkout address. No address, tracking token or package number appears in its body. Disabled email produces no outbound job. Delivery uses a stable message ID and may repeat after an ambiguous SMTP failure. Verify sender configuration, suppression, recipient handling and monitoring before enablement.
 

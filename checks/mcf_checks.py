@@ -42,7 +42,7 @@ CART = {
 }
 
 
-def sandbox():
+def sandbox(country="AU"):
     with patch.dict(
         os.environ,
         {
@@ -55,7 +55,7 @@ def sandbox():
         },
         clear=True,
     ):
-        return Config.load(True)
+        return Config.load(True,country)
 
 
 class TransportChecks(unittest.TestCase):
