@@ -318,6 +318,34 @@ class USChecks(StorefrontFixture):
             )
             self.assertEqual(self.ops("tax")["documents"][0]["kind"], "CN")
 
+    def test_payment_minimum_and_cart_limit(self):
+        self.enterContext(patch.object(self.app, "DEMO", False))
+        self.ops("tax", RULE | {"rate": "0"})
+        self.ops("market", ZONE | {"fee": "0", "threshold": "0"})
+        self.enterContext(patch.dict(os.environ, APPROVED_SKUS="OTHER"))
+        self.call("checkout-quote", CART, 403)
+        variants = [f"test-{i}" for i in range(100)]
+        with self.db as db:
+            db.execute("UPDATE variants SET price=5 WHERE id=?", (SKU,))
+            db.executemany("INSERT INTO variants VALUES(?,?,'Cloud',?,100,1,1)",
+                           [(v, SKU, v) for v in variants])
+        self.enterContext(patch.dict(os.environ, APPROVED_SKUS="TEST-CUBE," + ",".join(variants)))
+        self.call("checkout-quote", CART, 409)
+        for n in (99, 100):
+            cart = CART | {"items": dict.fromkeys(variants[:n], 1)}
+            with self.db as db:
+                db.execute("UPDATE shipping_zones SET threshold=NULL,fee=500 WHERE method='parcel'")
+            quote = self.call("checkout-quote", cart)
+            self.assertEqual(quote["shipping"], 500)
+            with patch.object(self.app, "stripe", return_value={"id": f"cs_{n}", "url": "https://example.test"}) as provider:
+                self.call("checkout", cart | {"expected": quote})
+                params = provider.call_args.args[1]
+                values = [v for k, v in params.items() if k.endswith("[unit_amount]")]
+                self.assertEqual(len(values), 100 if n == 99 else 1)
+                self.assertEqual(sum(values), quote["total"])
+            with self.db as db:
+                db.execute("UPDATE variants SET stock=1")
+
     def test_real_catalog_ids_and_permits(self):
         import base64
         from dataclasses import asdict

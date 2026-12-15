@@ -489,6 +489,14 @@ class Service:
             latest = self.current(db, job)
             if latest["cancel"]:
                 return 0, "cancellation_pending"
+            if db.execute("SELECT 1 FROM payment_reviews WHERE intent=? AND status<>'approved'",
+                          (latest["intent"],)).fetchone():
+                return self.interval, "payment_review"
+            if self.cfg.mode == "production":
+                from store.parcels import releasable
+
+                if not releasable(db, json.loads(latest["items"]), False):
+                    raise Problem("ineligible")
             if (
                 self.bind(db, json.loads(latest["items"])) != lines
                 or delivery(latest,self.cfg.country) != destination
@@ -644,7 +652,8 @@ class Service:
             db.execute(
                 """INSERT INTO mcf_jobs(scope,kind,target,due) VALUES (?,'inventory','',?)
                    ON CONFLICT(scope,kind,target) DO UPDATE SET due=excluded.due
-                   WHERE mcf_jobs.due IS NULL AND mcf_jobs.lease IS NULL""",
+                   WHERE mcf_jobs.due IS NULL AND mcf_jobs.lease IS NULL
+                   AND coalesce(mcf_jobs.error,'')<>'recovery_review'""",
                 (self.scope, now()),
             )
         while not stop.is_set():

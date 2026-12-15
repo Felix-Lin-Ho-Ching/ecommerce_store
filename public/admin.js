@@ -119,7 +119,7 @@ async function loadMCF(attempt) {
 }
 function renderAdmin(data, coupons) {
   if (section === 'overview') {
-    const paid = shopOrders.filter(order => order.payment === 'paid' || order.payment === 'refunded');
+    const paid = shopOrders.filter(order => ['paid','refunded','refund requires attention'].includes(order.payment));
     const sales = paid.reduce((sum, order) => sum + order.total - order.refunded, 0);
     const metrics = [['Net paid orders',money(sales)],['Orders',shopOrders.length],['To fulfill',
       shopOrders.filter(order => order.payment === 'paid' && ['processing','assigned','out for delivery','shipped','delivery failed'].includes(order.state)).length],
@@ -185,7 +185,7 @@ function renderAdmin(data, coupons) {
     listControls('<input class="field" type="date" aria-label="Orders from date">', q => {
       const matching = shopOrders.filter(order => !q || new Intl.DateTimeFormat('en-CA',{timeZone:config.timezone,year:'numeric',month:'2-digit',day:'2-digit'})
         .format(new Date(order.created.replace(' ','T') + 'Z')) >= q);
-      const paid = matching.filter(order => ['paid','refunded','refund pending','refund failed'].includes(order.payment));
+      const paid = matching.filter(order => ['paid','refunded','refund pending','refund failed','refund requires attention'].includes(order.payment));
       const gross = paid.reduce((sum,order) => sum+order.total,0);
       const refunds = paid.reduce((sum,order) => sum+order.refunded,0);
       return '<div class="kpis">' + [['Orders',matching.length],['Gross charged',money(gross)],['Refunds',money(refunds)],['Net',money(gross-refunds)]]

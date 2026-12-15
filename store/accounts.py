@@ -45,6 +45,27 @@ def signed(db, demo, key):
     return key + "." + hmac.digest(secret.encode(), key.encode(), "sha256").hex()
 
 
+def receipt_code(db, demo, order):
+    key = "guest-receipt:" + order["id"] + ":" + order["tracking"]
+    return signed(db, demo, key).rsplit(".", 1)[1][:32]
+
+
+def claim_receipt(db, user, data, demo):
+    check(user and user["role"] == "customer", "Customer sign-in required.", 403)
+    code = field(data, "code", 32)
+    order = db.execute(
+        """SELECT o.id,o.tracking FROM orders o JOIN guest_receipts r ON r.order_id=o.id
+           WHERE o.id=? AND o.email=? AND o.customer_id IS NULL AND r.issued>?""",
+        (field(data, "order"), user["email"], int(time.time()) - 30 * 86400),
+    ).fetchone()
+    check(order and code.isascii() and hmac.compare_digest(code, receipt_code(db, demo, order)),
+          "Check your receipt, account email and claim code. Codes expire after 30 days.", 409)
+    db.execute("UPDATE orders SET customer_id=? WHERE id=?", (user["id"], order["id"]))
+    db.execute("DELETE FROM guest_receipts WHERE order_id=?", (order["id"],))
+    db.execute("INSERT INTO records(order_id,event) VALUES(?,?)", (order["id"], "Guest receipt claimed"))
+    return {"ok": True}
+
+
 def issue(db, email, kind):
     key = token()
     db.execute(

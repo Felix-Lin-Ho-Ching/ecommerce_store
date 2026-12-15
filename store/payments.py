@@ -17,6 +17,48 @@ CREATE TABLE reconciliation(order_id TEXT PRIMARY KEY,captured INTEGER,refunded 
 CREATE TABLE payment_environment(mode TEXT PRIMARY KEY)
 """
 
+RECOVERY_SCHEMA = """
+CREATE TABLE checkout_recovery(order_id TEXT PRIMARY KEY, key_hash TEXT UNIQUE NOT NULL,
+    basket TEXT NOT NULL, request_hash TEXT NOT NULL, started INTEGER NOT NULL);
+CREATE INDEX checkout_basket ON checkout_recovery(basket);
+CREATE TABLE payment_reviews(id TEXT PRIMARY KEY, intent TEXT NOT NULL, status TEXT NOT NULL,
+    closed INTEGER NOT NULL, updated TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE INDEX reviews_by_intent ON payment_reviews(intent);
+CREATE TABLE refund_exceptions(provider_id TEXT PRIMARY KEY, order_id TEXT NOT NULL, amount INTEGER NOT NULL,
+    opened TEXT DEFAULT CURRENT_TIMESTAMP, resolution TEXT, resolved TEXT);
+CREATE TABLE guest_receipts(order_id TEXT PRIMARY KEY, issued INTEGER NOT NULL)
+"""
+
+
+def held(db, intent):
+    return bool(db.execute(
+        "SELECT 1 FROM payment_reviews WHERE intent=? AND status<>'approved'", (intent,)
+    ).fetchone())
+
+
+def review(db, kind, obj):
+    """Keep decisions by intent even if review precedes checkout completion."""
+    intent = field(obj, "payment_intent")
+    reference = field(obj, "id")
+    closed = kind.endswith(".closed")
+    approved = closed and (
+        (kind == "review.closed" and obj.get("closed_reason") == "approved")
+        or (kind == "charge.dispute.closed" and obj.get("status") == "won")
+    )
+    status = "approved" if approved else "dispute" if kind.startswith("charge.") else "review"
+    db.execute(
+        """INSERT INTO payment_reviews(id,intent,status,closed) VALUES(?,?,?,?)
+        ON CONFLICT(id) DO UPDATE SET status=excluded.status,closed=excluded.closed,updated=CURRENT_TIMESTAMP
+        WHERE payment_reviews.closed=0 AND payment_reviews.intent=excluded.intent""",
+        (reference, intent, status, closed),
+    )
+
+
+def unresolved(db, oid):
+    return bool(db.execute(
+        "SELECT 1 FROM refund_exceptions WHERE order_id=? AND resolved IS NULL", (oid,)
+    ).fetchone())
+
 
 def bind(db, demo, key):
     mode = "mock" if demo else "live" if key.startswith("sk_live_") else "test"
@@ -36,13 +78,17 @@ def dashboard(db, user, demo, query):
         "mode": db.execute("SELECT mode FROM payment_environment").fetchone()[0],
         "orders": rows(
             db,
-            """SELECT o.id,o.payment,o.total,o.intent,o.session,r.* FROM orders o
+            """SELECT o.id,o.payment,o.total,o.intent,o.session,r.*,
+            EXISTS(SELECT 1 FROM payment_reviews p WHERE p.intent=o.intent AND p.status<>'approved') AS held
+            FROM orders o
         LEFT JOIN reconciliation r ON r.order_id=o.id ORDER BY o.rowid DESC""",
         ),
         "refunds": rows(
             db,
             "SELECT order_id,provider_id,amount,status FROM refund_attempts ORDER BY rowid DESC",
         ),
+        "exceptions": rows(db, """SELECT order_id,provider_id,amount,opened FROM refund_exceptions
+                                     WHERE resolved IS NULL ORDER BY opened"""),
     }
 
 
@@ -50,6 +96,18 @@ def change(db, user, demo, data, provider):
     oid = field(data, "id")
     order = db.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone()
     check(order and order["intent"], "No captured payment.", 409)
+    if data.get("action") == "resolve":
+        note = field(data, "resolution", 400)
+        reference = field(data, "reference")
+        check(db.execute(
+            """UPDATE refund_exceptions SET resolution=?,resolved=CURRENT_TIMESTAMP
+               WHERE order_id=? AND provider_id=? AND resolved IS NULL""",
+            (note, oid, reference),
+        ).rowcount, "No open refund exception.", 409)
+        db.execute("INSERT INTO records(order_id,event,detail) VALUES(?,?,?)",
+                   (oid, "Refund remedy recorded", reference + " " + note))
+        db.execute("DELETE FROM reconciliation WHERE order_id=?", (oid,))
+        return oid
     refunded = order["total"] if order["payment"] == "refunded" else returned(db, oid)
     captured = order["total"]
     remote = refunded
@@ -95,6 +153,7 @@ def returned(db, oid):
 
 def refund(db, order, amount, items, demo, provider, adjust):
     oid = order["id"]
+    check(not unresolved(db, oid), "Resolve the failed refund in Payments first.", 409)
     if order["payment"] == "refund pending":
         pending = db.execute(
             "SELECT * FROM refund_attempts WHERE order_id=? AND status='pending'",
@@ -160,8 +219,6 @@ def apply(db, order, result, adjust, key=None):
     attempt = db.execute(
         "SELECT * FROM refund_attempts WHERE id=? OR provider_id=?", (key, result["id"])
     ).fetchone()
-    if attempt and attempt["status"] != "pending":
-        return
     if not attempt:
         check(
             order["payment"] == "refund pending" and order["refund_id"] == result["id"],
@@ -186,6 +243,18 @@ def apply(db, order, result, adjust, key=None):
             "Refund reference mismatch.",
             409,
         )
+        if attempt["status"] != "pending":
+            if attempt["status"] == "succeeded" and status in ("failed", "canceled"):
+                # A failed payout leaves the credit owed. Never repeat its stock or tax entries.
+                db.execute("UPDATE refund_attempts SET status='reversed' WHERE id=?", (attempt["id"],))
+                db.execute("INSERT INTO refund_exceptions(provider_id,order_id,amount) VALUES(?,?,?)",
+                           (result["id"], oid, amount))
+                db.execute("DELETE FROM reconciliation WHERE order_id=?", (oid,))
+                db.execute("INSERT INTO records(order_id,event,detail) VALUES(?,?,?)",
+                           (oid, "Refund failed after issue", result["id"]))
+                mail.enqueue(db, "cancel", order["email"], order=oid,
+                             detail="Your refund failed after issue. Please contact support to arrange repayment.")
+            return
         db.execute(
             "UPDATE refund_attempts SET status=?,provider_id=? WHERE id=?",
             (status, result["id"], attempt["id"]),

@@ -19,6 +19,7 @@ MIGRATIONS = (
     MAINTENANCE_SCHEMA,
     team.SIGNINS,
     market.SCHEMA,
+    payments.RECOVERY_SCHEMA,
 )
 ADMIN = {
     "market": market,

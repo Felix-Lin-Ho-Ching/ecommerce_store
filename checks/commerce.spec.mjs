@@ -203,6 +203,7 @@ test('desktop administrator and mobile customer complete a synthetic sale and re
     await expect(mobile.locator('main [name=name]')).toHaveValue('Sam Example');
     await click(mobile, 'Review order');
     await expect(mobile.locator('#quote')).toContainText('$31.95');
+    await mobile.screenshot({ path: 'work/qa-puzzle-checkout.png', fullPage: true });
     await click(mobile, 'Continue to demo payment');
     await click(mobile, 'Simulate decline');
     await expect(mobile.locator('main')).toContainText('Test payment declined');
@@ -345,6 +346,8 @@ test('US business, ZIP pricing and tax reach mobile checkout and financials', as
     await click(mobile, 'Review order');
     await expect(mobile.locator('#quote')).toContainText('Total USD');
     await expect(mobile.locator('#quote')).toContainText('$30.41');
+    await expect(mobile.locator('#quote')).not.toContainText('Discount');
+    await mobile.screenshot({ path: 'work/qa-us-checkout.png', fullPage: true });
     await expect(mobile.locator('body')).not.toContainText('AUD');
     expect(
       await mobile.evaluate(

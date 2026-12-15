@@ -53,6 +53,7 @@ EVENTS = {
     "Checkout setup failed": "cancel",
     "Refunded": "refund",
     "Partial refund issued": "refund",
+    "Return requested": "delivery",
 }
 
 
@@ -167,6 +168,21 @@ def compose(db, row, demo, base):
     msg["To"] = row["recipient"]
     msg["Subject"] = " ".join(fill(subject).splitlines())
     content = fill(body)
+    if row["kind"] == "receipt":
+        from .accounts import receipt_code
+
+        order = db.execute(
+            """SELECT o.id,o.tracking FROM orders o JOIN guest_receipts g ON g.order_id=o.id
+               WHERE o.id=? AND o.email=? AND o.customer_id IS NULL AND g.issued>?""",
+            (values["order"], row["recipient"], int(time.time()) - 30 * 86400),
+        ).fetchone()
+        if order:
+            content += (
+                "\n\nPrivate tracking link for " + order["id"] + "\n" + base + "/tracking?token=" + order["tracking"]
+                + "\n\nTo access invoices, sign in with this email and select Claim guest order. "
+                "Keep this one-time code private. It expires 30 days after payment.\n"
+                + receipt_code(db, demo, order)
+            )
     if "challenge" in values:
         from .accounts import signed
 

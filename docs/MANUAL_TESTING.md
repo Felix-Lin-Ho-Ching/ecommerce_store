@@ -1,0 +1,52 @@
+# Store walkthrough and launch checks
+
+15 December 2026 · US demo · Development branch
+
+Start with this disposable store. All payments and Amazon responses are simulated. Use fictional details and addresses ending in `.test`. A fresh process starts with a new database. Do not use it to prepare a catalog you want to keep.
+
+## Start the demo
+
+From PowerShell in the project folder, with the project's Python dependencies installed, run
+
+```powershell
+$env:FOAMFIELD_QA_PORT = '4329'
+.\.venv\Scripts\python.exe -m checks.mcf_demo --us --shopping
+```
+
+Open the [Sky puzzle](http://127.0.0.1:4329/products/toy-11111111111111111111) and the [staff dashboard](http://127.0.0.1:4329/admin) in separate browser profiles, such as a normal window and a private window. Stop the command with Ctrl+C to discard the test store. The product uses a plain teal placeholder. The rest of the catalog is sample content.
+
+## First walkthrough
+
+| Step | Do this | Expected result |
+| --- | --- | --- |
+| 1 | Sign in as the seeded customer `buyer@fixture.test` with `fictional-buyer`. Open the Sky puzzle and put two units in the cart. Refresh. | Two units at USD 12 each. Subtotal USD 24. |
+| 2 | Enter Sam Example, 1 Example Way, Boston, MA. Try ZIP 10001, then 02108. Choose parcel delivery. | The mismatch is rejected. With 02108, shipping costs USD 9.95 and the total is USD 33.95. The fresh fixture uses a zero demo rate. |
+| 3 | Change quantity after reviewing, then review two units again. Simulate a decline and then a successful payment. | Totals update. Only one payment succeeds. The cart clears and tracking and an invoice are available. |
+| 4 | Sign in to the dashboard as `dispatch@foamfield.test` with `demo-dispatch`. Check Payments, Orders and inventory. | One paid order. Ten units remain. No external payment or shipment occurs. |
+| 5 | Use Shipments to dispatch with a fictional carrier and tracking number. Confirm delivery. Reopen tracking as the buyer and request a return. | The customer sees delivery and the return request. The staff order shows the reason. |
+| 6 | Issue a partial refund for one damaged puzzle. Leave **Restock inspected items** unchecked. Refund the balance, then restock the remaining inspected unit. | Eleven units are sellable. Refunds total USD 33.95. The damaged unit still accounts for USD 4 of goods cost. Repeating restock must fail. |
+| 7 | In the editor change a heading, undo and redo, reload and preview on mobile. Try a scheduled release and cancel it. | Draft edits recover. The storefront is unchanged until an explicit application or release. |
+| 8 | Repeat the customer steps using keyboard navigation and a narrow viewport. Check focus, error messages, text size and ability to return to the cart. | All controls are reachable and the order can be reviewed without sideways scrolling. |
+
+Record the commit, environment, device, browser, expected result and observed result for each failure. Include a redacted screenshot. Keep links with tokens, passwords and real customer details out of issue reports. Demo mail stays local. Test actual delivery and guest receipt recovery separately in an approved staging inbox.
+
+## Open launch checks
+
+These IDs match the expanded 14 December audit at `c2b9586`. Its evidence is preserved separately. Local checks help prepare for these decisions. Each row still needs evidence from the indicated environment or owner.
+
+| Audit checks | Local evidence or change | Remaining acceptance |
+| --- | --- | --- |
+| L01–L03 | Private repository and local fixture. | Owner verifies control of services, entity and permitted markets, suppliers, real products and image rights. |
+| L04 | Archived or inactive products block dispatch. Historical SKUs cannot be renamed on the sold variant. | Drill a recall across batches, existing sessions, carriers and already submitted Amazon orders. Batch and serial tracing remain open. |
+| L05–L06 | Policy controls, ZIP checks and sales tax fixtures. | Approve actual policies, audience, warehouse footprint, taxability and destination rules. |
+| L07–L09 | Isolated demo, restore checks, paused restored jobs, admin counts for payment exceptions and pending age. | Verify production serving, staff authentication, encrypted offsite recovery, alerts and incident ownership. |
+| L10–L11 | Product approval checked at quote and checkout. Tests cover a below-minimum total and 99 and 100 products with shipping. | Verify real SKUs, settlement settings, provider limits and actual staging receipts. |
+| L12 | Retry the original request after a lost response. Test the same provider key, one reservation, a fresh review, mismatched provider data and one release on expiry. | Rehearse lost replies, session lookup, cancellation and late webhooks on the authorized test account. |
+| L13 | Late failed refunds create an exception and retain the credit owed. Duplicate notices cannot issue another credit. | Finance verifies settlement, customer repayment and any correcting document. Recording a reference moves no funds. |
+| L14 | Signed review events block dispatch and new Amazon submission. | Verify review and dispute subscriptions, deadlines, delayed events and handling of work already sent. |
+| L15–L16 | Receipt-bound guest order claim, private tracking, invoice isolation and return notification. | Verify delivery, sender identity, support replies, retries and claim expiry in controlled inboxes. |
+| L17–L19 | Shipment events, cancellation after approval withdrawal and mixed-condition returns. | Check promises, delay decisions, carrier evidence, damaged stock and ownership of every paid cancellation. |
+| L20–L21 | Real catalog ID formats and mock terminal shortfall credits. Missing units cannot become local stock. | Verify real mappings, FBA quantities, provider exceptions and replacement or refund decisions. |
+| L22 | Non-demo campaigns require a sender and postal address. Consent checked at dispatch. | Verify sender, address, approval process and suppression on actual mail. |
+| L23 | Financial reporting, credit, cost and reconciliation fixtures. | Reconcile fees, settlements, bank deposits, unresolved refund liabilities and exceptions. |
+| L24 | Local browser checks and the walkthrough above. | Complete a human review on the final design, including assistive technology, rollback, incident response and owner approval. |

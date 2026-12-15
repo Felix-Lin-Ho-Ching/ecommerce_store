@@ -2,6 +2,7 @@
 
 import hmac
 import json
+import os
 import re
 import time
 from html import escape, unescape
@@ -209,9 +210,18 @@ def content(db, row, demo, base, values):
     campaign = db.execute(
         "SELECT * FROM campaigns WHERE id=?", (values["campaign"],)
     ).fetchone()
-    return campaign["subject"], campaign[
-        "body"
-    ] + "\n\nUnsubscribe\n" + base + "/#unsubscribe=" + accounts.signed(db, demo, key)
+    footer = "" if demo else sender_footer()
+    return campaign["subject"], (
+        campaign["body"] + footer + "\n\nUnsubscribe\n" + base + "/#unsubscribe="
+        + accounts.signed(db, demo, key)
+    )
+
+
+def sender_footer():
+    sender = os.getenv("MARKETING_SENDER", "").strip()
+    postal = os.getenv("MARKETING_POSTAL_ADDRESS", "").strip()
+    check(sender and postal, "Configure the verified marketing sender and postal address first.", 409)
+    return "\n\n" + sender + "\n" + postal
 
 
 def dashboard(db, user, demo, query):
@@ -246,6 +256,8 @@ def change(db, user, demo, data):
         remove(db, email)
         return "Subscriber removed"
     check(action == "campaign")
+    if not demo:
+        sender_footer()
     audience = rows(
         db,
         "SELECT email,key FROM consent JOIN subscriptions USING(email) WHERE confirmed IS NOT NULL",

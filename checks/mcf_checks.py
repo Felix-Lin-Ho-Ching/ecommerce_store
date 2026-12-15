@@ -495,6 +495,21 @@ class Workflow(security_checks.StorefrontFixture):
         self.control("sync", ref)
         self.run_order()
 
+    def test_review_blocks_automated_submission(self):
+        from store import payments
+
+        ref, _, _ = self.purchase()
+        review = {"id": "prv_a", "payment_intent": "demo_" + ref}
+        with closing(self.app.connect()) as db, db:
+            payments.review(db, "review.opened", review)
+        with patch.object(self.svc.api, "create", wraps=self.svc.api.create) as create:
+            self.run_order()
+            create.assert_not_called()
+            with closing(self.app.connect()) as db, db:
+                payments.review(db, "review.closed", review | {"closed_reason": "approved"})
+            self.run_order()
+            self.assertEqual(create.call_count, 1)
+
     def test_unpaid_and_declined_orders_never_queue(self):
         ref, token, _ = self.purchase(pay=False)
         self.post("demo-pay", {"token": token, "outcome": "decline"})

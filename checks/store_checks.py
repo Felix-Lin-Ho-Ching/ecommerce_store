@@ -168,6 +168,28 @@ class StoreChecks(StorefrontFixture):
         self.call("demo-pay", {"token": order["tracking"]})
         return order
 
+    def test_guest_receipt_only_claimable_once_by_matching_customer(self):
+        order = self.paid()
+        oid = order["id"]
+        row = self.db.execute("SELECT * FROM outbox WHERE kind='receipt'").fetchone()
+        content = mail.compose(self.db, row, True, "http://localhost").get_content()
+        self.assertIn("/tracking?token=" + order["tracking"], content)
+        code = content.strip().splitlines()[-1]
+        self.assertNotIn(code, row["payload"])
+        claim = {"action": "claim", "order": oid, "code": code}
+        other = self.sign_in("other@customer.test", PASSWORD, signup=True)
+        owner = self.sign_in(EMAIL, PASSWORD, signup=True)
+        self.call("profile", claim, other, 409)
+        self.call("profile", claim | {"code": order["tracking"]}, owner, 409)
+        self.call("profile", claim, owner)
+        self.call("profile", claim, owner, 409)
+        self.assertEqual(self.call("orders", cookie=other)["orders"], [])
+        document = self.call("orders", cookie=owner)["orders"][0]["documents"][0]
+        url = "/api/invoices/" + str(document["id"]) + ".pdf"
+        self.assertEqual(self.request(url, cookie=owner)[0], 200)
+        self.assertEqual(self.request(url, cookie=other)[0], 404)
+        self.assertNotIn("documents", self.call("track?token=" + order["tracking"]))
+
     def test_parcels(self):
         order = self.paid()
         data = {
@@ -228,6 +250,18 @@ class StoreChecks(StorefrontFixture):
         self.assertEqual(self.paid()["total"], 2995)
         self.assertEqual(self.ops("tax")["documents"][0]["tax"], 272)
 
+    def test_archived_stock_cannot_ship_or_change_sku(self):
+        oid = self.paid()["id"]
+        with self.db as db:
+            with self.assertRaises(self.app.Failure):
+                self.app.manage_variant(db, {"id": "cube", "product_id": "cube", "sku": "NEW-SKU",
+                                             "price": 500, "label": "Square", "active": True})
+            self.app.manage_catalog(db, {"action": "archive", "id": "cube"})
+        self.assertTrue(self.call("orders", cookie=self.admin)["orders"][0]["stopSale"])
+        self.ops("parcels", {"id": oid, "action": "dispatch", "carrier": "Test", "tracking": "123"}, 403)
+        self.call("fulfillment", {"id": oid, "action": "ship", "detail": "Test"}, self.admin, 403)
+        self.call("fulfillment", {"id": oid, "action": "refund"}, self.admin)
+
     def test_payments(self):
         self.call(
             "coupons", {"code": "SAMPLE", "percent": 10, "active": True}, self.admin
@@ -287,6 +321,40 @@ class StoreChecks(StorefrontFixture):
             self.call("fulfillment", {"action": "refund", "id": second}, self.admin)
         self.assertEqual(self.app.get_order(self.db, second)["payment"], "refunded")
 
+    def test_retry_lost_session_and_reconcile_expiry(self):
+        import os
+
+        self.enterContext(patch.object(self.app, "DEMO", False))
+        self.enterContext(patch.object(self.app, "STRIPE_KEY", "sk_test_fixture"))
+        self.enterContext(patch.dict(os.environ, APPROVED_SKUS="TEST-CUBE"))
+        data = {"items": {"cube": 2}, "name": "Sam", "email": EMAIL, "postcode": "2000",
+                "method": "parcel", "address": "Test street"}
+        quote = self.call("checkout-quote", data)
+        with patch.object(self.app, "stripe") as provider:
+            provider.side_effect = self.app.Failure("Lost response", 502)
+            self.call("checkout", data | {"expected": quote}, status=502)
+            next_quote = self.call("checkout-quote", data)
+            self.call("checkout", data | {"expected": next_quote}, status=409)
+            self.call("checkout", data | {"expected": quote, "email": "other@demo.test"}, status=409)
+            self.assertEqual(provider.call_count, 1)
+            provider.side_effect = None
+            provider.return_value = {"id": "cs_recovered", "url": "https://example.test"}
+            self.call("checkout", data | {"expected": quote})
+            self.assertEqual(provider.call_args_list[0], provider.call_args_list[1])
+            self.assertEqual(self.db.execute("SELECT count(*) FROM orders").fetchone()[0], 1)
+            self.assertEqual(self.db.execute("SELECT stock FROM variants WHERE id='cube'").fetchone()[0], 7)
+            oid = self.db.execute("SELECT id FROM orders").fetchone()[0]
+            check = {"id": oid, "action": "session", "session": "cs_recovered"}
+            self.call("operations/payments", check, status=403)
+            provider.return_value = {"id": "cs_recovered", "currency": "aud", "amount_total": 2995,
+                                     "livemode": False, "status": "expired", "payment_status": "unpaid",
+                                     "metadata": {"order_id": "wrong"}}
+            self.ops("payments", check, 409)
+            provider.return_value["metadata"]["order_id"] = oid
+            self.ops("payments", check)
+            self.ops("payments", check, 409)
+            self.assertEqual(self.db.execute("SELECT stock FROM variants WHERE id='cube'").fetchone()[0], 9)
+
     def test_provider(self):
         import hmac
         import os
@@ -344,8 +412,16 @@ class StoreChecks(StorefrontFixture):
             )[0]
 
         self.call("stripe/webhook", {}, status=400)
+        review = {"id": "prv_test", "payment_intent": "pi_example"}
+        self.assertEqual(hook("review.opened", "risk1", review), 200)
         for _ in range(2):
             self.assertEqual(hook("checkout.session.completed", "evt1", obj), 200)
+        self.assertTrue(self.ops("payments")["orders"][0]["held"])
+        self.ops("parcels", {"id": oid, "action": "dispatch", "carrier": "Test", "tracking": "A"}, 409)
+        self.call("fulfillment", {"action": "prepare", "id": oid}, self.admin, 409)
+        self.assertEqual(hook("review.closed", "risk2", review | {"closed_reason": "approved"}), 200)
+        self.assertEqual(hook("review.opened", "risk3", review), 200)
+        self.assertFalse(self.ops("payments")["orders"][0]["held"])
         self.assertEqual(len(self.ops("tax")["documents"]), 1)
         provider.return_value = {
             "id": "re_ex",
@@ -364,6 +440,17 @@ class StoreChecks(StorefrontFixture):
                 200,
             )
         self.assertEqual(len(self.ops("tax")["documents"]), 2)
+        for n in ("late1", "late2"):
+            self.assertEqual(hook("refund.failed", n, provider.return_value | {"status": "failed"}), 200)
+        self.assertEqual(len(self.ops("tax")["documents"]), 2)
+        self.assertEqual(self.ops("payments")["refunds"][0]["status"], "reversed")
+        self.assertEqual(len(self.ops("payments")["exceptions"]), 1)
+        self.assertEqual(self.call("orders", cookie=self.admin)["orders"][0]["payment"], "refund requires attention")
+        self.call("fulfillment", {"action": "refund", "id": oid}, self.admin, 409)
+        resolution = {"id": oid, "action": "resolve", "reference": "re_ex", "resolution": "Test remedy R1"}
+        self.ops("payments", resolution)
+        self.ops("payments", resolution, 409)
+        self.assertFalse(self.ops("payments")["exceptions"])
 
     def test_finance(self):
         self.ops("finance", {"variant": "cube", "cents": 250})
@@ -435,6 +522,16 @@ class StoreChecks(StorefrontFixture):
         self.ops("marketing", campaign)
         row = self.db.execute("SELECT * FROM outbox WHERE kind='campaign'").fetchone()
         values = json.loads(row["payload"])
+        import os
+
+        from store.common import Invalid
+
+        with (patch.dict(os.environ, {"MARKETING_SENDER": "", "MARKETING_POSTAL_ADDRESS": ""}),
+              self.assertRaises(Invalid)):
+            marketing.change(self.db, None, False, campaign)
+        with patch.dict(os.environ, {"MARKETING_SENDER": "Test Shop", "MARKETING_POSTAL_ADDRESS": "Example PO Box",
+                                     "ACCOUNT_SECRET": "test" * 10}):
+            self.assertIn("Example PO Box", marketing.content(self.db, row, False, "", values)[1])
         self.assertIn(
             "#unsubscribe", marketing.content(self.db, row, True, "", values)[1]
         )
@@ -472,6 +569,7 @@ class StoreChecks(StorefrontFixture):
                 db.execute("SELECT count(*) FROM documents").fetchone()[0], 1
             )
             db.execute("UPDATE instance_mode SET mode='live'")
+            db.execute("INSERT INTO mcf_jobs(scope,kind,target,due) VALUES ('test','order','demo',1)")
             db.execute("INSERT INTO cms_recovery VALUES ('test',1,'{}',1)")
             db.execute("""INSERT INTO cms_schedule(source,baseline,page,due,actor,status)
                        VALUES (1,1,'',1,'admin@example.test','Pending')""")
@@ -479,6 +577,9 @@ class StoreChecks(StorefrontFixture):
         ops.copy_database(backup, restored, "live", True)
         with closing(sqlite3.connect(restored)) as db:
             self.assertIsNone(db.execute("SELECT * FROM cms_recovery").fetchone())
+            self.assertIsNone(db.execute("SELECT * FROM guest_receipts").fetchone())
+            self.assertEqual(db.execute("SELECT due,error FROM mcf_jobs WHERE target='demo'").fetchone(),
+                             (None, "recovery_review"))
             self.assertEqual(
                 db.execute("SELECT status FROM cms_schedule").fetchone()[0], "Cancelled"
             )
@@ -493,7 +594,7 @@ class StoreChecks(StorefrontFixture):
             ops.copy_database(backup, restored, "live", True)
         self.assertEqual(self.import_demo(self.path).returncode, 0)
         self.assertEqual(
-            self.db.execute("SELECT count(*) FROM store_migrations").fetchone()[0], 11
+            self.db.execute("SELECT count(*) FROM store_migrations").fetchone()[0], 12
         )
         self.assertEqual(self.db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
 
@@ -510,7 +611,7 @@ class StoreChecks(StorefrontFixture):
             self.assertEqual(result.returncode, 0, result.stderr)
         with closing(sqlite3.connect(path)) as db:
             self.assertEqual(
-                db.execute("SELECT count(*) FROM store_migrations").fetchone()[0], 11
+                db.execute("SELECT count(*) FROM store_migrations").fetchone()[0], 12
             )
             self.assertEqual(
                 db.execute("SELECT count(*) FROM subscriptions").fetchone()[0], 1

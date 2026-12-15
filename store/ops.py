@@ -110,6 +110,23 @@ class Monitor:
             "mail": dict(
                 db.execute("SELECT status,count(*) FROM outbox GROUP BY status")
             ),
+            "unlinked_checkouts": db.execute(
+                """SELECT count(*) FROM orders WHERE payment='pending' AND session IS NULL
+                   AND EXISTS(SELECT 1 FROM payment_environment WHERE mode<>'mock')"""
+            ).fetchone()[0],
+            "oldest_pending_seconds": db.execute(
+                """SELECT coalesce(max(unixepoch()-unixepoch(created)),0)
+                   FROM orders WHERE payment='pending'"""
+            ).fetchone()[0],
+            "paid_cancellations": db.execute(
+                "SELECT count(*) FROM orders WHERE payment='paid' AND state IN ('cancelled','unfulfillable')"
+            ).fetchone()[0],
+            "failed_refunds": db.execute(
+                "SELECT count(*) FROM refund_exceptions WHERE resolved IS NULL"
+            ).fetchone()[0],
+            "payment_holds": db.execute(
+                "SELECT count(*) FROM payment_reviews WHERE status<>'approved'"
+            ).fetchone()[0],
         }
 
 
@@ -190,6 +207,15 @@ def copy_database(source, destination, mode, recovery=False):
                                      WHERE status='Pending'""")
                     copy.execute("UPDATE users SET salt=NULL,hash=NULL")
                     copy.execute("UPDATE orders SET tracking=rotate_link()")
+                    if copy.execute("SELECT 1 FROM sqlite_schema WHERE name='mcf_jobs'").fetchone():
+                        # Keep evidence but require explicit reconciliation before another provider call.
+                        copy.execute("""UPDATE mcf_jobs SET due=NULL,lease=NULL,until_time=NULL,
+                                        error='recovery_review'""")
+                    if copy.execute("SELECT 1 FROM sqlite_schema WHERE name='guest_receipts'").fetchone():
+                        copy.execute("DELETE FROM guest_receipts")
+                    if copy.execute("SELECT 1 FROM sqlite_schema WHERE name='checkout_recovery'").fetchone():
+                        # Old idempotency keys point to retired tracking links.
+                        copy.execute("UPDATE checkout_recovery SET started=0")
                     copy.execute(
                         "UPDATE outbox SET status='suppressed' WHERE status IN ('queued','sending','failed')"
                     )

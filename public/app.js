@@ -308,7 +308,7 @@ function orderDetails(order, staff = false) {
     (order.return_reason ? '<p>Return request · ' + escape(order.return_reason) + '</p>' : '') +
     (order.discount ? '<p>Discount' + (order.discount.code ? ' ' + escape(order.discount.code) : '') +
       ' · −' + money(order.discount.amount) + '</p>' : '') +
-    (order.refunded ? '<p>Refunded ' + money(order.refunded) + '</p>' : '') +
+    (order.refunded ? '<p>' + (order.payment === 'refund requires attention' ? 'Credit issued, repayment under review ' : 'Refunded ') + money(order.refunded) + '</p>' : '') +
     (staff && order.intent ? '<p class="muted">Transaction ' + escape(order.intent) + '</p>' : '') +
     (staff && order.refund_id ? '<p class="muted">Refund ' + escape(order.refund_id) + '</p>' : '') +
     '<details><summary>Order history</summary><ul>' + order.history.map(event =>
@@ -390,7 +390,9 @@ function staffActions(order, role, drivers) {
       ? action('refund', order.payment === 'refund pending' ? 'Refresh refund status' : 'Confirm full refund')
       : '<p>Manage shipments in <a href="/admin?section=mcf">Amazon MCF</a>.</p>';
   }
-  if (order.payment === 'paid') {
+  if (order.held) fields.push('<p>Payment under review. Dispatch is on hold.</p>');
+  if (order.stopSale) fields.push('<p>Dispatch stopped. Check archived products and SKU approvals.</p>');
+  if (order.payment === 'paid' && !order.held && !order.stopSale) {
     if (admin && order.state === 'processing') fields.push(action('prepare', 'Mark prepared'));
     if (admin && order.method === 'local' && ['processing', 'prepared', 'assigned', 'delivery failed'].includes(order.state) && drivers.length) {
       fields.push(action('assign', 'Assign delivery', '<label>Employee<select name="employee">' + drivers.map(driver =>
@@ -430,6 +432,8 @@ async function account(target) {
       '<button class="secondary" data-view="manage-locations">Manage store locations</button></p>' : '') +
     (staff ? '<button class="secondary" data-view="tasks">My tasks</button>' : '') +
     (!staff ? '<button class="secondary" data-view="profile">Profile & privacy</button>' : '') +
+    (!staff ? '<details><summary>Claim guest order</summary><p>Use the order number and private code from your payment receipt within 30 days. Sign in with the same email used at checkout.</p>' +
+      form('claim-order', input('Order number','order') + input('Receipt code','code','text','autocomplete="off"'), 'Add to my orders') + '</details>' : '') +
     (orders.length ? orders.map(order => '<section class="entry">' +
       (user.role === 'driver' ? deliveryDetails(order) : orderDetails(order, staff)) +
       (staff ? staffActions(order, user.role, drivers) :
@@ -676,6 +680,9 @@ document.addEventListener('submit', async event => {
       show('Newsletter','<p>' + (data.action==='confirm' ? 'Subscription confirmed.' : 'Unsubscribed.') + '</p>');
     } else if (kind === 'tasks') {
       await taskPage(data);
+    } else if (kind === 'claim-order') {
+      await api('profile', {...data,action:'claim'});
+      await account('account');
     } else if (kind === 'profile') {
       if (['delete','remove'].includes(data.action) && !confirm('Permanently remove this ' + (data.action === 'delete' ? 'account' : 'address') + '?')) return;
       await api(kind,data);

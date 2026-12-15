@@ -1,5 +1,15 @@
 # Single-host deployment and recovery
 
+## Payment and recovery checks for migration 12
+
+- Verify the [manual test plan](MANUAL_TESTING.md) on a copy before staging. Add `review.opened`, `review.closed`, `charge.dispute.created` and `charge.dispute.closed` to the existing Stripe events. Review holds use the payment intent and prevent further dispatch. Investigate events without an intent and any work already sent to a carrier. Keep a separate dispute deadline register.
+- After an ambiguous setup failure, retry the original, unchanged checkout within 23 hours. A new review for the same email and basket cannot place another hold while the original order has no session. For a pending order, use **Payments → Check session** with the session ID from Stripe. Verify its metadata, currency, total and mode. Only an expired unpaid session releases inventory through this action. A completed paid session can confirm payment. Never assume that a local timeout proves failure.
+- If a refund fails after a credit was issued, use **Payments → Refund exceptions**. Compare actual settlement, arrange repayment, then record its verified reference and customer resolution. This action records evidence only. The original credit remains in the reports. Handle correcting documents with finance. Avoid putting sensitive details in the notes.
+- A guest receipt includes a private tracking link and one-time order claim code. A customer signed in with the checkout email can claim that order within 30 days. Restore rotates tracking codes and clears these claims. Reconcile affected guests individually. Restored Amazon jobs are paused for review. Check each provider reference before resuming through the dashboard.
+- Configure `MARKETING_SENDER` and `MARKETING_POSTAL_ADDRESS` for promotional mail. Review them before queuing campaigns. Monitor the admin metrics for aged pending checkouts, unlinked sessions, unresolved refunds, paid cancellations and holds.
+
+Provider references include [Checkout limits](https://docs.stripe.com/api/checkout/sessions/create), [currency and settlement limits](https://docs.stripe.com/currencies), [idempotency](https://docs.stripe.com/api/idempotent_requests), [refund failures](https://docs.stripe.com/refunds) and [review events](https://docs.stripe.com/radar/transaction-reviews). Confirm the configured account and API version in staging.
+
 ## Release boundary
 
 Keep the standard environment local. Set `DEMO_MODE=1` and `MCF_MODE=disabled`. Demo uses a mock payment page and local mail only. A storefront build or green CI result grants no provider permission. The bundled catalogue and imagery require separate commercial review. Do not expose demo accounts publicly.

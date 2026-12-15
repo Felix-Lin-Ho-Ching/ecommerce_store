@@ -424,7 +424,7 @@ const operations = (() => {
       )
     );
   }
-  function payments({ mode, orders, refunds }) {
+  function payments({ mode, orders, refunds, exceptions }) {
     return (
       heading(
         'Payments',
@@ -446,7 +446,7 @@ const operations = (() => {
         ],
         orders.map((o) => [
           escape(o.id),
-          badge(o.payment),
+          badge(exceptions.some((e) => e.order_id === o.id) ? 'Refund failed' : o.held ? 'Payment hold' : o.payment),
           money(o.total),
           escape(o.intent),
           escape(
@@ -458,8 +458,22 @@ const operations = (() => {
           ...[o.captured, o.refunded, o.fee, o.net].map((n) =>
             n == null ? '—' : money(n)
           ),
-          o.intent ? editor('check', value('id', o.id), 'Reconcile') : '',
+          o.intent ? editor('check', value('id', o.id), 'Reconcile') :
+            o.payment === 'pending' && mode !== 'mock' ?
+              editor('session', value('id', o.id) + text('Stripe session ID', 'session', o.session || ''), 'Check session') : '',
         ])
+      ) +
+      card(
+        'Refund exceptions',
+        exceptions.length ? table(
+          ['Order', 'Reference', 'Still owed', 'Opened', 'External remedy'],
+          exceptions.map((e) => [
+            escape(e.order_id), escape(e.provider_id), money(e.amount), escape(e.opened),
+            editor('resolve', value('id', e.order_id) + value('reference', e.provider_id) +
+              area('Verified repayment reference and customer resolution', 'resolution'),
+              'Record completed remedy'),
+          ])
+        ) : '<p>No outstanding refund failures.</p>'
       ) +
       card(
         'Refund attempts',

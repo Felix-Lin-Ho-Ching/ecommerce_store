@@ -212,3 +212,7 @@ This baseline covered the public demo in Chromium, including the admin sign-in s
 2. Use ChatGPT to discuss requirements and review selected diffs. Give Codex the repository path, the branch and the acceptance criteria. Keep work in the same branch when switching between Codex and VS Code. Use one editor or agent at a time for overlapping changes.
 3. Run the local checks and inspect `git diff`. Stage the intended files and review `git diff --cached` before committing. Use a descriptive commit message such as `Improve storefront keyboard navigation`.
 4. Push with `git push -u origin <branch>` and share the GitHub branch or pull request for review. Use follow-up commits for review changes and keep the branch history intact.
+
+## Local testing
+
+Use the [US demo walkthrough and launch checklist](docs/MANUAL_TESTING.md) for a disposable two-unit checkout, staff fulfilment and a mixed-condition return.

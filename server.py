@@ -472,6 +472,12 @@ def summarize(db, row, staff=False):
     if staff:
         fields.extend(['assigned', 'address', 'postcode', 'email', 'name', 'intent', 'refund_id'])
     order = {key: row[key] for key in fields}
+    if store.payments.unresolved(db, row['id']):
+        order['payment'] = 'refund requires attention'
+    if staff:
+        order['held'] = store.payments.held(db, row['intent'])
+        if row['payment'] == 'paid' and row['state'] in ('processing','prepared','assigned','delivery failed'):
+            order['stopSale'] = not store.parcels.releasable(db, json.loads(row['items']), DEMO)
     order['items'] = json.loads(order['items'])
     tax = store.tax.breakdown(db, row['id'])
     if tax['mode'] != 'none':
@@ -548,6 +554,10 @@ def mark_paid(db, row, intent, *, live=False):
         else:
             reserve_stock(db, row['id'], json.loads(row['items']))
         store.tax.document(db, row['id'])
+        if not DEMO and not store.parcels.releasable(db, json.loads(row['items']), False):
+            record(db, row['id'], 'Dispatch held for product review')
+        if row['customer_id'] is None:
+            db.execute('INSERT INTO guest_receipts VALUES(?,?)', (row['id'], int(time.time())))
         record(db, row['id'], 'Payment confirmed', intent)
 
 def checkout_quote(db, data, *, estimate=None):
@@ -605,11 +615,26 @@ def checkout_quote(db, data, *, estimate=None):
 def checkout(db, data, customer):
     email = email_field(data, demo_address=True)
     store.accounts.address(data, DEMO)
+    customer_id = customer['id'] if customer and customer['role'] == 'customer' else None
     # Reprice remotely without holding a SQLite writer lock. Recheck the local cart
     # and the mapping in the transaction that persists the order.
     preview = None
     expected = data.get('expected')
     attempt = None
+    if not DEMO:
+        review = expected.get('checkoutKey') if isinstance(expected, dict) else None
+        require(isinstance(review, str) and TOKEN_PATTERN.fullmatch(review), 'Review your order first.', 409)
+        review_hash = token_verifier(review)
+        request_hash = token_verifier(json.dumps([customer_id, data], sort_keys=True))
+        basket = token_verifier(json.dumps([email, data.get('items')], sort_keys=True))
+        prior = db.execute('SELECT * FROM checkout_recovery WHERE key_hash=?', (review_hash,)).fetchone()
+        if prior:
+            order = get_order(db, prior['order_id'])
+            require(prior['request_hash'] == request_hash and order['payment'] == 'pending'
+                    and not order['session'] and time.time() - prior['started'] < 23 * 3600,
+                    'Checkout already submitted. Check your orders or contact support.', 409)
+            require(store.parcels.releasable(db, json.loads(order['items']), False), 'Unapproved or inactive SKU.', 403)
+            return start_session(db, order, retry=True)
     if data.get('method') != 'mcf' and (US or not DEMO or isinstance(expected,dict)):
         require(isinstance(expected,dict),'Review your order first.',409)
         expected = dict(expected)
@@ -652,7 +677,12 @@ def checkout(db, data, customer):
     if attempt:
         unique = db.execute('INSERT OR IGNORE INTO checkout_attempts VALUES(?,?)',(token_verifier(attempt), order_id))
         require(unique.rowcount,'Checkout already submitted. Review your orders.',409)
-    customer_id = customer['id'] if customer and customer['role'] == 'customer' else None
+    if not DEMO:
+        require(not db.execute("""SELECT 1 FROM checkout_recovery c JOIN orders o ON o.id=c.order_id
+                WHERE c.basket=? AND o.payment='pending' AND o.session IS NULL""", (basket,)).fetchone(),
+                'There is an unfinished checkout for these items. Use your original checkout or contact support.', 409)
+        db.execute("INSERT INTO checkout_recovery VALUES(?,?,?,?,?)",
+                   (order_id, review_hash, basket, request_hash, int(time.time())))
     db.execute("""INSERT INTO orders(id,tracking,customer_id,email,name,address,postcode,method,items,
        subtotal,shipping,total,payment,state) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
        (order_id, tracking, customer_id, email, name, address, postcode, method, json.dumps(lines),
@@ -673,6 +703,12 @@ def checkout(db, data, customer):
     db.commit()
     if DEMO:
         return {'url': '/?demo=' + tracking, 'tracking': tracking}
+    return start_session(db, get_order(db, order_id))
+
+def start_session(db, order, *, retry=False):
+    order_id, tracking, email = order['id'], order['tracking'], order['email']
+    lines = json.loads(order['items'])
+    shipping, subtotal, total = order['shipping'], order['subtotal'], order['total']
     params = {'mode': 'payment', 'customer_email': email, 'payment_method_types[0]': 'card',
               'metadata[order_id]': order_id, 'payment_intent_data[metadata][order_id]': order_id,
               'payment_intent_data[receipt_email]': email,
@@ -689,7 +725,9 @@ def checkout(db, data, customer):
         session = stripe('checkout/sessions', params, 'checkout-' + order_id)
     except Failure as exc:
         db.execute('BEGIN IMMEDIATE')
-        if isinstance(exc.__cause__, urllib.error.HTTPError) and exc.__cause__.code in (400,401,403,404):
+        current = get_order(db, order_id)
+        if (not retry and current['payment'] == 'pending' and not current['session']
+                and isinstance(exc.__cause__, urllib.error.HTTPError) and exc.__cause__.code in (400,401,403,404)):
             release_stock(db, get_order(db, order_id))
             db.execute("UPDATE orders SET payment='cancelled',state='cancelled' WHERE id=?", (order_id,))
             record(db, order_id, 'Checkout setup failed')
@@ -697,8 +735,35 @@ def checkout(db, data, customer):
             record(db, order_id, 'Checkout requires reconciliation')
         db.commit()
         raise
+    db.execute('BEGIN IMMEDIATE')
+    current = get_order(db, order_id)
+    require(current['payment'] == 'pending' and current['session'] in (None, session['id']),
+            'This payment has already been processed. Check order status.', 409)
     db.execute('UPDATE orders SET session=? WHERE id=?', (session['id'], order_id))
     return {'url': session['url'], 'tracking': tracking}
+
+def reconcile_checkout(db, user, data):
+    """Recover a lost response only from a matching provider session, never a local timeout."""
+    require(user and user['role'] == 'admin' and not DEMO, 'Administrator required.', 403)
+    order = get_order(db, field(data, 'id'))
+    sid = field(data, 'session', 200)
+    require(order['payment'] == 'pending' and order['session'] in (None, sid)
+            and re.fullmatch(r'cs_[a-zA-Z0-9_]+', sid), 'Check the pending session ID.', 409)
+    session = stripe('checkout/sessions/' + sid)
+    live = (STRIPE_KEY or '').startswith('sk_live_')
+    require(session.get('id') == sid and session.get('livemode') is live
+            and (session.get('metadata') or {}).get('order_id') == order['id']
+            and session.get('amount_total') == order['total'] and session.get('currency') == CURRENCY,
+            'Session does not match this order.', 409)
+    db.execute('UPDATE orders SET session=? WHERE id=?', (sid, order['id']))
+    if session.get('status') == 'expired' and session.get('payment_status') == 'unpaid':
+        release_stock(db, order)
+        db.execute("UPDATE orders SET payment='expired',state='cancelled' WHERE id=?", (order['id'],))
+        record(db, order['id'], 'Checkout expired')
+    elif session.get('status') == 'complete' and session.get('payment_status') == 'paid':
+        mark_paid(db, get_order(db, order['id']), session.get('payment_intent'), live=live)
+    audit(db, user, 'Check pending checkout', order['id'])
+    return {'ok': True}
 
 def webhook(db, raw, signature):
     if DEMO or not WEBHOOK_SECRET:
@@ -716,11 +781,16 @@ def webhook(db, raw, signature):
     event_id = event.get('id') or hashlib.sha256(raw).hexdigest()
     if not db.execute("INSERT OR IGNORE INTO provider_events(id,kind) VALUES(?,?)", (event_id,event['type'])).rowcount:
         return {'ok': True}
+    if event['type'] in ('review.opened', 'review.closed', 'charge.dispute.created', 'charge.dispute.closed'):
+        if obj.get('payment_intent'):
+            store.payments.review(db, event['type'], obj)
+        return {'ok': True}
     if event['type'] in ('refund.updated', 'refund.created', 'refund.failed'):
         key = (obj.get('metadata') or {}).get('attempt')
         order = db.execute("""SELECT * FROM orders WHERE refund_id=? OR id IN
                    (SELECT order_id FROM refund_attempts WHERE id=? OR provider_id=?)""",(obj['id'],key,obj['id'])).fetchone()
-        if order and order['payment']=='refund pending':
+        if order and (order['payment']=='refund pending' or db.execute(
+                'SELECT 1 FROM refund_attempts WHERE order_id=? AND provider_id=?', (order['id'], obj['id'])).fetchone()):
             store.payments.apply(db, order, obj, adjust_stock, key)
         return {'ok': True}
     if event['type'] not in ('checkout.session.completed', 'checkout.session.async_payment_succeeded',
@@ -813,7 +883,8 @@ def fulfill(db, user, data):
         return {'ok': True}
     require(order['payment'] == 'paid', 'The order must be paid before fulfillment.', 409)
     if action in ('prepare', 'assign', 'out', 'ship'):
-        require(store.parcels.approved(json.loads(order['items']), DEMO), 'Unapproved SKU.', 403)
+        require(store.parcels.releasable(db, json.loads(order['items']), DEMO), 'Unapproved or inactive SKU.', 403)
+        require(not store.payments.held(db, order['intent']), 'Payment under review.', 409)
     if action == 'prepare':
         require(order['state'] == 'processing', 'Only paid orders awaiting fulfillment can be prepared.', 409)
         db.execute("UPDATE orders SET state='prepared' WHERE id=?", (order_id,))
@@ -1156,6 +1227,8 @@ class Handler(BaseHTTPRequestHandler):
         if route in ('/api/access', '/api/password', '/api/profile'):
             db.execute('BEGIN IMMEDIATE')
             if route == '/api/profile':
+                if data.get('action') == 'claim':
+                    return store.accounts.claim_receipt(db, self.user(db), data, DEMO)
                 result = store.accounts.profile(db, self.user(db), data)
                 if data['action'] == 'delete':
                     self.cookie = self.session_cookie('', 0)
@@ -1166,6 +1239,8 @@ class Handler(BaseHTTPRequestHandler):
             return store.accounts.consume(db, DEMO, data)
         if route.startswith('/api/operations/'):
             db.execute('BEGIN IMMEDIATE')
+            if route == '/api/operations/payments' and data.get('action') == 'session':
+                return reconcile_checkout(db, self.user(db), data)
             return store.admin(db, self.user(db), DEMO, route, query, data, stripe)
         if route == '/api/cms':
             action = data.get('action')

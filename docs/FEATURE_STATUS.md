@@ -1,5 +1,7 @@
 # FOAMFIELD feature status
 
+**15 December 2026 update.** See the [manual test plan and open launch checks](MANUAL_TESTING.md). Migration 12 adds checkout recovery, payment reviews, refund exceptions and guest receipt claims. Terminal Amazon shortfalls now support credits for missing units. Provider validation and commercial acceptance remain open.
+
 Reviewed on 14 December 2026 for `dev/frontend-maintenance`. The [demo acceptance report](DEMO_ACCEPTANCE_REPORT.md) covers the isolated, non-transactional preview. The nine commercial acceptance decisions below remain with the merchant and providers. Separate MCF checks used synthetic orders, simulated payment, mocked providers and published API models. No live or authorised sandbox transactions, deployments or commercial acceptances were performed.
 
 ## Module 1 · Storefront customization

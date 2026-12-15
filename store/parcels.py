@@ -3,7 +3,7 @@
 import json
 import os
 
-from . import mail
+from . import mail, payments
 from .common import check, field, rows
 
 SCHEMA = """
@@ -33,6 +33,17 @@ def approved(lines, demo):
     )
 
 
+def releasable(db, lines, demo):
+    return approved(lines, demo) and all(
+        db.execute(
+            """SELECT 1 FROM variants v JOIN products p ON p.id=v.product_id
+               WHERE v.id=? AND v.sku=? AND v.active=1 AND p.active=1""",
+            (line.get("variant"), line.get("sku")),
+        ).fetchone()
+        for line in lines
+    )
+
+
 def dashboard(db, user, demo, query):
     return {
         "orders": rows(
@@ -56,7 +67,8 @@ def change(db, user, demo, data, *, legacy=False):
         409,
     )
     if action in ("dispatch", "resume"):
-        check(approved(json.loads(order["items"]), demo), "Unapproved SKU.", 403)
+        check(releasable(db, json.loads(order["items"]), demo), "Unapproved or inactive SKU.", 403)
+        check(not payments.held(db, order["intent"]), "Payment under review.", 409)
     state, event = EVENTS[action][1:]
     if action in ("dispatch", "correct"):
         carrier = field(data, "carrier", 200)
