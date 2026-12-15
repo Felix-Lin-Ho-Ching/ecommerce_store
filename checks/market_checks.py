@@ -46,7 +46,7 @@ ZONE = {
 }
 
 
-class USChecks(StorefrontFixture):
+class USFixture(StorefrontFixture):
     market = "US"
 
     def setUp(self):
@@ -76,6 +76,8 @@ class USChecks(StorefrontFixture):
     def ops(self, path, data=None, status=200):
         return self.call("operations/" + path, data, status, True)
 
+
+class USChecks(USFixture):
     def test_market_binding(self):
         self.assertNotEqual(
             self.import_demo(self.path, STORE_MARKET="AU").returncode, 0

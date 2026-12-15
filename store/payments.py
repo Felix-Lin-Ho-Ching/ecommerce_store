@@ -31,9 +31,12 @@ CREATE TABLE guest_receipts(order_id TEXT PRIMARY KEY, issued INTEGER NOT NULL)
 
 
 def held(db, intent):
-    return bool(db.execute(
-        "SELECT 1 FROM payment_reviews WHERE intent=? AND status<>'approved'", (intent,)
-    ).fetchone())
+    return bool(
+        db.execute(
+            "SELECT 1 FROM payment_reviews WHERE intent=? AND status<>'approved'",
+            (intent,),
+        ).fetchone()
+    )
 
 
 def review(db, kind, obj):
@@ -45,7 +48,13 @@ def review(db, kind, obj):
         (kind == "review.closed" and obj.get("closed_reason") == "approved")
         or (kind == "charge.dispute.closed" and obj.get("status") == "won")
     )
-    status = "approved" if approved else "dispute" if kind.startswith("charge.") else "review"
+    status = (
+        "approved"
+        if approved
+        else "dispute"
+        if kind.startswith("charge.")
+        else "review"
+    )
     db.execute(
         """INSERT INTO payment_reviews(id,intent,status,closed) VALUES(?,?,?,?)
         ON CONFLICT(id) DO UPDATE SET status=excluded.status,closed=excluded.closed,updated=CURRENT_TIMESTAMP
@@ -55,9 +64,12 @@ def review(db, kind, obj):
 
 
 def unresolved(db, oid):
-    return bool(db.execute(
-        "SELECT 1 FROM refund_exceptions WHERE order_id=? AND resolved IS NULL", (oid,)
-    ).fetchone())
+    return bool(
+        db.execute(
+            "SELECT 1 FROM refund_exceptions WHERE order_id=? AND resolved IS NULL",
+            (oid,),
+        ).fetchone()
+    )
 
 
 def bind(db, demo, key):
@@ -87,8 +99,11 @@ def dashboard(db, user, demo, query):
             db,
             "SELECT order_id,provider_id,amount,status FROM refund_attempts ORDER BY rowid DESC",
         ),
-        "exceptions": rows(db, """SELECT order_id,provider_id,amount,opened FROM refund_exceptions
-                                     WHERE resolved IS NULL ORDER BY opened"""),
+        "exceptions": rows(
+            db,
+            """SELECT order_id,provider_id,amount,opened FROM refund_exceptions
+                                     WHERE resolved IS NULL ORDER BY opened""",
+        ),
     }
 
 
@@ -99,13 +114,19 @@ def change(db, user, demo, data, provider):
     if data.get("action") == "resolve":
         note = field(data, "resolution", 400)
         reference = field(data, "reference")
-        check(db.execute(
-            """UPDATE refund_exceptions SET resolution=?,resolved=CURRENT_TIMESTAMP
+        check(
+            db.execute(
+                """UPDATE refund_exceptions SET resolution=?,resolved=CURRENT_TIMESTAMP
                WHERE order_id=? AND provider_id=? AND resolved IS NULL""",
-            (note, oid, reference),
-        ).rowcount, "No open refund exception.", 409)
-        db.execute("INSERT INTO records(order_id,event,detail) VALUES(?,?,?)",
-                   (oid, "Refund remedy recorded", reference + " " + note))
+                (note, oid, reference),
+            ).rowcount,
+            "No open refund exception.",
+            409,
+        )
+        db.execute(
+            "INSERT INTO records(order_id,event,detail) VALUES(?,?,?)",
+            (oid, "Refund remedy recorded", reference + " " + note),
+        )
         db.execute("DELETE FROM reconciliation WHERE order_id=?", (oid,))
         return oid
     refunded = order["total"] if order["payment"] == "refunded" else returned(db, oid)
@@ -246,14 +267,26 @@ def apply(db, order, result, adjust, key=None):
         if attempt["status"] != "pending":
             if attempt["status"] == "succeeded" and status in ("failed", "canceled"):
                 # A failed payout leaves the credit owed. Never repeat its stock or tax entries.
-                db.execute("UPDATE refund_attempts SET status='reversed' WHERE id=?", (attempt["id"],))
-                db.execute("INSERT INTO refund_exceptions(provider_id,order_id,amount) VALUES(?,?,?)",
-                           (result["id"], oid, amount))
+                db.execute(
+                    "UPDATE refund_attempts SET status='reversed' WHERE id=?",
+                    (attempt["id"],),
+                )
+                db.execute(
+                    "INSERT INTO refund_exceptions(provider_id,order_id,amount) VALUES(?,?,?)",
+                    (result["id"], oid, amount),
+                )
                 db.execute("DELETE FROM reconciliation WHERE order_id=?", (oid,))
-                db.execute("INSERT INTO records(order_id,event,detail) VALUES(?,?,?)",
-                           (oid, "Refund failed after issue", result["id"]))
-                mail.enqueue(db, "cancel", order["email"], order=oid,
-                             detail="Your refund failed after issue. Please contact support to arrange repayment.")
+                db.execute(
+                    "INSERT INTO records(order_id,event,detail) VALUES(?,?,?)",
+                    (oid, "Refund failed after issue", result["id"]),
+                )
+                mail.enqueue(
+                    db,
+                    "cancel",
+                    order["email"],
+                    order=oid,
+                    detail="Your refund failed after issue. Please contact support to arrange repayment.",
+                )
             return
         db.execute(
             "UPDATE refund_attempts SET status=?,provider_id=? WHERE id=?",
@@ -265,6 +298,9 @@ def apply(db, order, result, adjust, key=None):
     if status == "succeeded":
         if amount + returned(db, oid) == order["total"]:
             payment = state = "refunded"
+            from .retail import release_credit
+
+            release_credit(db, oid)
         reason = "Remaining balance refunded"
         event = "Refunded"
         if items:

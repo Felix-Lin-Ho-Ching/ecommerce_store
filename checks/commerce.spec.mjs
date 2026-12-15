@@ -88,6 +88,14 @@ test('first administrator personalizes an empty store and the mobile cart', asyn
     await expect(admin.getByLabel('Website name', { exact: true })).toHaveValue(
       'Ocean & Sky'
     );
+    await admin.setViewportSize({ width: 375, height: 812 });
+    const picker = admin.getByRole('combobox', { name: 'Admin section' });
+    await picker.selectOption('readiness');
+    await expect(admin.locator('main h1').first()).toHaveText('Launch & tasks');
+    await expect(picker).toHaveValue('readiness');
+    expect(
+      await admin.evaluate(() => document.documentElement.scrollWidth)
+    ).toBe(375);
     await visitor.goto('/admin?section=editor&panel=brand');
     await expect(button(visitor, 'Sign in')).toBeVisible();
     await expect(visitor.getByLabel('Website name')).toHaveCount(0);
@@ -300,6 +308,40 @@ test('desktop administrator and mobile customer complete a synthetic sale and re
     await tab('Payments');
     await send(admin, admin, 'Reconcile');
     await expect(admin.locator('tbody').first()).toContainText('mock');
+    for (const label of [
+      'Launch & tasks',
+      'Catalog tools',
+      'Purchasing',
+      'Service desk',
+      'Promotions & insights',
+      'Bookkeeping',
+      'Packing & labels',
+    ]) {
+      await tab(label);
+      await expect(admin.locator('main h1').first()).toHaveText(label);
+    }
+    await admin
+      .locator('details')
+      .filter({ has: admin.locator('[data-scan]') })
+      .first()
+      .locator('summary')
+      .first()
+      .click();
+    const scan = admin.locator('[data-scan]').first();
+    const sku = await admin
+      .locator('.pick-check [data-sku]')
+      .first()
+      .getAttribute('data-sku');
+    await scan.fill('invalid-SKU');
+    await scan.press('Enter');
+    await expect(admin.locator('.pick-check output').first()).toContainText(
+      'Check this code'
+    );
+    await scan.fill(sku);
+    await scan.press('Enter');
+    await expect(admin.locator('.pick-check strong').first()).toContainText(
+      '1 /'
+    );
     await tab('Shipments');
     await open(admin, 'Dispatch');
     await fill(admin.locator('[data-operation=dispatch]'), {
@@ -429,7 +471,10 @@ test('US business, ZIP pricing and tax reach mobile checkout and financials', as
     await expect(mobile.locator('#quote')).toContainText('Total USD');
     await expect(mobile.locator('#quote')).toContainText('$30.41');
     await expect(mobile.locator('#quote')).not.toContainText('Discount');
-    await mobile.screenshot({ path: 'work/qa-us-checkout.png', fullPage: true });
+    await mobile.screenshot({
+      path: 'work/qa-us-checkout.png',
+      fullPage: true,
+    });
     await expect(mobile.locator('body')).not.toContainText('AUD');
     expect(
       await mobile.evaluate(
@@ -447,5 +492,66 @@ test('US business, ZIP pricing and tax reach mobile checkout and financials', as
     child.stdin.end();
     await admin.close();
     await mobile.close();
+  }
+});
+
+test('sellable prices, missing pages, shared cart edits and withdrawn products', async ({
+  browser,
+}) => {
+  const child = spawn(
+    'python',
+    ['-u', '-m', 'checks.commerce_demo', '--us', '--clean', '--cart'],
+    { stdio: ['pipe', 'pipe', 'inherit'] }
+  );
+  const lines = createInterface({ input: child.stdout })[
+    Symbol.asyncIterator
+  ]();
+  const baseURL = (await lines.next()).value;
+  expect(baseURL).toMatch(/^http:\/\/127\.0\.0\.1:/);
+  const context = await browser.newContext({
+    baseURL,
+    viewport: { width: 390, height: 844 },
+  });
+  try {
+    const first = await context.newPage();
+    await first.goto('/collections');
+    const listing = first
+      .locator('#collection-grid .card')
+      .filter({ hasText: 'Notebook' });
+    await expect(listing).toContainText('$20.00');
+    await expect(listing).not.toContainText('$10.00');
+    expect((await first.goto('/products/unknown')).status()).toBe(404);
+    await expect(
+      first.getByRole('link', { name: 'Browse available products' })
+    ).toBeVisible();
+    await first.goto('/products/puzzle');
+    const add = async (page) => {
+      const [res] = await Promise.all([
+        page.waitForResponse(
+          (r) =>
+            r.url().endsWith('/api/basket') && r.request().method() === 'POST'
+        ),
+        click(page, 'Add to cart'),
+      ]);
+      expect(res.status()).toBe(200);
+    };
+    await add(first);
+    const second = await context.newPage();
+    await second.goto('/products/notebook');
+    await second.locator('select[name=variant]').selectOption('large');
+    await Promise.all([add(first), add(second)]);
+    await second.goto('/cart');
+    await expect(second.locator('#count')).toHaveText('3');
+    await expect(second.locator('main')).toContainText('$50.00');
+    child.stdin.write('archive\n');
+    expect((await lines.next()).value).toBe('archived');
+    await first.goto('/cart');
+    await expect(first.locator('main')).toContainText('no longer available');
+    await expect(first.locator('.shop-cart-item')).toHaveCount(1);
+  } finally {
+    await context.close();
+    const stopped = once(child, 'exit');
+    child.stdin.end();
+    await stopped;
   }
 });

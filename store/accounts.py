@@ -58,11 +58,19 @@ def claim_receipt(db, user, data, demo):
            WHERE o.id=? AND o.email=? AND o.customer_id IS NULL AND r.issued>?""",
         (field(data, "order"), user["email"], int(time.time()) - 30 * 86400),
     ).fetchone()
-    check(order and code.isascii() and hmac.compare_digest(code, receipt_code(db, demo, order)),
-          "Check your receipt, account email and claim code. Codes expire after 30 days.", 409)
+    check(
+        order
+        and code.isascii()
+        and hmac.compare_digest(code, receipt_code(db, demo, order)),
+        "Check your receipt, account email and claim code. Codes expire after 30 days.",
+        409,
+    )
     db.execute("UPDATE orders SET customer_id=? WHERE id=?", (user["id"], order["id"]))
     db.execute("DELETE FROM guest_receipts WHERE order_id=?", (order["id"],))
-    db.execute("INSERT INTO records(order_id,event) VALUES(?,?)", (order["id"], "Guest receipt claimed"))
+    db.execute(
+        "INSERT INTO records(order_id,event) VALUES(?,?)",
+        (order["id"], "Guest receipt claimed"),
+    )
     return {"ok": True}
 
 
@@ -232,6 +240,11 @@ def profile(db, user, data=None):
             "Incorrect password.",
             403,
         )
+        for table in ("wishes", "watches", "reminders", "reviews"):
+            db.execute(f"DELETE FROM {table} WHERE customer=?", (user["id"],))
+        key = "customer:" + str(user["id"])
+        db.execute("DELETE FROM baskets WHERE owner=?", (key,))
+        db.execute("DELETE FROM basket_orders WHERE owner=?", (key,))
         for table in ("profiles", "addresses", "sessions"):
             db.execute(f"DELETE FROM {table} WHERE user_id=?", (uid,))
         from .marketing import remove

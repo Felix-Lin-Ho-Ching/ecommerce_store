@@ -15,7 +15,7 @@ def main():
     with TemporaryDirectory(prefix="foamfield-mcf-") as directory:
         port = int(os.environ.get("FOAMFIELD_QA_PORT", "4318"))
         for key in list(os.environ):
-            if key.startswith(("MCF_", "STRIPE_", "ADMIN_", "DRIVER_", "FOAMFIELD_", "MAIL_", "SMTP_")) or key in (
+            if key.startswith(("MCF_", "STRIPE_", "ADMIN_", "DRIVER_", "FOAMFIELD_", "MAIL_", "SMTP_", "SHIPPO_", "STAFF_", "STORE_ALERT_", "STORE_MONITORING")) or key in (
                 "PUBLIC_URL",
                 "LOCAL_POSTCODES",
             ):

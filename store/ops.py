@@ -207,13 +207,34 @@ def copy_database(source, destination, mode, recovery=False):
                                      WHERE status='Pending'""")
                     copy.execute("UPDATE users SET salt=NULL,hash=NULL")
                     copy.execute("UPDATE orders SET tracking=rotate_link()")
-                    if copy.execute("SELECT 1 FROM sqlite_schema WHERE name='mcf_jobs'").fetchone():
+                    if copy.execute(
+                        "SELECT 1 FROM sqlite_schema WHERE name='mcf_jobs'"
+                    ).fetchone():
                         # Keep evidence but require explicit reconciliation before another provider call.
                         copy.execute("""UPDATE mcf_jobs SET due=NULL,lease=NULL,until_time=NULL,
                                         error='recovery_review'""")
-                    if copy.execute("SELECT 1 FROM sqlite_schema WHERE name='guest_receipts'").fetchone():
+                    if copy.execute(
+                        "SELECT 1 FROM sqlite_schema WHERE name='guest_receipts'"
+                    ).fetchone():
                         copy.execute("DELETE FROM guest_receipts")
-                    if copy.execute("SELECT 1 FROM sqlite_schema WHERE name='checkout_recovery'").fetchone():
+                    if copy.execute(
+                        "SELECT 1 FROM sqlite_schema WHERE name='baskets'"
+                    ).fetchone():
+                        for table in (
+                            "baskets",
+                            "basket_orders",
+                            "releases",
+                            "reminders",
+                            "watches",
+                            "shipment_quotes",
+                            "automation",
+                            "permission_sets",
+                            "gift_codes",
+                        ):
+                            copy.execute(f"DELETE FROM {table}")
+                    if copy.execute(
+                        "SELECT 1 FROM sqlite_schema WHERE name='checkout_recovery'"
+                    ).fetchone():
                         # Old idempotency keys point to retired tracking links.
                         copy.execute("UPDATE checkout_recovery SET started=0")
                     copy.execute(
@@ -239,7 +260,22 @@ def run(connect, path, stop):
     while not stop.is_set():
         interval = 86400
         try:
-            backup(path, os.environ["BACKUP_DIR"], "live")
+            primary = backup(path, os.environ["BACKUP_DIR"], "live")
+            if os.getenv("OFFSITE_BACKUP_DIR"):
+                vault = Path(os.environ["OFFSITE_BACKUP_DIR"]).resolve()
+                if (
+                    not vault.is_dir()
+                    or vault == primary.parent.resolve()
+                    or vault.is_relative_to(PUBLIC.resolve())
+                ):
+                    raise ValueError(
+                        "A separate, mounted private backup directory is required."
+                    )
+                copy_database(primary, vault / primary.name, "live")
+                with closing(connect()) as db, db:
+                    db.execute(
+                        "INSERT OR REPLACE INTO automation VALUES('Offsite backup',unixepoch(),'Copied and checked')"
+                    )
         except (OSError, sqlite3.Error, ValueError):
             logging.getLogger(__name__).error("Backup failed")
             interval = 300

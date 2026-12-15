@@ -1,0 +1,18 @@
+# Substitute your public hostname and actual monitor address before enabling.
+shop.example.invalid {
+    @private {
+        path /healthz /readyz
+        not remote_ip 127.0.0.1 ::1 192.0.2.1
+    }
+    respond @private 404
+
+    request_body {
+        max_size 46MB
+    }
+    reverse_proxy 127.0.0.1:3000 {
+        transport http {
+            dial_timeout 5s
+            response_header_timeout 90s
+        }
+    }
+}

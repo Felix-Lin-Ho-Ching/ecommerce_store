@@ -41,6 +41,7 @@ function collection() {
     <div class="grid" id="collection-grid"></div>`;
 
   const controls = page.querySelector('.shop-filters');
+  refinements(controls);
   const fields = ['collection-search', 'category', 'availability', 'sort'].map(id =>
     document.getElementById(id)
   );
@@ -53,9 +54,9 @@ function collection() {
     const [search, category, availability, sort] = fields.map(field => field.value);
     const term = search.trim().toLowerCase();
     const results = products.filter(item =>
-      (!category || item.category === category) &&
+      matchesOptions(item) && (!category || item.category === category) &&
       (!availability || item.variants.some(variant => variant.stock > 0)) &&
-      [item.name, item.description, item.category].join(' ').toLowerCase().includes(term)
+      [item.name, item.description, item.category,item.series,item.feature,...item.variants.flatMap(v=>[v.label,v.sku,v.size,v.colour])].join(' ').toLowerCase().includes(term)
     );
     if (sort) results.sort((a, b) => sort === 'low' ? a.price - b.price : b.price - a.price);
     const noun = results.length === 1 ? 'product' : 'products';
@@ -84,7 +85,7 @@ function productPage(id) {
 }
 function cartPage() {
   const lines = cartLines();
-  page.innerHTML = crumb('Cart') + '<h1>' + escape(titles[route]) + '</h1>' + (query.has('cancel') ? '<p class="demo-note">Checkout cancelled. Your cart is saved.</p>' : '') +
+  page.innerHTML = crumb('Cart') + '<h1>' + escape(titles[route]) + '</h1>' + cartAlert() + (query.has('cancel') ? '<p class="demo-note">Checkout cancelled. Your cart is saved.</p>' : '') +
     (lines.length ? '<div class="shop-columns"><section class="shop-box" aria-label="Cart items">' + lines.map(item =>
       '<div class="shop-cart-item"><div><strong>' + escape(item.name) + '</strong><p>' + money(item.price) +
       ' each · ' + item.stock + ' available</p></div><div class="row"><button class="secondary" data-cart-change="-1" data-id="' +
@@ -95,8 +96,11 @@ function cartPage() {
 }
 function summary(quote) {
   return '<h2>Order summary</h2>' + quote.items.map(item => priceRow(item.qty + ' × ' + item.name,item.price * item.qty)).join('') +
+    quote.items.filter(l=>l.incoming).map(l=>'<p>'+escape(l.incoming.kind)+' · '+escape(l.name)+' expected '+escape(l.incoming.due)+'</p>').join('') +
     priceRow('Subtotal',quote.subtotal) + (quote.discount ? priceRow('Discount',-quote.discount) : '') +
     priceRow('Delivery',quote.shipping) + taxLine(quote.tax) +
+    (quote.window ? '<p>Target dispatch · ' + escape(quote.window.dispatch) + '</p>' +
+        (quote.window.latest ? '<p>Estimated arrival · ' + escape(quote.window.earliest) + ' to ' + escape(quote.window.latest) + '</p>' : '') : '') +
     (quote.estimate ? '<p>Amazon Standard · estimated delivery ' + escape(quote.estimate.earliest) +
       ' to ' + escape(quote.estimate.latest) + ' (UTC)</p>' : '') + '<hr>' + priceRow('Total ' + currencyCode,quote.total);
 }
@@ -119,6 +123,7 @@ async function checkoutPage() {
       ['NSW','ACT','VIC','QLD','SA','WA','TAS','NT'].map(state => '<option>' + state + '</option>').join('') + '</select></label>' +
       input('Postcode','postcode','text','inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="postal-code"')) +
       '<label>Delivery method<select class="field" name="method"><option value="parcel">Parcel delivery</option></select></label>' +
+      (basket.credit?'<label><input name="credit" type="checkbox"> Apply promotional credit · '+money(basket.credit)+' available. Leaves at least '+money(50)+' in goods payable. Use separately from coupons.</label>':'')+
       '<label>Discount code (optional)<input name="coupon" maxlength="24"></label>',shopWords.review) + '</section>' +
     '<aside class="shop-box shop-side" id="quote"><h2>Order summary</h2>' + priceRow('Subtotal',cartTotal()) +
     '<p>Enter delivery details to see your final total.</p></aside></div>';
@@ -207,11 +212,7 @@ async function statusPage(confirming) {
     return trackingForm(error.message);
   }
   currentTrack = orderToken;
-  if (confirming && order.payment === 'paid' && sessionStorage.getItem('foam-checkout') === orderToken) {
-    cart = {};
-    saveCart();
-    sessionStorage.removeItem('foam-checkout');
-  }
+  if (confirming && order.payment === 'paid') { await refreshBasket(); announceBasket(); }
   const tracking = trackingPath(orderToken);
   const title = confirming && order.payment === 'paid' ? 'Order confirmed' : 'Track your order';
   page.innerHTML = crumb(title) + '<h1>' + title + '</h1><div class="shop-columns"><section class="shop-box">' +
@@ -231,7 +232,7 @@ async function demoPage() {
     '<button class="secondary" value="decline">Simulate decline</button><button class="secondary" value="cancel">Cancel payment</button>' +
     '<output class="error" role="status"></output></form></section></div>';
 }
-page.addEventListener('click', event => {
+page.addEventListener('click', async event => {
   const button = event.target.closest('button');
   if (!button) return;
   if (button.dataset.photo) {
@@ -242,7 +243,7 @@ page.addEventListener('click', event => {
   }
   if (button.dataset.cartChange) {
     const { id, cartChange } = button.dataset;
-    if (!changeCart(id,Number(cartChange))) toast('No more units available');
+    try { await changeCart(id,Number(cartChange)); } catch (error) { toast(error.message); return; }
     cartPage();
     const controls = Array.from(page.querySelectorAll('[data-cart-change]'));
     const sameControl = controls.find(item => item.dataset.id === id && item.dataset.cartChange === cartChange);
@@ -259,7 +260,7 @@ page.addEventListener('submit', async event => {
   submit.disabled = true;
   try {
     if (kind === 'add') {
-      if (!changeCart(data.variant,1)) throw new Error('No more units available.');
+      if (!await changeCart(data.variant,1)) throw new Error('No more units available.');
       output.classList.remove('error');
       output.textContent = 'Added to your cart.';
     } else if (kind === 'tracking') {
@@ -275,7 +276,6 @@ page.addEventListener('submit', async event => {
       panel.querySelector('button').focus();
     } else if (kind === 'pay' && reviewedOrder) {
       const result = await api('checkout',reviewedOrder);
-      sessionStorage.setItem('foam-checkout',result.tracking);
       location.assign(config.demo ? '/checkout?token=' + encodeURIComponent(result.tracking) : result.url);
     }
   } catch (error) {
@@ -288,9 +288,12 @@ page.addEventListener('submit', async event => {
     await loadCatalog();
     if (route === '/collections') collection();
     else if (route === '/account') await account('account');
-    else if (route.startsWith('/products/')) page.innerHTML = productPage(route.split('/').at(-1));
+    else if (route.startsWith('/products/')) {
+      const id=route.split('/').at(-1);
+      page.innerHTML=productPage(id);
+      productTools(products.find(p=>p.id===id));
+    }
     else if (route === '/cart') {
-      if (query.has('cancel')) sessionStorage.removeItem('foam-checkout');
       cartPage();
     } else if (route === '/checkout') {
       if (orderToken && config.demo) await demoPage();
@@ -301,3 +304,86 @@ page.addEventListener('submit', async event => {
       '</p><a class="button" href="/collections">Back to shop</a>';
   }
 })();
+
+
+function productTools(item) {
+  if(!item) return;
+  const field='<input type="hidden" name="product" value="'+escape(item.id)+'">';
+  const save=(action,text,extra='')=>form('shopping',field+'<input type="hidden" name="action" value="'+action+'">'+extra,text);
+  const options=page.querySelector('[name=variant]');
+  const gallery=page.querySelector('#main-photo');
+  const info=page.querySelector('.product-columns section:last-child');
+  if(!info)return;
+  const available=item.variants.filter(v=>v.stock);
+  if(options) {
+    const note=document.createElement('div');
+    note.setAttribute('role','status');
+    options.closest('label').after(note);
+    const update=()=>{
+      const selected=available.find(v=>v.id===options.value)||available[0];
+      if(!selected)return;
+      options.value=selected.id;
+      gallery.src=selected.photo||item.image;
+      gallery.alt=[item.name,selected.colour,selected.size].filter(Boolean).join(' · ');
+      note.innerHTML=(selected.was>selected.price?'<p><s>'+money(selected.was)+'</s> Now '+money(selected.price)+'</p>':'')+
+        (selected.arrival?'<p>'+escape(selected.arrival.kind)+' · '+selected.onHand+' ready now. More expected '+escape(selected.arrival.due)+'.</p>':'');
+      page.querySelectorAll('[data-photo]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.photo===(selected.photo||item.image))));
+    };
+    options.addEventListener('change',update);
+    const attrs=['colour','size'].filter(k=>available.some(v=>v[k]));
+    if(attrs.length){
+      const box=document.createElement('div');
+      box.className='row';
+      for(const k of attrs){
+        const label=document.createElement('label');
+        label.textContent=k==='colour'?'Colour':'Size';
+        const select=document.createElement('select');
+        select.add(new Option('Any',''));
+        for(const s of new Set(available.map(v=>v[k]).filter(Boolean))) select.add(new Option(s,s));
+        select.dataset.attribute=k;
+        label.append(select);box.append(label);
+        select.onchange=()=>{
+          const match=available.find(v=>[...box.querySelectorAll('select')].every(s=>!s.value||s.value===v[s.dataset.attribute]));
+          options.closest('form').querySelector('button').disabled=!match;
+          if(!match){note.textContent='This combination is unavailable.';return}
+          options.value=match.id;update();
+        };
+      }
+      options.addEventListener('change',()=>{for(const s of box.querySelectorAll('select'))s.value='';options.closest('form').querySelector('button').disabled=false});
+      options.closest('label').before(box);
+    }
+    update();
+  }
+  const watch=item.variants.filter(v=>!v.stock&&!v.blocked).map(v=>save('watch',(basket.watches?.includes(v.id)?'Stop notifications for ':'Notify me when available · ')+escape(v.label),'<input type="hidden" name="variant" value="'+escape(v.id)+'">')).join('');
+  info.insertAdjacentHTML('beforeend','<p>Store dispatch target · '+Number(config.dispatchDays)+' days after payment for in-stock goods.</p>'+
+    (basket.signed?save('wish',basket.wishes.includes(item.id)?'Remove from saved items':'Save for later')+watch:'<p><a href="/account">Sign in</a> to save products, request stock updates and review purchases.</p>'));
+  let viewed=[];
+  try{
+    const ids=JSON.parse(sessionStorage.getItem('recent-products')||'[]').filter(k=>k!==item.id).slice(0,5);
+    viewed=ids.map(k=>products.find(p=>p.id===k)).filter(Boolean);
+    sessionStorage.setItem('recent-products',JSON.stringify([item.id,...ids]));
+  }catch{}
+  const related=products.filter(p=>p.category===item.category&&p.id!==item.id&&p.variants.some(v=>v.stock)).slice(0,4);
+  page.insertAdjacentHTML('beforeend','<section class="shop-box more-shopping"><h2>Customer reviews</h2>'+
+    ((item.reviews||[]).map(r=>'<p><strong>★ '+r.score+' / 5 · Verified purchase</strong><br>'+escape(r.body)+'</p>').join('')||'<p>No reviews yet.</p>')+
+    (basket.signed?'<details><summary>Review a delivered purchase</summary>'+save('review','Submit review','<label>Stars<select name="score"><option>5</option><option>4</option><option>3</option><option>2</option><option>1</option></select></label><label>Review<textarea required maxlength="800" name="body"></textarea></label>')+'</details>':'')+
+    (related.length?'<h2>More in '+escape(item.category)+'</h2>'+productLinks(related):'')+
+    (viewed.length?'<h2>Recently viewed</h2>'+productLinks(viewed):'')+'</section>');
+}
+function refinements(controls){
+ const opts=k=>[...new Set(products.flatMap(p=>p.variants.map(v=>v[k])).filter(Boolean))].map(v=>'<option>'+escape(v)+'</option>').join('');
+ controls.insertAdjacentHTML('beforeend','<details class="advanced-shop"><summary>More filters and comparison</summary><div class="row">'+
+   ['Minimum','Maximum'].map((k,i)=>'<label>'+k+' price<input class="field" id="price'+i+'" type="number" min="0" step="0.01"></label>').join('')+
+   ['colour','size'].map(k=>'<label>'+(k==='colour'?'Colour':'Size')+'<select class="field" id="attr-'+k+'"><option value="">Any</option>'+opts(k)+'</select></label>').join('')+
+   '</div><div class="row">'+[1,2].map(i=>'<label>Compare product '+i+'<select class="field" id="compare'+i+'"><option value="">Select an item</option>'+products.map(p=>'<option value="'+escape(p.id)+'">'+escape(p.name)+'</option>').join('')+'</select></label>').join('')+'</div><div class="compare-items" id="versus"></div></details>');
+ controls.addEventListener('change',()=>{
+    const pairs=[1,2].map(i=>products.find(p=>p.id===document.querySelector('#compare'+i).value)).filter(Boolean);
+    document.querySelector('#versus').innerHTML=pairs.map(p=>'<div><strong>'+escape(p.name)+'</strong><p>'+money(p.price)+' · '+escape(p.category)+'</p><p>'+escape(p.feature)+'</p>'+stars(p)+'</div>').join('');
+ });
+}
+function matchesOptions(p){
+ const min=document.querySelector('#price0').value,max=document.querySelector('#price1').value;
+ const size=document.querySelector('#attr-size').value, colour=document.querySelector('#attr-colour').value;
+ if(!min&&!max&&!size&&!colour) return true;
+ return p.variants.some(v=>(!size||v.size===size)&&(!colour||v.colour===colour)&&(!min||v.price>=Math.round(Number(min)*100))&&(!max||v.price<=Math.round(Number(max)*100)));
+}

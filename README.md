@@ -1,6 +1,6 @@
 # Ecommerce store
 
-New stores start with an empty catalog and a neutral name. Sign in at `/admin` and choose **Overview → Edit store name**. The [feature review](docs/ECOMMERCE_AUDIT.md) covers the current capabilities and remaining work. [Storefront Editor](docs/CMS_IMPLEMENTATION.md) supports private drafts and reviewed publications. [Paper Arc on desktop](docs/theme-desktop.png) and [mobile](docs/theme-mobile.png) show a fictional rebrand created in the dashboard.
+New stores start with an empty catalog and a neutral name. Sign in at `/admin` and choose **Overview → Edit store name**. See the [current feature report](docs/STORE_FEATURES.md) and [operations guide](docs/OPERATIONS.md). Open **Launch & tasks** for setup, outstanding work and staff permissions. [Storefront Editor](docs/CMS_IMPLEMENTATION.md) supports private drafts and reviewed publications. [Paper Arc on desktop](docs/theme-desktop.png) and [mobile](docs/theme-mobile.png) show a fictional rebrand created in the dashboard.
 
 The shop uses Python 3.12, SQLite and browser JavaScript. See [US market setup](docs/US_MARKET.md) for business details, delivery, tax and financial reporting. Existing Australian databases retain AUD. The optional legacy sample includes Hasbro product photos and an illustrative banner. Commercial clearance is outstanding for all 13 images. See the [asset licensing register](docs/ASSET_LICENSING_REGISTER.md).
 
@@ -107,7 +107,7 @@ Domestic checkout offers Amazon Standard only for fully eligible carts. It uses 
 
 ## Reference feature audit
 
-This historical comparison covers the optional sample theme. For the full store review, see [current findings](docs/ECOMMERCE_AUDIT.md).
+This historical comparison covers the optional sample theme. See the [current store report](docs/STORE_FEATURES.md) and [earlier audit](docs/ECOMMERCE_AUDIT.md).
 
 | Public feature | Foam Field |
 | --- | --- |
@@ -162,7 +162,8 @@ npx playwright install chromium firefox webkit
 npm run check
 npm run check:security
 npm run check:mcf
-python -m unittest checks.cms_checks checks.publishing_checks checks.store_checks checks.market_checks
+python -m unittest checks.cms_checks checks.publishing_checks checks.store_checks checks.market_checks checks.operations_checks
+python -m checks.rehearse
 python -m pip install ruff==0.17.7 mypy==2.4.1 pip-audit==2.10.1 jsonschema==4.26.0
 ruff check server.py auth.py store cms mcf checks
 mypy --explicit-package-bases --check-untyped-defs --ignore-missing-imports server.py auth.py store cms mcf checks

@@ -7,7 +7,9 @@ const operations = (() => {
   tabs.set('payments', 'Payments');
   tabs.set('finance', 'Financials');
   tabs.set('marketing', 'Marketing');
+  for(const [k,label] of Object.entries(workbench.names)) tabs.set(k,label);
   const pages = {
+    ...workbench.pages,
     market,
     marketing,
     finance,
@@ -40,6 +42,7 @@ const operations = (() => {
             'role',
             [
               ['driver', 'Driver'],
+              ['staff', 'Limited staff'],
               ['admin', 'Administrator'],
             ],
             p.role
@@ -708,8 +711,13 @@ const operations = (() => {
     if (btn.disabled) return;
     btn.disabled = true;
     try {
+      const fields = Object.fromEntries(new FormData(f));
+      if (fields.csv instanceof File) {
+        if (fields.csv.size>210000) throw new Error('Use a CSV file under 210 KB.');
+        fields.csv=await fields.csv.text();
+      }
       await api('operations/' + section, {
-        ...Object.fromEntries(new FormData(f)),
+        ...fields,
         action: f.dataset.operation,
       });
       await refreshAdmin();

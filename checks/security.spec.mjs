@@ -182,4 +182,6 @@ test('the catalog remains usable when writing browser storage is blocked', async
     .getByRole('button', { name: 'Add to cart: Nerf Elite 2.0 Commander RD-6' })
     .click();
   await expect(page.getByRole('link', { name: 'Cart items 1' })).toBeVisible();
+  await page.goto('/cart');
+  await expect(page.locator('.shop-cart-item')).toHaveCount(1);
 });

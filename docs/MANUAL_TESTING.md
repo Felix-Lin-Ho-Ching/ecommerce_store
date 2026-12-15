@@ -2,11 +2,24 @@
 
 16 December 2026 · US demo · Development branch
 
+## Try the new owner and shopper tools
+
+Use fictional data. Keep the payment simulator enabled. Leave external shipping credentials empty.
+
+1. Open **Admin → Launch & tasks**. Set a two-day dispatch target and a two-to-four-day transit range. On a phone, use the section picker below the store logo.
+2. In **Products**, save a draft with an original image. Confirm it stays hidden. Use **Catalog tools** to add evidence and a barcode, then list the product. Set stock through Inventory. Check that a sold-out cheaper option does not lower the advertised price.
+3. Add two items from two tabs, refresh the cart and verify the combined total. Archive one listing, then reopen the cart and check that the warning and revised total agree. Restore the listing.
+4. Review a checkout with an eligible address and confirm the dates and total. Use a separate paid demo order for each of cancellation, replacement and partial dispatch. Confirm that a pending cancellation enters the refund review queue.
+5. In **Packing & labels**, scan a wrong SKU followed by a correct one. Print the slip. Dispatch one unit per parcel with distinct tracking numbers. Confirm delivery of only the first parcel, verify the order remains open, then confirm the last.
+6. Submit an exchange as a signed-in buyer. Add a private staff note and a public reply. Verify only the reply reaches the buyer. Approve a replacement and confirm stock changes once. Publish a buyer review and check its storefront visibility.
+7. In **Purchasing**, receive two separate lots against an outstanding preorder. Check that the first receipt remains allocated and the order cannot ship until complete. Reconcile costs in **Financials** and export a journal from **Bookkeeping**.
+8. Invite limited staff, grant one section and verify access from a separate browser profile. Test the deployment-specific steps in the [operator guide](OPERATIONS.md) on the intended host.
+
 ## Check the store identity
 
 For an empty store whose edits survive a restart, use the [standard local preview](../README.md#preview) with a dedicated database. Open `/admin` and use the demo credentials shown on the sign-in page. Select **Overview → Edit store name**. Enter a name, leave the title suffix blank, and change the empty cart message. Save a draft. A separate visitor should see the previous title until you choose **Apply to demo**. Refresh the homepage, cart and admin panel. Check the new name after a restart with the same database. The admin sign-in page uses the applied identity. Customer accounts must have no editor access.
 
-Check the [feature review](ECOMMERCE_AUDIT.md) before choosing further scenarios. Use a different browser profile for each shop if running both on the same host.
+Check the [current feature report](STORE_FEATURES.md) before choosing further scenarios. Use a different browser profile for each shop if running both on the same host.
 
 To reopen the [persistent local admin preview](http://127.0.0.1:4330/admin?section=editor&panel=brand) after the server stops, run the following in a new PowerShell window in this repository with no live credentials set. This uses the separate demo file under `work`. It is for fictional data only.
 

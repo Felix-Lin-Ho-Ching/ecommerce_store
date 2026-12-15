@@ -1,4 +1,6 @@
-# Store feature review
+# Store feature review before migration 13
+
+**Historical baseline.** This review predates the shopping fixes, owner tools and automation. Use the [current feature report](STORE_FEATURES.md) for what is implemented today. The counts below are preserved for comparison.
 
 16 December 2026 · US storefront · Private testing can begin
 

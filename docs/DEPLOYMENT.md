@@ -1,5 +1,7 @@
 # Single-host deployment and recovery
 
+For migration 13, read the [operations guide](OPERATIONS.md) alongside these deployment instructions. It covers staff authentication, optional carrier and mail events, the offsite vault, readiness checks, recovery rehearsals and service templates.
+
 ## Payment and recovery checks for migration 12
 
 - Verify the [manual test plan](MANUAL_TESTING.md) on a copy before staging. Add `review.opened`, `review.closed`, `charge.dispute.created` and `charge.dispute.closed` to the existing Stripe events. Review holds use the payment intent and prevent further dispatch. Investigate events without an intent and any work already sent to a carrier. Keep a separate dispute deadline register.

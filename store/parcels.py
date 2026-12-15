@@ -66,8 +66,25 @@ def change(db, user, demo, data, *, legacy=False):
         "Shipment unavailable or status changed.",
         409,
     )
+    if action == "deliver":
+        check(
+            not db.execute(
+                "SELECT 1 FROM packages WHERE oid=? AND state<>'Delivered'", (oid,)
+            ).fetchone(),
+            "Confirm individual deliveries in Packing & labels.",
+            409,
+        )
     if action in ("dispatch", "resume"):
-        check(releasable(db, json.loads(order["items"]), demo), "Unapproved or inactive SKU.", 403)
+        check(
+            not db.execute("SELECT 1 FROM owed WHERE oid=?", (oid,)).fetchone(),
+            "Receive outstanding items first.",
+            409,
+        )
+        check(
+            releasable(db, json.loads(order["items"]), demo),
+            "Unapproved or inactive SKU.",
+            403,
+        )
         check(not payments.held(db, order["intent"]), "Payment under review.", 409)
     state, event = EVENTS[action][1:]
     if action in ("dispatch", "correct"):

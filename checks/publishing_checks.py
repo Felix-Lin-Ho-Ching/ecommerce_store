@@ -141,7 +141,7 @@ class PublicationChecks(StorefrontFixture):
             "/pages/studio",
             "/products/missing",
         ):
-            html = self.html(path)
+            html = self.html(path, 404 if path == "/products/missing" else 200)
             self.assertIn("Folio Press", html)
             for marker in (
                 "Foam Field",

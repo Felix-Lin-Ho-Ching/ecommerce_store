@@ -1,6 +1,6 @@
 # Store feature status
 
-See the [16 December feature review](ECOMMERCE_AUDIT.md) for the current 131-item register, 39 merchant tasks and launch priorities. The implementation evidence below also covers the optional historical demo.
+See the [current feature report](STORE_FEATURES.md) and [operator guide](OPERATIONS.md) for migration 13. The [original register](ECOMMERCE_AUDIT.md) and the evidence below describe earlier versions.
 
 **15 December 2026 update.** See the [manual test plan and open launch checks](MANUAL_TESTING.md). Migration 12 adds checkout recovery, payment reviews, refund exceptions and guest receipt claims. Terminal Amazon shortfalls now support credits for missing units. Provider validation and commercial acceptance remain open.
 

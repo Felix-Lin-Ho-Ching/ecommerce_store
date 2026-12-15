@@ -1,6 +1,21 @@
 """Apply append-only migrations in the caller's startup transaction."""
 
-from . import accounts, finance, mail, market, marketing, parcels, payments, tax, team
+from . import (
+    accounts,
+    desk,
+    finance,
+    mail,
+    market,
+    marketing,
+    parcels,
+    payments,
+    retail,
+    tax,
+    team,
+    workspace,
+)
+from . import jobs as jobs
+from . import supply as supply
 from .common import Invalid as Invalid
 from .common import check
 
@@ -20,6 +35,7 @@ MIGRATIONS = (
     team.SIGNINS,
     market.SCHEMA,
     payments.RECOVERY_SCHEMA,
+    retail.SCHEMA + ";" + desk.SCHEMA,
 )
 ADMIN = {
     "market": market,
@@ -51,8 +67,18 @@ def migrate(db):
 
 
 def admin(db, user, demo, route, query, data=None, provider=None):
-    check(user and user["role"] == "admin", "Administrator required.", 403)
     name = route.removeprefix("/api/operations/")
+    if name in workspace.MODULES:
+        check(name in workspace.permissions(db, user), "Permission required.", 403)
+        if data is None:
+            return workspace.dashboard(db, user, demo, name, query)
+        target = workspace.change(db, user, demo, name, data)
+        db.execute(
+            "INSERT INTO admin_audit(actor,action,target) VALUES(?,?,?)",
+            (user["email"], name + " " + str(data.get("action", ""))[:32], str(target)),
+        )
+        return {"ok": True}
+    check(user and user["role"] == "admin", "Administrator required.", 403)
     check(name in ADMIN, "Page not found.", 404)
     module = ADMIN[name]
     if data is None:

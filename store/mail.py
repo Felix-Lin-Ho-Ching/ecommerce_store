@@ -20,6 +20,9 @@ CREATE TABLE outbox(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, recipient TEXT N
 CREATE INDEX mail_ready ON outbox(status,due)
 """
 TEMPLATES = {
+    "service": ("Customer service update", "{detail}"),
+    "restock": ("Back in stock", "{detail}"),
+    "alert": ("Store needs attention", "{detail}"),
     "support": ("Message received", "Your support reference is {detail}."),
     "verify": ("Verify your email", "Finish creating your account within 30 minutes."),
     "reset": (
@@ -147,7 +150,19 @@ def deliver(msg):
 
 
 def compose(db, row, demo, base):
+    if db.execute(
+        "SELECT 1 FROM suppression WHERE email=?", (row["recipient"],)
+    ).fetchone():
+        return None
     values = json.loads(row["payload"])
+    if (
+        "reminder" in values
+        and not db.execute(
+            "SELECT 1 FROM reminders WHERE customer=? AND enabled=1",
+            (values["reminder"],),
+        ).fetchone()
+    ):
+        return None
     if "consent" in values:
         from .marketing import content
 
@@ -178,7 +193,12 @@ def compose(db, row, demo, base):
         ).fetchone()
         if order:
             content += (
-                "\n\nPrivate tracking link for " + order["id"] + "\n" + base + "/tracking?token=" + order["tracking"]
+                "\n\nPrivate tracking link for "
+                + order["id"]
+                + "\n"
+                + base
+                + "/tracking?token="
+                + order["tracking"]
                 + "\n\nTo access invoices, sign in with this email and select Claim guest order. "
                 "Keep this one-time code private. It expires 30 days after payment.\n"
                 + receipt_code(db, demo, order)

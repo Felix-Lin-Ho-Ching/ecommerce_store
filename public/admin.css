@@ -6,7 +6,9 @@
 }
 .store-setup h2 {
   margin: 0 0 6px;
-  font: 700 24px/1.25 'DM Sans', sans-serif;
+  font:
+    700 24px/1.25 'DM Sans',
+    sans-serif;
 }
 .store-setup p,
 .store-setup span {
@@ -37,7 +39,7 @@
   background: #fafbff;
 }
 .store-setup strong::after {
-  content: " →";
+  content: ' →';
 }
 .store-setup span {
   font-size: 14px;
@@ -61,6 +63,7 @@
   gap: 14px;
 }
 .sidebar .logo {
+  flex-shrink: 0;
   color: white;
   font-size: 31px;
   min-width: 0;
@@ -75,7 +78,44 @@
 #admin-nav {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 3px;
+  position: relative;
+}
+.nav-group {
+  font-size: 11px;
+  font-weight: 700;
+  color: #acbbeb;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  margin: 16px 12px 3px;
+}
+.nav-group:first-of-type {
+  margin-top: 0;
+}
+#admin-nav select {
+  display: none;
+}
+@media screen and (min-width: 761px) {
+  .sidebar {
+    position: sticky;
+    top: 0;
+    height: 100vh;
+    height: 100dvh;
+    align-self: start;
+    padding: 20px 10px 10px 16px;
+    gap: 10px;
+  }
+  #admin-nav {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: #6476a8 transparent;
+    padding-right: 6px;
+  }
+  #admin-nav button {
+    flex-shrink: 0;
+    font-size: 14px;
+  }
 }
 #admin-nav button {
   text-align: left;
@@ -209,6 +249,7 @@
 @media (max-width: 760px) {
   #admin-root {
     grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto 1fr;
   }
   .sidebar {
     padding: 12px;
@@ -218,12 +259,20 @@
   .store-link {
     display: none;
   }
-  #admin-nav {
-    flex-direction: row;
-    flex-wrap: wrap;
+  #admin-nav button,
+  #admin-nav .nav-group {
+    display: none;
   }
-  #admin-nav button {
-    padding: 8px;
+  #admin-nav select {
+    display: block;
+    max-width: 100%;
+    color: white;
+    background: #27385f;
+    border: 1px solid #657cae;
+    border-radius: 8px;
+    padding: 10px;
+    min-height: 44px;
+    font: inherit;
   }
   .admin-header,
   .admin-content {
@@ -420,5 +469,53 @@
   }
   .operations .kpi {
     padding: 12px;
+  }
+}
+
+.wb-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr));
+  gap: 16px;
+}
+.wb-form {
+  padding: 16px 0;
+  border-top: 1px solid #dde3ed;
+  max-width: 620px;
+}
+.wb-form input,
+.wb-form textarea,
+.wb-form select {
+  min-width: 0;
+  max-width: 100%;
+}
+.wb-form .ops-check {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.wb-form input[type='checkbox'] {
+  width: auto;
+}
+.operations details {
+  overflow-wrap: anywhere;
+}
+.wb-slip {
+  padding: 12px;
+  background: white;
+}
+@media print {
+  body:has(.printing) * {
+    visibility: hidden;
+  }
+  body .printing,
+  body .printing * {
+    visibility: visible;
+  }
+  body .printing {
+    position: absolute;
+    inset: 0;
+  }
+  body .printing button {
+    display: none;
   }
 }

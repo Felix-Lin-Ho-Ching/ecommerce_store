@@ -60,6 +60,11 @@ def dashboard(db, user, demo, query):
     zone = ZoneInfo(tz)
     start, end, kind = period(query, zone)
 
+    bounds = utc_bounds(start, end, zone)
+    return report(db, code, tz, start, end, kind, bounds)
+
+
+def utc_bounds(start, end, zone):
     def midnight(value):
         return datetime.fromisoformat(value).replace(tzinfo=zone)
 
@@ -70,6 +75,10 @@ def dashboard(db, user, demo, query):
         )
     except OverflowError:
         raise ValueError("Date range out of bounds") from None
+    return bounds
+
+
+def report(db, code, tz, start, end, kind, bounds):
     sales: dict = {}
     gross = discounts = tax = refunds = captured = shipping = cost = 0
     missing = False

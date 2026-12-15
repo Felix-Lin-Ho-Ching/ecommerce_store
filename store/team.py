@@ -28,7 +28,7 @@ def dashboard(db, user, demo, query):
     (SELECT count(*) FROM tasks WHERE assignee=u.id) AS assigned,
     (SELECT count(*) FROM tasks WHERE assignee=u.id AND completed IS NOT NULL) AS completed,
     (SELECT count(*) FROM admin_audit WHERE actor=u.email AND action='Order deliver') AS deliveries
-    FROM users u LEFT JOIN employees ON u.id=user_id WHERE role IN ('admin','driver') ORDER BY email""",
+    FROM users u LEFT JOIN employees ON u.id=user_id WHERE role IN ('admin','driver','staff') ORDER BY email""",
     )
     for person in staff:
         person["primary"] = person["role"] == "admin" and person[
@@ -53,7 +53,7 @@ def change(db, user, demo, data):
     action = field(data, "action")
     if action in ("invite", "edit"):
         role = field(data, "role")
-        check(role in ("admin", "driver"))
+        check(role in ("admin", "driver", "staff"))
         department = field(data, "department")
         responsibility = field(data, "responsibility", 400)
     if action == "invite":
@@ -71,7 +71,7 @@ def change(db, user, demo, data):
     uid = number(data, "id")
     person = db.execute(
         """SELECT users.*,coalesce(active,1) enabled FROM users LEFT JOIN employees ON user_id=users.id
-                WHERE users.id=? AND role IN ('driver','admin')""",
+                WHERE users.id=? AND role IN ('driver','admin','staff')""",
         (uid,),
     ).fetchone()
     check(person, "Employee unavailable.", 404)
@@ -106,6 +106,7 @@ def change(db, user, demo, data):
             ).fetchone(),
             "This role is configured by the operator.",
         )
+        db.execute("DELETE FROM permission_sets WHERE staff=?", (uid,))
         db.execute("UPDATE users SET role=? WHERE id=?", (role, uid))
     else:
         db.execute(

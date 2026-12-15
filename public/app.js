@@ -26,8 +26,43 @@ const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
 })[char]);
 let products = [], config = {}, currentTrack = '', authMode = 'login';
-let cart = {};
-try { cart = JSON.parse(localStorage.getItem('foam-cart')) || {}; } catch {}
+let cart = {}, basket = {changes:[]};
+const cartUpdates = 'BroadcastChannel' in window ? new BroadcastChannel('store-cart') : null;
+function showBasket(result) {
+  basket = result;
+  cart = result.items;
+  const count = document.querySelector('#count');
+  if (count) count.textContent = Object.values(cart).reduce((sum,qty) => sum + qty, 0);
+}
+function cartAlert() {
+  return basket.changes.length ? '<div class="shop-box" role="status">' +
+    basket.changes.map(change => '<p>' + escape(change) + '</p>').join('') +
+    '<button class="secondary" data-dismiss-cart>Review changes</button></div>' : '';
+}
+async function refreshBasket() {
+  let next = await api('basket');
+  if (next.hasGuest) next = await api('basket', {action:'merge'});
+  showBasket(next);
+}
+function announceBasket() {
+  cartUpdates?.postMessage('refresh');
+}
+if (cartUpdates) cartUpdates.onmessage = async () => {
+  if (!config.products || document.querySelector('#admin-root')) return;
+  await refreshBasket();
+  if (location.pathname === '/cart') cartPage();
+  if (location.pathname === '/checkout' && !query.has('token')) {
+    reviewedOrder = undefined;
+    const summary = document.querySelector('#quote');
+    if (summary) summary.innerHTML = '<p role="status">Cart updated in another tab. <a href="/cart">Check your cart before continuing.</a></p>';
+  }
+};
+window.addEventListener('pageshow', e => { if(e.persisted && !document.querySelector('#admin-root')) location.reload(); });
+document.addEventListener('click',async e=>{
+  if (!e.target.closest('[data-dismiss-cart]')) return;
+  showBasket(await api('basket',{action:'dismiss'}));
+  if (location.pathname === '/cart') cartPage(); else cartView();
+});
 let toastTimer;
 
 // A picture element swaps sources automatically but has only one alt attribute.
@@ -128,25 +163,16 @@ function form(name, fields, label) {
 function input(label, name, type = 'text', extra = '') {
   return '<label>' + label + '<input name="' + name + '" type="' + type + '" required ' + extra + '></label>';
 }
-function saveCart() {
-  try { localStorage.setItem('foam-cart', JSON.stringify(cart)); } catch {
-    // Storage may be blocked. Keep the cart usable on this page.
-  }
-  const count = document.querySelector('#count');
-  if (count) count.textContent = Object.values(cart).reduce((sum, qty) => sum + qty, 0);
-}
 function offers(product) {
   return product.variants.map(variant => ({
     ...variant, name: product.name + (variant.label === 'Standard' ? '' : ' — ' + variant.label)
   }));
 }
 const availableOffers = () => products.flatMap(offers);
-function changeCart(id, delta) {
-  const offer = availableOffers().find(item => item.id === id);
-  if (!offer || (delta > 0 && (cart[id] || 0) >= Math.min(20, offer.stock))) return false;
-  cart[id] = Math.max(0, (cart[id] || 0) + delta);
-  if (!cart[id]) delete cart[id];
-  saveCart();
+async function changeCart(id, delta) {
+  const next = await api('basket',{action:'change',variant:id,delta});
+  showBasket(next);
+  announceBasket();
   return true;
 }
 function shopLabels(doc = document) {
@@ -160,7 +186,7 @@ function card(product, words = shopWords) {
   const href = '/products/' + encodeURIComponent(product.id);
   const name = escape(product.name);
   const hasOptions = product.variants.length > 1;
-  let action = '<span>' + words.sold + '</span>';
+  let action = '<span>' + (product.variants.some(v=>v.blocked)?'Pending approval':words.sold) + '</span>';
   if (inStock) {
     action = hasOptions
       ? `<a class="secondary" href="${href}" aria-label="${words.options} for ${name}">${words.options}</a>`
@@ -176,8 +202,9 @@ function card(product, words = shopWords) {
         <span class="card-name">${name}</span>
       </a>
       <div class="card-body">
+        ${stars(product)}
         <div class="card-bottom">
-          <strong>${hasOptions ? 'From ' : ''}${money(product.price)}</strong>
+          <strong>${first?.was>product.price&&!hasOptions?'<s>'+money(first.was)+'</s> ':''}${hasOptions ? 'From ' : ''}${money(product.price)}</strong>
           ${action}
         </div>
       </div>
@@ -196,11 +223,11 @@ function productDetail(item, words = shopWords) {
       '" aria-pressed="' + (index === 0) + '"><img src="' + escape(photo.url) + '" alt=""></button>').join('') + '</div></section>' +
     '<section class="shop-box"><p class="eyebrow">' + escape(item.series) + '</p><h1>' + escape(item.name) + '</h1><p>' +
     escape(item.description) + '</p><p>' + escape(item.feature) + '</p>' +
-    (item.variants.some(variant => variant.stock > 0) ? routeForm('add',
+    stars(item) + (item.variants.some(variant => variant.stock > 0) ? routeForm('add',
       '<label>Option<select class="field" name="variant">' + offers(item).map(variant => '<option value="' +
-      escape(variant.id) + '"' + (variant.stock ? '' : ' disabled') + '>' + escape(variant.label) + ' · ' +
+      escape(variant.id) + '"' + (variant.stock ? '' : ' disabled') + '>' + escape([variant.label,variant.colour,variant.size].filter(Boolean).join(' · ')) + ' · ' +
       money(variant.price) + ' · ' + (variant.stock ? variant.stock + ' available' : words.sold) + '</option>').join('') +
-      '</select></label>', words.add) : '<p>' + words.sold + '</p>') +
+      '</select></label>', words.add) : '<p>' + money(item.price) + ' · ' + (item.variants.some(v=>v.blocked)?'Pending approval':words.sold) + '</p>') +
     '<p><a href="/cart">' + words.viewCart + ' →</a></p><p>' + (item.variants.some(variant => variant.mcf) ?
       'Amazon Standard is available for eligible options. Review your delivery fee and dates at checkout.' :
       usStore ? 'US delivery options and rates are calculated at checkout.' : 'Australian parcel delivery. Local employee delivery depends on your postcode.') + '</p></section></div>';
@@ -263,8 +290,8 @@ const cartLines = () => availableOffers().filter(product => cart[product.id]);
 const cartTotal = () => cartLines().reduce((sum, product) => sum + cart[product.id] * product.price, 0);
 function cartView() {
   const lines = cartLines();
-  if (!lines.length) return show('Your cart', '<p>' + shopWords.empty + '</p><button class="button" data-view="browse">' + shopWords.continue + '</button>');
-  show('Your cart', lines.map(product => '<div class="entry row spread"><div><b>' + escape(product.name) + '</b><p>' +
+  if (!lines.length) return show('Your cart', cartAlert() + '<p>' + shopWords.empty + '</p><button class="button" data-view="browse">' + shopWords.continue + '</button>');
+  show('Your cart', cartAlert() + lines.map(product => '<div class="entry row spread"><div><b>' + escape(product.name) + '</b><p>' +
     money(product.price) + ' each</p></div><div class="row"><button class="secondary" aria-label="Decrease quantity" data-qty="-' +
     escape(product.id) + '">−</button><strong>' + cart[product.id] + '</strong><button class="secondary" aria-label="Increase quantity" data-qty="+' +
     escape(product.id) + '">+</button></div></div>').join('') + '<p><strong>Subtotal ' + money(cartTotal()) +
@@ -308,7 +335,7 @@ function orderDetails(order, staff = false) {
     taxLine(order.tax) +
     (order.documents || []).map(doc => '<p><a class="secondary" download href="/api/invoices/' + doc.id + '.pdf">' +
       (doc.kind === 'INV' ? 'Invoice' : 'Credit note') + ' #' + doc.id + ' · PDF</a></p>').join('') +
-    shipmentDetails(order.shipments) +
+    shipmentDetails(order.shipments) + orderUpdates(order) +
     (order.proof ? '<p>Delivery note · ' + escape(order.proof) + '</p>' : '') +
     (order.carrier ? '<p>Carrier and tracking · ' + escape(order.carrier) + '</p>' : '') +
     (order.return_reason ? '<p>Return request · ' + escape(order.return_reason) + '</p>' : '') +
@@ -338,11 +365,7 @@ async function track(token, clearPaidCart = false) {
   if (!validTrackingCode(token)) throw new Error('Enter a valid tracking link or code.');
   const order = await api('track?token=' + encodeURIComponent(token));
   currentTrack = token;
-  if (clearPaidCart && order.payment === 'paid' && sessionStorage.getItem('foam-checkout') === token) {
-    cart = {};
-    saveCart();
-    sessionStorage.removeItem('foam-checkout');
-  }
+  if (clearPaidCart && order.payment === 'paid') { await refreshBasket(); announceBasket(); }
   const link = location.origin + trackingPath(token);
   show('Track your order', orderDetails(order) +
     '<p><label>Private tracking link<input class="field" readonly value="' + escape(link) + '"></label></p>' +
@@ -378,6 +401,7 @@ function renderAuth(target) {
     (signup ? '<p>Use the fictional email and private invitation from the demo operator. Choose a password for this demo.</p>' : '') +
     form(mode, input('Email', 'email', 'email', 'autocomplete="username"') +
       input('Password', 'password', 'password', signup ? 'autocomplete="new-password"' : 'autocomplete="current-password"') +
+      (staff ? '<label>Authenticator code (if enabled)<input name="otp" inputmode="numeric" autocomplete="one-time-code" maxlength="6"></label>' : '') +
       (signup ? input('Private invitation', 'invite', 'password', 'autocomplete="off"') : ''),
       signup ? 'Create account' : 'Sign in') +
     (!config.restored_demo && !signup ? '<p class="row">' + (!staff ? '<button class="secondary" data-view="verify">Register by email</button>' : '') +
@@ -427,6 +451,7 @@ function deliveryDetails(order) {
 async function account(target) {
   const { user } = await api('me');
   if (!user) return renderAuth(target);
+  if(user.role==='staff') return location.assign('/admin');
   const { orders, drivers, requests } = await api('orders');
   const staff = user.role !== 'customer';
   if (target === 'staff' && !staff) {
@@ -440,10 +465,11 @@ async function account(target) {
     (!staff ? '<button class="secondary" data-view="profile">Profile & privacy</button>' : '') +
     (!staff ? '<details><summary>Claim guest order</summary><p>Use the order number and private code from your payment receipt within 30 days. Sign in with the same email used at checkout.</p>' +
       form('claim-order', input('Order number','order') + input('Receipt code','code','text','autocomplete="off"'), 'Add to my orders') + '</details>' : '') +
+    (!staff ? await accountTools() : '') +
     (orders.length ? orders.map(order => '<section class="entry">' +
       (user.role === 'driver' ? deliveryDetails(order) : orderDetails(order, staff)) +
       (staff ? staffActions(order, user.role, drivers) :
-        '<button class="secondary" data-track="' + escape(order.tracking) + '">Track order</button>') + '</section>').join('') : '<p>No orders yet.</p>') +
+        '<button class="secondary" data-track="' + escape(order.tracking) + '">Track order</button>' + orderHelp(order)) + '</section>').join('') : '<p>No orders yet.</p>') +
     (user.role === 'admin' && requests.length ? '<h3>Customer and partner requests</h3>' + requests.map(ticket =>
       '<div class="entry"><b>' + escape(ticket.id) + ' · ' + escape(ticket.kind) + '</b><p>' + escape(ticket.email) +
       '</p><p>' + escape(ticket.detail) + '</p>' + form('request-status',
@@ -480,6 +506,7 @@ async function editProduct(id) {
       input('Key feature', 'feature', 'text', value('feature') + ' maxlength="100"') +
       '<label>Description<textarea name="description" required maxlength="2000">' +
       escape(item?.description) + '</textarea></label>' +
+      '<label><input type="checkbox" name="draft"> Save privately as a draft</label>' +
       '<label>' + (item ? 'Replace photo (optional)' : 'Product photo') +
       '<input type="file" name="photo" accept="image/jpeg,image/png,image/webp"' + (item ? '' : ' required') +
       '></label><small>JPG, PNG or WebP, up to 5 MB.</small>', 'Save product') +
@@ -662,10 +689,10 @@ document.addEventListener('click', async event => {
       return await manageProducts();
     }
     if (data.product) return location.assign('/products/' + encodeURIComponent(data.product));
-    if (data.add) { toast(changeCart(data.add, 1) ? 'Added to your cart' : 'No more units available'); return; }
-    if (data.qty) { changeCart(data.qty.slice(1), data.qty[0] === '+' ? 1 : -1); return cartView(); }
+    if (data.add) { toast(await changeCart(data.add, 1) ? 'Added to your cart' : 'No more units available'); return; }
+    if (data.qty) { await changeCart(data.qty.slice(1), data.qty[0] === '+' ? 1 : -1); return cartView(); }
     if ('auth' in data) { authMode = authMode === 'signup' ? 'login' : 'signup'; return renderAuth('account'); }
-    if ('logout' in data) { await api('logout', {}); if (location.pathname === '/account') return location.reload(); return dialog.close(); }
+    if ('logout' in data) { await api('logout', {}); await refreshBasket(); if (location.pathname === '/account') return location.reload(); return dialog.close(); }
     if (data.track) return location.assign(trackingPath(data.track));
     if ('refresh' in data) return await track(currentTrack, query.has('track'));
   } catch (error) { show('Something went wrong', '<p class="error">' + escape(error.message) + '</p>'); }
@@ -703,9 +730,17 @@ document.addEventListener('submit', async event => {
       authMode = 'login';
       renderAuth('account');
       toast('Password saved. Sign in to continue.');
+    } else if (kind === 'case' || kind === 'shopping') {
+      if (data.action==='cancel' && !confirm('Cancel this order and request a refund review?')) return;
+      const result=await api(kind==='case'?'cases':'shopping',data);
+      if (['review','watch','wish'].includes(data.action)) {
+        if(data.action==='review'){output.classList.remove('error');output.textContent='Thank you. Your review is awaiting moderation.';return;}
+        return location.reload();
+      }
+      await account('account');
+      toast(result.reference?'Request '+result.reference:'Saved');
     } else if (kind === 'checkout') {
       const result = await api(kind, { ...data, items: cart });
-      sessionStorage.setItem('foam-checkout', result.tracking);
       location.assign(result.url);
     } else if (kind === 'demo-pay') {
       const outcome = submit.value || 'approve';
@@ -734,8 +769,9 @@ document.addEventListener('submit', async event => {
         'Local employee delivery is available.' : 'Parcel delivery is available for this postcode.';
     } else if (kind === 'login' || kind === 'signup') {
       const result = await api(kind, data);
+      if(result.role==='staff') return location.assign('/admin');
       if (location.pathname === '/account' || (result.role === 'customer' && location.pathname === '/checkout')) location.reload();
-      else await account(result.role === 'customer' ? 'account' : 'staff');
+      else { await refreshBasket(); await account(result.role === 'customer' ? 'account' : 'staff'); }
     } else if (kind === 'staff-action') {
       if (data.action === 'refund' && submit.textContent !== 'Refresh refund status' &&
           !window.confirm('Issue a full refund for ' + data.id + '?')) return;
@@ -762,10 +798,8 @@ document.addEventListener('submit', async event => {
 async function loadCatalog() {
   applySettings(await api('catalog'));
   products = config.products;
-  cart = Object.fromEntries(Object.entries(cart).filter(([id, qty]) => availableOffers().some(product => product.id === id) &&
-    Number.isInteger(qty) && qty >= 1 && qty <= 20));
+  if (!document.querySelector('#admin-root')) await refreshBasket();
   renderProducts();
-  saveCart();
 }
 (async () => {
   if (document.querySelector('#admin-root, .shop-page')) return;
@@ -776,7 +810,6 @@ async function loadCatalog() {
     if (query.has('demo')) await demoPay(query.get('demo'));
     if (query.has('track')) await track(query.get('track'), true);
     if (query.has('cancel')) {
-      sessionStorage.removeItem('foam-checkout');
       toast('Checkout cancelled. Your cart is saved.');
     }
   } catch (error) { toast(error.message); }
@@ -824,4 +857,46 @@ function openEmailLink() {
     return true;
   }
   return false;
+}
+
+
+// Customer tools use the signed-in customer identity supplied by the server.
+function orderHelp(o){
+  if(o.payment!=='paid') return '';
+  const fieldId='<input type="hidden" name="id" value="'+escape(o.id)+'">';
+  const request=(kind,fields,label)=>form('case',fieldId+'<input type="hidden" name="action" value="'+kind+'">'+fields,label);
+  const early=o.method!=='mcf'&&['processing','prepared'].includes(o.state);
+  return '<details><summary>Manage this order</summary>'+
+    (early&&usStore?request('address',input('New street address in the same city and ZIP','street','text','maxlength="80"'),'Update street address'):'')+
+    (early?request('cancel','<p>Cancellation stops dispatch. Staff will review the refund.</p>','Cancel order'):'')+
+    (o.promise?.delay?request('accept','<p>'+escape(o.promise.delay)+'</p>','Accept revised date'):'')+
+    request('case','<label>Request type<select name="kind">'+['Support','Complaint','Lost parcel',...(o.state==='delivered'?['Exchange','Damaged item','Warranty']:[])].map(k=>'<option>'+k+'</option>').join('')+
+      '</select></label><label>What happened?<textarea name="body" required maxlength="1000"></textarea></label>','Send to support')+'</details>';
+}
+async function accountTools(){
+  const [desk]=await Promise.all([api('cases'),refreshBasket()]);
+  const saved=products.filter(p=>basket.wishes?.includes(p.id));
+  return '<details><summary>Saved items and notifications</summary>'+productLinks(saved)+
+   (saved.length?'':'<p>You have no saved products.</p>')+
+   (basket.credit?'<p>Promotional credit available · '+money(basket.credit)+'</p>':'')+
+   form('shopping','<input type="hidden" name="action" value="voucher">'+input('Gift voucher code','code','text','autocomplete="off"'),'Claim voucher')+
+   '<p>Cart reminder emails require a confirmed newsletter subscription.</p>'+form('shopping','<input type="hidden" name="action" value="reminders"><input type="hidden" name="enabled" value="'+(basket.reminders?0:1)+'">',basket.reminders?'Stop cart reminders':'Enable cart reminders')+
+   '</details><details><summary>My requests ('+desk.tickets.length+')</summary>'+
+   desk.tickets.map(c=>'<article class="entry"><strong>'+escape(c.reference)+' · '+escape(c.kind)+' · '+escape(c.state)+'</strong><p>'+escape(c.summary)+'</p>'+
+    c.messages.map(m=>'<p><b>'+escape(m.author)+'</b> '+escape(m.body)+'</p>').join('')+
+    c.labels.filter(r=>r.url).map(r=>'<p><a href="'+escape(r.url)+'" rel="noreferrer" target="_blank">Download return label</a></p>').join('')+
+    form('case','<input type="hidden" name="action" value="reply"><input type="hidden" name="reference" value="'+escape(c.reference)+'"><label>Reply<textarea required name="body" maxlength="1500"></textarea></label>','Reply to support')+'</article>').join('')+'</details>';
+}
+function productLinks(items){
+ return items.map(p=>'<p><a href="/products/'+encodeURIComponent(p.id)+'">'+escape(p.name)+'</a> · '+money(p.price)+'</p>').join('');
+}
+function stars(item){
+ const list=item.reviews||[];
+ if(!list.length) return '';
+ const rating=(list.reduce((n,r)=>n+r.score,0)/list.length).toFixed(1);
+ return '<p class="product-rating">★ '+rating+' / 5 · '+list.length+' verified</p>';
+}
+function orderUpdates(order){
+ return (order.promise?.due&&['processing','prepared','packing','assigned'].includes(order.state)?'<p>Dispatch target · '+escape(order.promise.due)+'</p>':'')+
+  (order.packages||[]).map(p=>'<p>'+escape(p.carrier)+' · '+escape(p.tracking)+' · '+escape(p.state)+'</p>').join('');
 }

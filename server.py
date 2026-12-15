@@ -40,7 +40,7 @@ STATIC_TYPES = {'.webp': 'image/webp', '.woff2': 'font/woff2'}
 # Publish reviewed files explicitly. Files placed in public/ are private by default.
 PUBLIC_FILES = frozenset({
     'index.html', 'shop.html', 'admin.html', 'style.css', 'shop.css', 'admin.css',
-    'theme.css', 'sample.js', 'app.js', 'shop.js', 'admin.js', 'operations.js', 'cms.js', 'cms.css', 'dm-sans.woff2', 'barlow-900-italic.woff2',
+    'theme.css', 'sample.js', 'app.js', 'shop.js', 'admin.js', 'operations.js', 'workspace.js', 'cms.js', 'cms.css', 'dm-sans.woff2', 'barlow-900-italic.woff2',
     'barlow-800.woff2', 'hero.webp',
     'commander.webp', 'commander-packaging.webp', 'commander-hasbro.webp',
     'eaglepoint.webp', 'eaglepoint-packaging.webp', 'eaglepoint-hasbro.webp',
@@ -130,6 +130,12 @@ def cleanup_demo_data(db, now):
         raise RuntimeError('Demo cleanup requires a demo database.')
     prune_expired_credentials(db, now)
     cutoff = now - SUPPORT_RETENTION
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='cases'").fetchone():
+        for row in db.execute("""SELECT c.id FROM cases c JOIN requests r ON r.id=c.reference
+            WHERE r.kind='support' AND r.created<=datetime(?, 'unixepoch')""",(cutoff,)).fetchall():
+            db.execute("DELETE FROM messages WHERE ticket=?", (row[0],))
+            db.execute("DELETE FROM approvals WHERE ticket=?", (row[0],))
+            db.execute("DELETE FROM cases WHERE id=?", (row[0],))
     db.execute('''DELETE FROM request_updates WHERE id IN (
                     SELECT id FROM requests WHERE kind='support' AND created<=datetime(?, 'unixepoch'))''', (cutoff,))
     db.execute("DELETE FROM requests WHERE kind='support' AND created<=datetime(?, 'unixepoch')", (cutoff,))
@@ -332,21 +338,31 @@ def catalog(db, include_archived=False):
     for product in products.values():
         packaging = product['id'] + '-packaging.webp'
         product['gallery'] = [{'url': '/' + packaging, 'label': 'Retail packaging'}] if public_file(packaging) else []
-        active = [variant['price'] for variant in product['variants'] if variant['active']]
-        if active:
-            product['price'] = min(active)
     for photo in db.execute('SELECT id,product_id,label FROM gallery ORDER BY rowid'):
         if photo['product_id'] in products:
             products[photo['product_id']]['gallery'].append(
                 {'id': photo['id'], 'url': '/gallery-photos/' + photo['id'] + '.webp', 'label': photo['label']})
-    return list(products.values())
+    result = list(products.values())
+    store.retail.decorate(db, result, include_archived)
+    return result
+
+def storefront_catalog(db):
+    result = catalog(db)
+    if not RESTORED_DEMO and MCF.cfg.approvals and (not US or any(z['method']=='mcf' for z in store.market.public(db)['zones'])):
+        MCF.public_availability(db, result)
+        store.retail.prices(result)
+    if not DEMO:
+        for p in result:
+            for v in p['variants']:
+                if not store.parcels.approved([v],False):
+                    v['blocked']=True
+                    v['stock']=0
+                    v.pop('mcf',None)
+        store.retail.prices(result)
+    return result
 
 def adjust_stock(db, variant_id, change, reason):
-    updated = db.execute('UPDATE variants SET stock=stock+? WHERE id=? AND stock+?>=0',
-                         (change, variant_id, change))
-    require(updated.rowcount, 'Stock changed or there are insufficient units. Refresh and try again.', 409)
-    if change:
-        db.execute('INSERT INTO stock_history(variant_id,change,reason) VALUES (?,?,?)', (variant_id, change, reason))
+    store.supply.change_stock(db,variant_id,change,reason)
 
 def manage_variant(db, data):
     product_id = field(data, 'product_id')
@@ -413,6 +429,8 @@ def manage_catalog(db, data):
     if data.get('id') or action != 'save':
         require(product, 'Product not found.', 404)
     if action in ('archive', 'restore'):
+        require(action != 'restore' or product['image'], 'Upload a product photo before listing.')
+        db.execute('DELETE FROM releases WHERE product=?',(product_id,))
         db.execute('UPDATE products SET active=? WHERE id=?', (action == 'restore', product_id))
         return {'ok': True}
     require(action == 'save', 'Unknown catalog action.')
@@ -437,6 +455,9 @@ def manage_catalog(db, data):
                    (*details, product_id, ''))
         db.execute("INSERT INTO variants VALUES (?,?,'Standard',?,?,0,1)",
                    (product_id, product_id, 'FF-' + product_id.upper(), price))
+    if data.get('draft') == 'on':
+        db.execute('UPDATE products SET active=0 WHERE id=?',(product_id,))
+        db.execute('DELETE FROM releases WHERE product=?',(product_id,))
     if photo:
         revision = hashlib.sha256(photo).hexdigest()[:16]
         db.execute('UPDATE products SET image=?,photo=? WHERE id=?',
@@ -481,6 +502,7 @@ def summarize(db, row, staff=False):
         if row['payment'] == 'paid' and row['state'] in ('processing','prepared','assigned','delivery failed'):
             order['stopSale'] = not store.parcels.releasable(db, json.loads(row['items']), DEMO)
     order['items'] = json.loads(order['items'])
+    store.desk.summary(db,order,True)
     tax = store.tax.breakdown(db, row['id'])
     if tax['mode'] != 'none':
         order['tax'] = tax
@@ -524,9 +546,10 @@ def reserve_stock(db, order_id, lines):
     if inserted.rowcount:
         for line in lines:
             if line.get('variant'):
-                adjust_stock(db, line['variant'], -line['qty'], 'Order ' + order_id)
+                store.supply.reserve(db,order_id,line)
 
 def release_stock(db, order):
+    store.retail.release_credit(db,order["id"])
     if order['method'] == 'mcf':
         db.execute("UPDATE mcf_orders SET phase='closed',remote='NOT_SUBMITTED' WHERE order_id=? AND phase='awaiting'",
                    (order['id'],))
@@ -535,7 +558,7 @@ def release_stock(db, order):
     if released.rowcount:
         for line in json.loads(order['items']):
             if line.get('variant'):
-                adjust_stock(db, line['variant'], line['qty'], 'Restock ' + order['id'])
+                store.supply.release(db,order['id'],line['variant'],line['qty'])
 
 def mark_paid(db, row, intent, *, live=False):
     require(row['session'] is not None or DEMO, 'Checkout is still being linked.', 409)
@@ -560,9 +583,10 @@ def mark_paid(db, row, intent, *, live=False):
             record(db, row['id'], 'Dispatch held for product review')
         if row['customer_id'] is None:
             db.execute('INSERT INTO guest_receipts VALUES(?,?)', (row['id'], int(time.time())))
+        store.retail.paid(db, row['id'])
         record(db, row['id'], 'Payment confirmed', intent)
 
-def checkout_quote(db, data, *, estimate=None):
+def checkout_quote(db, data, *, estimate=None, customer=None):
     offers = {variant['id']: (product, variant) for product in catalog(db) for variant in product['variants']}
     items = data.get('items')
     require(isinstance(items, dict) and 0 < len(items) <= 100, 'Add between 1 and 100 different products to your cart.')
@@ -575,6 +599,8 @@ def checkout_quote(db, data, *, estimate=None):
             require(variant['stock'] >= qty, f"Insufficient stock for {product['name']} ({variant['label']}).", 409)
         name = product['name'] + (' — ' + variant['label'] if variant['label'] != 'Standard' else '')
         lines.append({'name': name, 'price': variant['price'], 'qty': qty, 'variant': variant['id'], 'sku': variant['sku']})
+        if data.get('method') != 'mcf' and qty > variant.get('onHand',variant['stock']):
+            lines[-1]['incoming'] = variant['arrival']
     require(store.parcels.approved(lines, DEMO), 'These goods have not been approved for this payment provider.', 403)
     destination = store.market.location(data) if US else None
     postcode = destination['postcode'] if destination else field(data, 'postcode', 4)
@@ -597,12 +623,25 @@ def checkout_quote(db, data, *, estimate=None):
             estimate = MCF.quote(db, lines, data)[0]
         shipping = estimate['fee']
         extra['estimate'] = estimate
+    else:
+        extra['window']=store.desk.delivery_window(db, lines)
     code = str(data.get('coupon', '')).strip().upper()
     discount = 0
-    if code:
+    promotion = store.workspace.promotion(db,code,lines,subtotal,shipping) if code else None
+    if promotion:
+        require(method != 'mcf' or promotion[1]==shipping, 'This offer applies to store delivery only.')
+        discount,shipping=promotion
+    elif code:
         coupon = db.execute('SELECT percent FROM coupons WHERE code=? AND active=1', (code,)).fetchone()
         require(coupon, 'This discount code is unavailable.')
         discount = subtotal * coupon['percent'] // 100
+    if data.get("credit") == "on":
+        uid=store.retail.account(customer)
+        require(not code and method!="mcf","Use account credit separately on a store shipment.")
+        discount=min(store.retail.credit_balance(db,uid),max(0,subtotal-50))
+        require(discount>0,"No credit available for this purchase.")
+        code="ACCOUNT CREDIT"
+        extra['credit']=discount
     tax = (store.market.tax(db, destination, subtotal-discount, shipping, DEMO)
            if destination else store.tax.quote(db, postcode, subtotal-discount, shipping))
     extra['tax'] = tax
@@ -614,7 +653,7 @@ def checkout_quote(db, data, *, estimate=None):
     return {'items': lines, 'method': method, 'subtotal': subtotal, 'shipping': shipping,
             'code': code, 'discount': discount, 'total': total, **extra}
 
-def checkout(db, data, customer):
+def checkout(db, data, customer, guest=None):
     email = email_field(data, demo_address=True)
     store.accounts.address(data, DEMO)
     customer_id = customer['id'] if customer and customer['role'] == 'customer' else None
@@ -656,7 +695,7 @@ def checkout(db, data, customer):
         preview = checkout_quote(db, data)
         bound = MCF.bind(db, preview['items'])
     db.execute('BEGIN IMMEDIATE')
-    quote = checkout_quote(db, data, estimate=preview['estimate'] if preview else None)
+    quote = checkout_quote(db, data, estimate=preview['estimate'] if preview else None, customer=customer)
     lines, method, subtotal, shipping, code, discount, total = (
         quote[key] for key in ('items', 'method', 'subtotal', 'shipping', 'code', 'discount', 'total'))
     if expected is not None:
@@ -693,7 +732,12 @@ def checkout(db, data, customer):
     if US:
         store.market.snapshot(db, order_id, quote, addr['state'])
     store.finance.snapshot(db, order_id, lines)
+    store.desk.snapshot(db,order_id,quote,addr if US else None)
+    store.retail.link_cart(db, order_id, store.retail.owner(customer, guest), lines)
+    store.retail.event(db, 'checkout')
     record(db, order_id, 'Order created')
+    if quote.get('credit'):
+        db.execute("INSERT INTO spend_credits(customer,amount,reason,oid) VALUES(?,?,'Used',?)",(customer_id,-discount,order_id))
     if discount:
         db.execute('INSERT INTO order_discounts VALUES (?,?,?)', (order_id, code, discount))
     if method == 'mcf':
@@ -846,7 +890,7 @@ def fulfill(db, user, data):
         for index, line in enumerate(json.loads(order['items'])):
             qty = line['qty'] - returned.get(index, 0)
             if qty and line.get('variant'):
-                adjust_stock(db, line['variant'], qty, 'Restock ' + order_id)
+                store.supply.release(db,order_id,line['variant'],qty)
         record(db, order_id, 'Returned items restocked')
         return {'ok': True}
     if action == 'partial_refund':
@@ -878,13 +922,14 @@ def fulfill(db, user, data):
     if action == 'refund':
         require(order['payment'] in ('paid', 'refund pending', 'refund failed') and
                 (shortfall or order['return_reason'] or order['state'] in ('processing', 'prepared', 'assigned', 'delivery failed')
-                 or (order['method'] == 'parcel' and order['state']=='cancelled')
+                 or (order['method'] in ('parcel','local') and order['state']=='cancelled')
                  or (order['method'] == 'mcf' and order['state'] in ('cancelled', 'unfulfillable'))),
                 'Refunds require a return request or an order that has not shipped.', 409)
         store.payments.refund(db,order,order['total']-refunded_total(db,order_id),{},DEMO,stripe,adjust_stock)
         return {'ok': True}
     require(order['payment'] == 'paid', 'The order must be paid before fulfillment.', 409)
     if action in ('prepare', 'assign', 'out', 'ship'):
+        require(not db.execute("SELECT 1 FROM owed WHERE oid=?",(order_id,)).fetchone(), 'Receive outstanding items first.',409)
         require(store.parcels.releasable(db, json.loads(order['items']), DEMO), 'Unapproved or inactive SKU.', 403)
         require(not store.payments.held(db, order['intent']), 'Payment under review.', 409)
     if action == 'prepare':
@@ -952,6 +997,15 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def basket_key(self, create=False):
+        key = next((v.strip()[8:] for v in self.headers.get('Cookie','').split(';') if v.strip().startswith('ff_cart=')), '')
+        if not TOKEN_PATTERN.fullmatch(key):
+            if not create:
+                return None
+            key = token()
+            self.cookie = self.session_cookie(key, DAY * 30).replace('ff_sess=', 'ff_cart=', 1)
+        return 'guest:' + token_verifier(key)
+
     def session_id(self):
         value = next((part.strip().removeprefix('ff_sess=') for part in self.headers.get('Cookie', '').split(';')
                       if part.strip().startswith('ff_sess=')), '')
@@ -982,7 +1036,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.command == 'GET' and url.path == '/readyz':
                 with closing(connect()) as db:
                     ready = db.execute('SELECT count(*) FROM store_migrations').fetchone()[0] == len(store.MIGRATIONS)
-                    ready = ready and not db.execute('SELECT failed FROM maintenance').fetchone()[0]
+                    ready = ready and not db.execute('SELECT failed FROM maintenance').fetchone()[0] and (DEMO or store.jobs.health(db))
                 self.send(200 if ready else 503, {'ok': ready})
                 return
             if url.path.startswith('/api/') and url.path != '/api/stripe/webhook':
@@ -1073,7 +1127,14 @@ class Handler(BaseHTTPRequestHandler):
                 require(file, 'Page not found.', 404)
                 if file.suffix == '.html':
                     nonce = secrets.token_urlsafe(24)
-                    self.send(200, render_public_html(file, nonce, path=url.path), 'text/html; charset=utf-8', nonce=nonce)
+                    status = 200
+                    if url.path.startswith('/products/'):
+                        with closing(connect()) as db:
+                            if not db.execute('SELECT 1 FROM storefront_products WHERE id=?',(url.path[10:],)).fetchone():
+                                status = 404
+                            else:
+                                store.jobs.viewed()
+                    self.send(status, render_public_html(file, nonce, path=url.path), 'text/html; charset=utf-8', nonce=nonce)
                 else:
                     content_type = STATIC_TYPES.get(file.suffix) or mimetypes.guess_type(file)[0]
                     self.send(200, file.read_bytes(), content_type or 'application/octet-stream')
@@ -1128,12 +1189,15 @@ class Handler(BaseHTTPRequestHandler):
             if route == '/api/metrics':
                 require(user and user['role'] == 'admin', 'Administrator required.',403)
                 return MONITOR.stats(db)
+            if route == '/api/cases':
+                return store.desk.portal(db,user)
+            if route == '/api/basket':
+                return store.retail.change_cart(db, user, self.basket_key(True), storefront_catalog(db))
             if route == '/api/catalog':
-                result = {'products': catalog(db), 'demo': DEMO, 'postcodes': [] if US else sorted(POSTCODES), **store.market.public(db)}
+                result = {'products': storefront_catalog(db), 'demo': DEMO, 'postcodes': [] if US else sorted(POSTCODES), **store.market.public(db)}
                 if US and (RESTORED_DEMO or not MCF.cfg.approvals):
                     result['zones'] = [z for z in result['zones'] if z['method'] != 'mcf']
-                if not RESTORED_DEMO and MCF.cfg.approvals and (not US or any(z['method']=='mcf' for z in result['zones'])):
-                    MCF.public_availability(db, result['products'])
+                result['dispatchDays']=store.desk.days(db)
                 if DEMO:
                     result['restored_demo'] = RESTORED_DEMO
                     result['retention_days'] = {'support': SUPPORT_RETENTION // DAY, 'newsletter': NEWSLETTER_RETENTION // DAY}
@@ -1155,7 +1219,10 @@ class Handler(BaseHTTPRequestHandler):
             if route == '/api/profile':
                 return store.accounts.profile(db,user)
             if route == '/api/me':
-                return {'user': dict(user) if user else None}
+                identity=dict(user) if user else None
+                if identity and identity['role']=='staff':
+                    identity['permissions']=store.workspace.permissions(db,user)
+                return {'user': identity}
             if route == '/api/locations':
                 return {'locations': [dict(row) for row in db.execute('SELECT id,name,address,postcode,hours FROM locations ORDER BY name')]}
             if route == '/api/orders':
@@ -1188,6 +1255,10 @@ class Handler(BaseHTTPRequestHandler):
                 summary['return_requested'] = order['return_reason'] is not None
                 del summary['tracking']
                 if not user or user['role'] != 'customer' or user['id'] != order['customer_id']:
+                    for private in ('cases','packages'):
+                        summary.pop(private,None)
+                    if summary.get('promise'):
+                        summary['promise'].pop('delay',None)
                     summary.pop('shipments', None)
                     summary.pop('documents', None)
                     for key in ('proof', 'carrier', 'return_reason'):
@@ -1204,6 +1275,9 @@ class Handler(BaseHTTPRequestHandler):
             max_length = ((cms.video.MAX_CLIP + 2) // 3) * 4 + 16384
         require(0 < length <= max_length, 'Invalid request size.', 413)
         raw = self.rfile.read(length)
+        if route == '/api/mail-events':
+            db.execute("BEGIN IMMEDIATE")
+            return store.jobs.feedback(db,json.loads(raw),self.headers.get('Authorization',''),DEMO)
         if route == '/api/stripe/webhook':
             return webhook(db, raw, self.headers.get('Stripe-Signature', ''))
         require(self.headers.get_content_type() == 'application/json' and
@@ -1213,6 +1287,15 @@ class Handler(BaseHTTPRequestHandler):
         require(not origin or origin == expected_origin, 'Invalid request origin.',403)
         data = json.loads(raw)
         require(isinstance(data, dict), 'Invalid request.')
+        if route == '/api/cases':
+            db.execute('BEGIN IMMEDIATE')
+            return store.desk.requests(db,self.user(db),data)
+        if route in ('/api/basket','/api/shopping'):
+            db.execute('BEGIN IMMEDIATE')
+            user = self.user(db)
+            if route == '/api/basket':
+                return store.retail.change_cart(db,user,self.basket_key(),storefront_catalog(db),data)
+            return store.retail.customer(db,user,data)
         if route in ('/api/manage-catalog','/api/manage-gallery','/api/manage-variant','/api/manage-locations',
                      '/api/request-status','/api/coupons','/api/fulfillment'):
             db.execute('BEGIN IMMEDIATE')
@@ -1290,8 +1373,9 @@ class Handler(BaseHTTPRequestHandler):
                 salt = row['salt'] if row else '0' * 32
                 digest = password_hash(password, salt)
                 require(row and hmac.compare_digest(digest, row['hash']), 'Incorrect email or password.', 401)
+                store.workspace.verify_staff(db,row,email,data)
                 db.execute('DELETE FROM throttle WHERE bucket=?',(token_verifier(route + email),))
-            if row['role'] in ('admin','driver'):
+            if row['role'] in ('admin','driver','staff'):
                 db.execute("INSERT INTO staff_signins(actor,user_id) VALUES(?,?)",(email,row["id"]))
             sid = token()
             now = int(time.time())
@@ -1306,7 +1390,8 @@ class Handler(BaseHTTPRequestHandler):
             self.cookie = self.session_cookie('', 0)
             return {'ok': True}
         if route == '/api/checkout-quote':
-            quote = checkout_quote(db, data)
+            quote = checkout_quote(db, data, customer=user)
+            store.retail.event(db, 'review')
             if quote['method'] == 'mcf':
                 key = token()
                 MCF.issue_quote(db, data, quote, key)
@@ -1315,7 +1400,7 @@ class Handler(BaseHTTPRequestHandler):
             quote['checkoutKey'] = key
             return quote
         if route == '/api/checkout':
-            return checkout(db, data, user)
+            return checkout(db, data, user, self.basket_key())
         if route == '/api/manage-catalog':
             result = manage_catalog(db, data)
             audit(db,user,'Product '+data['action'],result.get('id') or data['id'])
@@ -1341,6 +1426,7 @@ class Handler(BaseHTTPRequestHandler):
                 audit(db,user,'Variant saved',data['sku'].upper())
                 return result
             code = field(data, 'code', 24).upper()
+            require(not db.execute('SELECT 1 FROM promotions WHERE code=?',(code,)).fetchone(),'Promotion code already in use.')
             percent = data.get('percent')
             require(re.fullmatch(r'[A-Z0-9-]+', code) and type(percent) is int and 1 <= percent <= 90,
                     'Use a code with letters, numbers or hyphens and a percentage from 1 to 90.')
@@ -1356,6 +1442,8 @@ class Handler(BaseHTTPRequestHandler):
                 updated = db.execute('INSERT OR REPLACE INTO request_updates SELECT id,? FROM requests WHERE id=?',
                                      (status, ticket))
                 require(updated.rowcount, 'Request not found.', 404)
+                db.execute("UPDATE cases SET state=?,updated=CURRENT_TIMESTAMP WHERE reference=?",
+                           ('Open' if status=='New' else status, ticket))
             elif data.get('action') == 'remove':
                 db.execute('DELETE FROM locations WHERE id=?', (field(data, 'id'),))
             else:
@@ -1386,8 +1474,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 require(order['payment'] == 'pending', 'This checkout is closed.', 409)
                 if outcome == 'cancel':
-                    if order['method'] == 'mcf':
-                        release_stock(db, order)
+                    release_stock(db, order)
                     db.execute("UPDATE orders SET payment='cancelled',state='cancelled' WHERE id=?", (order['id'],))
                 record(db, order['id'], 'Test payment declined' if outcome == 'decline' else 'Test checkout cancelled')
             return {'ok': True}
@@ -1403,6 +1490,7 @@ class Handler(BaseHTTPRequestHandler):
             reason = field(data, 'reason', 500)
             update = db.execute('UPDATE orders SET return_reason=? WHERE id=? AND return_reason IS NULL', (reason, order['id']))
             require(update.rowcount, 'A return has already been requested for this order.', 409)
+            store.desk.ticket(db,'Return',order['email'],reason,order['id'])
             record(db, order['id'], 'Return requested')
             return {'ok': True}
         if route == '/api/newsletter':
@@ -1421,6 +1509,7 @@ class Handler(BaseHTTPRequestHandler):
                 store.accounts.limit(db,'support'+email,5)
             db.execute('INSERT INTO requests(id,kind,email,detail) VALUES (?,?,?,?)',
                        (ticket, route.removeprefix('/api/'), email, field(data, 'detail', 1000)))
+            store.desk.ticket(db,route.removeprefix('/api/'),email,field(data,'detail',1000),reference=ticket)
             if route=='/api/support':
                 store.mail.enqueue(db,'support',email,detail=ticket)
             return {'id': ticket}
@@ -1469,6 +1558,7 @@ class StorefrontServer(ThreadingHTTPServer):
         workers = []
         if not RESTORED_DEMO:
             workers.append(Thread(target=self.run_publications, args=(stop,)))
+            workers.append(Thread(target=store.jobs.run,args=(connect,DEMO,SITE_URL,stop)))
             workers.append(Thread(target=store.mail.run, args=(connect, DEMO, SITE_URL, stop)))
         if DEMO:
             workers.append(Thread(target=self.run_demo_cleanup, args=(stop,)))
@@ -1490,6 +1580,10 @@ class StorefrontServer(ThreadingHTTPServer):
             try:
                 with closing(connect()) as db, db:
                     db.execute("PRAGMA foreign_keys=ON")
+                    if db.execute('SELECT 1 FROM releases WHERE due<=unixepoch()').fetchone():
+                        db.execute('BEGIN IMMEDIATE')
+                        store.supply.publish(db, int(time.time()))
+                        db.commit()
                     if cms.run_due(db, DEMO, int(time.time())):
                         continue
             except Exception:  # noqa: BLE001 - retry after transient database errors

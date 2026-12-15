@@ -212,7 +212,11 @@ def content(db, row, demo, base, values):
     ).fetchone()
     footer = "" if demo else sender_footer()
     return campaign["subject"], (
-        campaign["body"] + footer + "\n\nUnsubscribe\n" + base + "/#unsubscribe="
+        campaign["body"]
+        + footer
+        + "\n\nUnsubscribe\n"
+        + base
+        + "/#unsubscribe="
         + accounts.signed(db, demo, key)
     )
 
@@ -220,7 +224,11 @@ def content(db, row, demo, base, values):
 def sender_footer():
     sender = os.getenv("MARKETING_SENDER", "").strip()
     postal = os.getenv("MARKETING_POSTAL_ADDRESS", "").strip()
-    check(sender and postal, "Configure the verified marketing sender and postal address first.", 409)
+    check(
+        sender and postal,
+        "Configure the verified marketing sender and postal address first.",
+        409,
+    )
     return "\n\n" + sender + "\n" + postal
 
 
@@ -265,6 +273,22 @@ def change(db, user, demo, data):
         db,
         "SELECT email,key FROM consent JOIN subscriptions USING(email) WHERE confirmed IS NOT NULL",
     )
+    segment = data.get("segment", "all")
+    check(segment in ("all", "new", "returning", "buyers"))
+    if segment != "all":
+
+        def eligible(email):
+            count = db.execute(
+                "SELECT count(*) FROM orders o JOIN users u ON u.id=o.customer_id WHERE u.email=? AND o.payment='paid'",
+                (email,),
+            ).fetchone()[0]
+            return (
+                count == 0
+                if segment == "new"
+                else count >= (2 if segment == "returning" else 1)
+            )
+
+        audience = [r for r in audience if eligible(r["email"])]
     check(audience, "No confirmed subscribers.", 409)
     subject = field(data, "subject")
     check("\n" not in subject)

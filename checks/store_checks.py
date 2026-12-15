@@ -614,7 +614,7 @@ class StoreChecks(StorefrontFixture):
             ops.copy_database(backup, restored, "live", True)
         self.assertEqual(self.import_demo(self.path).returncode, 0)
         self.assertEqual(
-            self.db.execute("SELECT count(*) FROM store_migrations").fetchone()[0], 12
+            self.db.execute("SELECT count(*) FROM store_migrations").fetchone()[0], 13
         )
         self.assertEqual(self.db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
 
@@ -631,7 +631,7 @@ class StoreChecks(StorefrontFixture):
             self.assertEqual(result.returncode, 0, result.stderr)
         with closing(sqlite3.connect(path)) as db:
             self.assertEqual(
-                db.execute("SELECT count(*) FROM store_migrations").fetchone()[0], 12
+                db.execute("SELECT count(*) FROM store_migrations").fetchone()[0], 13
             )
             self.assertEqual(
                 db.execute("SELECT count(*) FROM subscriptions").fetchone()[0], 1

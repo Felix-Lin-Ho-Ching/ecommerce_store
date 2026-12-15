@@ -129,6 +129,9 @@ function renderAdmin(data, coupons) {
       '</div><section class="store-setup" aria-label="Store setup"><h2>Set up your store</h2>' +
       '<p>Save design changes as a draft. Preview your work before you ' + (config.demo ? 'apply it to this demo.' : 'publish it.') + '</p>' +
       '<div>' + [
+        ['readiness','Review launch checklist','Setup, permissions and urgent tasks'],
+        ['studio','Plan product releases','Drafts, CSV and options'],
+        ['dispatch','Pack shipments','Printing, split shipments and labels'],
         ['editor&amp;panel=brand','Edit store name','Logo, colours and shopping labels'],
         ['editor','Design homepage','Sections, banners and layout'],
         ['editor&amp;panel=header','Edit navigation','Header links and menus'],
@@ -218,6 +221,43 @@ function renderAdmin(data, coupons) {
   }
 }
 let adminRequests = [], adminCoupons = [], refreshId = 0;
+const navigationGroups = [
+  ['Store', ['overview','readiness','editor','pages']],
+  ['Products', ['products','studio','inventory','supply']],
+  ['Fulfillment', ['orders','dispatch','parcels','delivery','mcf']],
+  ['Customers', ['customers','care','support','mail']],
+  ['Marketing', ['marketing','discounts','growth']],
+  ['Finance', ['finance','books','reports','payments']],
+  ['Settings', ['market','tax','team']],
+];
+function renderAdminNavigation(available) {
+  const choices = new Map(available);
+  let desktop = '', mobile = '';
+  for (const [group, ids] of navigationGroups) {
+    const visible = ids.filter(id => choices.has(id));
+    if (!visible.length) continue;
+    desktop += '<span class="nav-group">'+group+'</span>';
+    mobile += '<optgroup label="'+group+'">';
+    for (const id of visible) {
+      const label=escape(choices.get(id));
+      desktop += '<button data-tab="'+id+'"'+(id===section?' aria-current="page"':'')+'>'+label+'</button>';
+      mobile += '<option value="'+id+'"'+(id===section?' selected':'')+'>'+label+'</option>';
+    }
+    mobile += '</optgroup>';
+  }
+  adminNav.innerHTML = '<select aria-label="Admin section">'+mobile+'</select>'+desktop;
+  const select=adminNav.querySelector('select');
+  select.onchange=()=>{
+    const target=select.value;
+    select.value=section;
+    adminNav.querySelector('[data-tab="'+target+'"]').click();
+  };
+  if (matchMedia('(min-width: 761px)').matches) {
+    const active=adminNav.querySelector('[aria-current]');
+    if (active) adminNav.scrollTop = Math.max(0,active.offsetTop-adminNav.clientHeight/2);
+  }
+}
+
 async function refreshAdmin() {
   storefrontEditor.close();
   const attempt = ++refreshId;
@@ -225,7 +265,7 @@ async function refreshAdmin() {
     const [{user}, settings] = await Promise.all([api('me'),api('catalog')]);
     if (attempt !== refreshId) return;
     applySettings(settings);
-    merchant = user?.role === 'admin' ? user : null;
+    merchant = ['admin','staff'].includes(user?.role) ? user : null;
     signout.hidden = !user;
     document.querySelector('#identity').textContent = user?.email || siteName;
     if (!merchant) {
@@ -233,12 +273,19 @@ async function refreshAdmin() {
       adminContent.innerHTML = heading('Store admin','Sign in with an administrator account.') +
         (config.demo && !config.restored_demo ? '<p>Demo account <strong>dispatch@foamfield.test</strong> / <strong>demo-dispatch</strong></p>' : '') +
         adminForm('login',input('Email','email','email','autocomplete="username"') +
-          input('Password','password','password','autocomplete="current-password"'),'Sign in') +
+          input('Password','password','password','autocomplete="current-password"') +
+          '<label>Authenticator code (if enabled)<input name="otp" inputmode="numeric" autocomplete="one-time-code" maxlength="6"></label>','Sign in') +
         (config.restored_demo ? '' : '<button class="secondary" data-view="reset">Forgot password?</button>');
       return;
     }
-    adminNav.innerHTML = [...tabs].map(([id,label]) => '<button data-tab="' + id + '"' +
-      (id === section ? ' aria-current="page"' : '') + '>' + label + '</button>').join('');
+    const available = [...tabs].filter(([id])=>merchant.role==='admin'||merchant.permissions.includes(id));
+    if (!available.length) {
+      adminNav.innerHTML='';
+      adminContent.innerHTML=heading('Account ready','Ask the store owner to assign access.');
+      return;
+    }
+    if (!available.some(([id])=>id===section)) section=available[0][0];
+    renderAdminNavigation(available);
     if (operations.tabs.has(section)) {
       const view = await operations.page(section);
       if (attempt === refreshId) adminContent.innerHTML = view;
@@ -320,6 +367,7 @@ document.addEventListener('click', async event => {
     if (tab) {
       detailId = '';
       section = tab;
+      window.scrollTo(0,0);
       history.replaceState(null,'','/admin?section=' + tab);
       return await refreshAdmin();
     }

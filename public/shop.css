@@ -144,3 +144,46 @@
   margin-inline: auto;
   overflow-wrap: anywhere;
 }
+
+.advanced-shop {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+.advanced-shop summary,
+.more-shopping summary {
+  cursor: pointer;
+  font-weight: 650;
+}
+.advanced-shop .row {
+  margin-block: 16px;
+  align-items: flex-end;
+}
+.advanced-shop label,
+.compare-items > div {
+  flex: 1 1 125px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.advanced-shop .field {
+  width: 100%;
+  min-width: 0;
+}
+.compare-items {
+  display: flex;
+  gap: 20px;
+}
+.more-shopping {
+  margin-top: 24px;
+  overflow-wrap: anywhere;
+}
+.more-shopping h2 {
+  margin-block: 20px 8px;
+}
+.more-shopping a,
+.shop-box a:not(.button) {
+  text-decoration: underline;
+}
+.product-rating {
+  font-size: 14px;
+  letter-spacing: 0;
+}
