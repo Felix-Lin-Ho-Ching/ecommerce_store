@@ -127,3 +127,20 @@
     padding-top: 21px;
   }
 }
+
+.shop-page[data-arrangement='stacked'] .shop-columns {
+  grid-template-columns: minmax(0, 1fr);
+}
+@media (width > 760px) {
+  .shop-page[data-arrangement='reverse'] .shop-columns {
+    grid-template-columns: minmax(0, 0.68fr) minmax(0, 1fr);
+  }
+  .shop-page[data-arrangement='reverse'] .shop-columns > :first-child {
+    order: 1;
+  }
+}
+.account-content {
+  max-width: 760px;
+  margin-inline: auto;
+  overflow-wrap: anywhere;
+}

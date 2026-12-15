@@ -5,7 +5,8 @@ from html import escape
 from pathlib import Path
 from string import Template
 
-from .content import BRAND, COPY, FONTS, POLICY, check
+from .content import BRAND, COPY, FONTS, POLICY, check, shell
+from .video import provider
 
 HOME = Path(__file__).resolve().parents[1] / "templates" / "home"
 TEMPLATES = {
@@ -133,11 +134,13 @@ def styles(section, index):
         if (
             section["image"]
             or section["mobileImage"]
+            or section["clip"]
+            or section["mobileClip"]
             or any(section[k] != COPY[kind][k] for k in ("fit", "x", "y", "zoom"))
         ):
             point = f"{section['x']}% {section['y']}%"
             rules.append(
-                f"{selector} .hero-photo img{{object-fit:{section['fit']};object-position:{point};"
+                f"{selector} :is(.hero-photo img,.hero-video){{object-fit:{section['fit']};object-position:{point};"
                 f"transform:scale({section['zoom'] / 100});transform-origin:{point}}}"
             )
     elif kind == "catalog" and align != "left":
@@ -327,6 +330,43 @@ def block_html(b, kind, pages, index):
     return f'<div data-item="{index}" class="theme-item {b["style"]}">{content}</div>'
 
 
+def hero_media(s):
+    clip = s["clip"] or s["mobileClip"]
+    if not clip:
+        return picture(s, "hero-photo")
+    mobile = s["mobileClip"] or clip
+    fallback = picture(
+        {
+            "image": s["image"] or clip,
+            "mobileImage": s["mobileImage"] or s["mobileClip"],
+        },
+        "hero-photo",
+    )
+    return (
+        fallback
+        + f'<video class="hero-video" muted loop playsinline preload="none" aria-hidden="true" '
+        f'data-desktop="/cms-media/{clip["id"]}.mp4" data-mobile="/cms-media/{mobile["id"]}.mp4"></video>'
+        '<button type="button" class="hero-play" hidden>Play background video</button>'
+    )
+
+
+def video_player(s):
+    label = escape(s["heading"] or (s["clip"] or {}).get("alt") or "Video")
+    if s["embed"]:
+        name, link = provider(s["embed"])
+        cover = image_tag(s["image"]) if s["image"] else ""
+        return (
+            f'<div class="store-player"><button type="button" data-embed="{link}" data-title="{label}">'
+            f"{cover}<span>Load video from {name}</span></button></div>"
+        )
+    if clip := s["clip"]:
+        return (
+            f'<video class="store-player" aria-label="{label}" controls playsinline preload="metadata" '
+            f'poster="{url(s["image"] or clip)}" src="/cms-media/{clip["id"]}.mp4"></video>'
+        )
+    return "<p>Select an MP4 or enter a video link.</p>"
+
+
 def fragment(s, i, seen, pages, primary, core):
     kind = s["kind"]
     attr = f'data-block="{i}"'
@@ -345,7 +385,7 @@ def fragment(s, i, seen, pages, primary, core):
         else ""
     )
     if kind == "banner":
-        values.update(tag="h1" if primary else "h2", picture=picture(s, "hero-photo"))
+        values.update(tag="h1" if primary else "h2", picture=hero_media(s))
         if values["accent"]:
             values["accent"] = f"<br /><em>{values['accent']}</em>"
     if kind == "info":
@@ -367,6 +407,8 @@ def fragment(s, i, seen, pages, primary, core):
     if kind == "slideshow":
         body += rotate(blocks, s["interval"], "Slideshow")
     else:
+        if kind == "video":
+            body += video_player(s)
         if kind == "form":
             body += form(True, s["submit"])
         if kind == "divider":
@@ -440,25 +482,40 @@ def storefront(html, doc, nonce, preview=False, view="home", demo=True):
             )
         template = doc["templates"][view]
         sections = template["sections"]
-        title = escape(
-            template["title"]
-            or {"collection": "Shop", "cart": "Your cart", "product": ""}[view]
-        )
+        base = view.split(":")[0]
+        title = escape(template["title"] or shell(False)["templates"][base]["title"])
+        arrangement = template.get("arrangement", "default")
         description = rich(template["description"])
-        heading = f"<h2>{title}</h2>" if title and view == "product" else ""
+        heading = f"<h2>{title}</h2>" if title and base == "product" else ""
         mount = "<p>Loading…</p>"
         if preview:
-            if view == "cart":
+            if view in ("account", "checkout"):
+                fields = (
+                    ("Full name", "Email", "Delivery address")
+                    if view == "checkout"
+                    else ("Email", "Password")
+                )
+                form_fields = "".join(
+                    f'<label>{k}<input class="field" disabled></label>' for k in fields
+                )
+                action = "Review order" if view == "checkout" else "Sign in"
+                side = (
+                    '<aside class="shop-box shop-side"><h2>Order summary</h2></aside>'
+                    if view == "checkout"
+                    else ""
+                )
+                mount = f'<h1>{title}</h1><div class="shop-columns"><div class="shop-box panel-form">{form_fields}<button class="button" disabled>{action}</button></div>{side}</div>'
+            elif view == "cart":
                 mount = f'<h1>{title}</h1><p>Your cart is empty.</p><a href="/collections" class="button">Keep shopping</a>'
             else:
                 mount = (
                     f'<h1>{title}</h1><div class="grid" data-product-grid></div>'
                     if view == "collection"
-                    else "<div data-example-product></div>"
+                    else f'<div data-example-product="{escape(view.partition(":")[2])}"></div>'
                 )
-        core = f'<div class="wrap shop-page" data-title="{title}">{heading}{description}<div id="commerce">{mount}</div></div>'
+        core = f'<div class="wrap shop-page" data-title="{title}" data-arrangement="{arrangement}">{heading}{description}<div id="commerce">{mount}</div></div>'
     else:
-        check(view == "checkout", "Unknown template.")
+        check(view == "status", "Unknown template.")
         intro = core
     visible = [(i, s) for i, s in enumerate(sections) if s["visible"]]
     if not demo:
@@ -507,6 +564,11 @@ def storefront(html, doc, nonce, preview=False, view="home", demo=True):
         if demo
         else ""
     )
+    if doc["templates"]["account"] != shell(False)["templates"]["account"]:
+        html = html.replace(
+            'aria-label="Account" data-view="account"',
+            'aria-label="Account" data-view="account-page"',
+        )
     if preview:
         html = re.sub(r"<script [^>]*></script>", "", html)
     elif sample:

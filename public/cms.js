@@ -87,7 +87,7 @@ const storefrontEditor = (() => {
   const thumb = (asset) =>
     `<img alt="" src="/cms-media/${asset.id}-thumb.webp">`;
   const fileInfo = (asset) =>
-    `${asset.width} × ${asset.height} · ${(asset.bytes / 1024).toFixed(1)} KB`;
+    `${asset.kind === 'video' ? 'MP4 · ' : ''}${asset.width} × ${asset.height} · ${(asset.bytes / 1024).toFixed(1)} KB`;
   let root,
     state,
     doc,
@@ -142,18 +142,69 @@ const storefrontEditor = (() => {
     field(obj, key, label, 'number', `min="${min}" max="${max}" step="1"`);
   function imageField(obj, key, label) {
     const asset = assetById(obj[key]?.id);
-    const items = Object.fromEntries(state.media.map((a) => [a.id, a.name]));
-    const id = bindings.push({ object: obj, key, image: true }) - 1;
+    const video = ['clip', 'mobileClip'].includes(key);
+    const items = Object.fromEntries(
+      state.media
+        .filter((a) => (a.kind === 'video') === video)
+        .map((a) => [a.id, a.name])
+    );
+    const id = bindings.push({ object: obj, key, image: true, video }) - 1;
     return `<div class="cms-image">${asset ? thumb(asset) : icon('banner')}
-      <label>${label}<select data-field="${id}">${options({ '': key === 'mobileImage' ? 'Use desktop' : 'Default', ...items }, asset?.id || '')}</select></label>
+      <label>${label}<select data-field="${id}">${options({ '': key.startsWith('mobile') ? 'Use desktop' : video ? 'None' : 'Default', ...items }, asset?.id || '')}</select></label>
       ${tool('upload:' + id, 'Upload ' + label.toLowerCase(), 'upload')}</div>`;
   }
+  const regions = () => [doc, ...doc.pages, ...Object.values(doc.templates)];
+  // Snapshots contain the complete section at each placement. Rejoin the same
+  // object after deserializing so nested block and layout edits update all uses.
+  function linkedSections() {
+    const shared = new Map();
+    for (const owner of regions()) {
+      owner.sections.forEach((s, i) => {
+        if (!s.sync) return;
+        if (!shared.has(s.sync)) shared.set(s.sync, s);
+        owner.sections[i] = shared.get(s.sync);
+      });
+    }
+    return shared;
+  }
+  function sharing(s) {
+    if (s.kind === 'core') return '';
+    if (s.sync) {
+      const count = regions()
+        .flatMap((p) => p.sections)
+        .filter((other) => other === s).length;
+      return (
+        hint(
+          'Linked to “' +
+            s.sync +
+            '” · ' +
+            count +
+            ' placements. Editing or hiding this section changes all placements.'
+        ) + btn('unlink', 'Unlink this placement')
+      );
+    }
+    return (
+      `<label>Shared section name<input id="share-name" maxlength="80" placeholder="e.g. Seasonal offer"></label>` +
+      btn('share', 'Make reusable')
+    );
+  }
   function layers() {
+    const shared = linkedSections();
+    const picker = shared.size
+      ? `<label>Reusable section<select id="shared-section">${options(Object.fromEntries([...shared.keys()].map((k) => [k, k])), '')}</select></label>` +
+        btn(
+          'link',
+          'Add linked section',
+          'add',
+          '',
+          items().length >= 40 ? 'disabled' : ''
+        )
+      : '';
     const rows = items()
       .map((s, i) => {
         const name = s.kind === 'info' && s.heading ? s.heading : kinds[s.kind];
         return `<div draggable="true" data-layer="${i}" class="layer ${i === selected ? 'active' : ''} ${s.visible ? '' : 'dim'}">
-        ${icon('grip')}${btn('select:' + i, name, '', 'layer-name', `aria-pressed="${i === selected}"`)}
+        ${icon('grip')}${btn('select:' + i, s.sync ? name + ' · ' + s.sync : name, '', 'layer-name', `aria-pressed="${i === selected}"`)}
         ${tool('up:' + i, 'Move ' + name + ' up', 'up', i === 0 ? 'disabled' : '')}
         ${tool('down:' + i, 'Move ' + name + ' down', 'down', i === items().length - 1 ? 'disabled' : '')}
         ${s.kind === 'core' ? icon('check') : tool('toggle:' + i, (s.visible ? 'Hide ' : 'Show ') + name, s.visible ? 'preview' : 'off')}
@@ -162,7 +213,8 @@ const storefrontEditor = (() => {
       .join('');
     return panel(
       'Page sections',
-      `<div class="layers">${rows}</div><label>Section type<select id="section-type">${options(Object.fromEntries(Object.entries(state.types).filter(([k]) => k !== 'core')), 'info')}</select></label>`,
+      `<div class="layers">${rows}</div><label>Section type<select id="section-type">${options(Object.fromEntries(Object.entries(state.types).filter(([k]) => k !== 'core')), 'info')}</select></label>` +
+        picker,
       btn(
         'add',
         'Add section',
@@ -211,6 +263,20 @@ const storefrontEditor = (() => {
         );
     if (s.kind === 'info')
       fields += imageField(s, 'mobileImage', 'Mobile image') + crop(s);
+    if (s.kind === 'video')
+      fields +=
+        imageField(s, 'clip', 'MP4 video') +
+        field(
+          s,
+          'embed',
+          'YouTube or Vimeo URL',
+          'url',
+          'placeholder="https://…" maxlength="500"'
+        ) +
+        imageField(s, 'image', 'Video poster') +
+        hint(
+          'Choose one source. Linked players connect to the provider only after a visitor clicks. Add a transcript in the description or a text section.'
+        );
     if ('interval' in s)
       fields += num(s, 'interval', 'Rotation seconds (0 for manual)', 0, 60);
     if ('submit' in s) fields += field(s, 'submit', 'Submit label');
@@ -238,6 +304,8 @@ const storefrontEditor = (() => {
       '/collections': 'Collections',
       '/cart': 'Cart',
       '/tracking': 'Track order',
+      '/checkout': 'Checkout',
+      '/account': 'Account page',
       '/collections#collection-search': 'Search',
       '/admin': 'Store admin',
     };
@@ -327,6 +395,7 @@ const storefrontEditor = (() => {
         ? panel(
             kinds[s.kind],
             copyFields(s) +
+              sharing(s) +
               (s.kind === 'banner'
                 ? btn('tab:banner', 'Edit banner images', 'banner')
                 : '') +
@@ -460,13 +529,50 @@ const storefrontEditor = (() => {
     collection: 'Collection',
     product: 'Product',
     cart: 'Cart',
+    checkout: 'Checkout',
+    account: 'Account',
   };
+  function templateOptions(keys) {
+    const result = { ...templateNames };
+    for (const key of keys.filter((k) => k.startsWith('product:'))) {
+      const id = key.slice(8);
+      result[key] =
+        'Product · ' +
+        (config.products.find((p) => p.id === id)?.name || id + ' (inactive)');
+    }
+    return result;
+  }
   function templates() {
     const t = owner();
+    const product = region === 'product' || region.startsWith('product:');
+    const available = config.products.filter(
+      (p) => !doc.templates['product:' + p.id]
+    );
+    const picker = available.length
+      ? `<label>Choose product<select id="product-layout">${options(Object.fromEntries(available.map((p) => [p.id, p.name])), available[0].id)}</select></label>` +
+        btn('customProduct', 'Create product layout', 'add') +
+        hint(
+          'Starts with a copy of the default product layout. Linked sections stay synchronized.'
+        )
+      : hint(
+          'Every active product has a layout or there are no active products.'
+        );
     return (
       panel(
         'Page Templates',
-        `<label>Template<select id="template-picker">${options(templateNames, region)}</select></label>` +
+        `<label>Template<select id="template-picker">${options(templateOptions(Object.keys(doc.templates)), region)}</select></label>` +
+          (region === 'product'
+            ? picker
+            : product
+              ? btn('resetProduct', 'Use default product layout', '', 'danger')
+              : '') +
+          (product || region === 'checkout'
+            ? field(t, 'arrangement', 'Content layout', {
+                default: product ? 'Gallery left' : 'Order summary right',
+                reverse: product ? 'Gallery right' : 'Order summary left',
+                stacked: 'Stacked',
+              })
+            : '') +
           field(t, 'title', 'Template heading') +
           field(t, 'description', 'Introduction', 'textarea') +
           formatting()
@@ -526,6 +632,16 @@ const storefrontEditor = (() => {
           field(p, 'seoDescription', 'SEO description', 'textarea') +
           formatting() +
           btn('copyPage', 'Duplicate page', 'pages') +
+          btn(
+            'schedulePage',
+            'Schedule this page',
+            'history',
+            '',
+            dirty() || p.status === 'archived' ? 'disabled' : ''
+          ) +
+          hint(
+            'Save a draft first. Scheduling publishes only this page, even if its status is Draft. Use History to schedule the whole site.'
+          ) +
           btn('archive', 'Archive page', '', 'danger') +
           (history
             ? `<details><summary>Page history</summary><div class="cms-list">${history}</div></details>`
@@ -577,6 +693,14 @@ const storefrontEditor = (() => {
             '0 uses the content height. Switch devices to set other heights.'
           ),
         visibility(s)
+      ) +
+      panel(
+        'Background video',
+        imageField(s, 'clip', 'Desktop MP4') +
+          imageField(s, 'mobileClip', 'Mobile MP4') +
+          hint(
+            'Plays muted on a loop with a pause button. Images above are used as posters, including for reduced motion. Without an image the first video frame is used.'
+          )
       ) +
       panel('Banner copy', copyFields(s)) +
       blocks(s)
@@ -703,7 +827,7 @@ const storefrontEditor = (() => {
         )
         .join('')}</div>
         <span class="cms-viewport">${cap(device)} · ${screens[device]} px</span>
-        ${inspecting ? `<select id="historical-view" aria-label="Version page">${options({ home: 'Homepage', ...templateNames, ...Object.fromEntries(Object.entries(inspecting.pages).map(([id, title]) => ['page:' + id, title])) }, historicalView)}</select>` : ''}
+        ${inspecting && !review?.page ? `<select id="historical-view" aria-label="Version page">${options({ home: 'Homepage', ...templateOptions(inspecting.templates), ...Object.fromEntries(Object.entries(inspecting.pages).map(([id, title]) => ['page:' + id, title])) }, historicalView)}</select>` : ''}
         ${exit}</div>
       <div class="cms-stage">
         <iframe sandbox="allow-same-origin" title="Storefront preview" width="${screens[device]}"></iframe>
@@ -729,7 +853,7 @@ const storefrontEditor = (() => {
           ? { version: inspecting.id }
           : { document: doc };
         const { html } =
-          review && historicalView === 'home'
+          review && (historicalView === 'home' || review.page)
             ? review
             : await api('cms', {
                 action: 'preview',
@@ -745,6 +869,7 @@ const storefrontEditor = (() => {
           syncBannerAlt(content);
           renderProducts(content, config.products);
           setupRotations(content);
+          setupVideos(content, true);
           if (review) $('#rights-checked').disabled = false;
           if (tab === 'footer')
             frame.contentWindow.scrollTo(0, content.body.scrollHeight);
@@ -786,6 +911,8 @@ const storefrontEditor = (() => {
         'favicon',
         'image',
         'mobileImage',
+        'clip',
+        'mobileClip',
       ]) {
         if (obj[key]?.id === id) found.push({ object: obj, key });
       }
@@ -803,6 +930,7 @@ const storefrontEditor = (() => {
     )
       object.opacity = 40;
     if (object.kind === 'banner' && asset) object.bundled = false;
+    if (key === 'clip' && asset && object.kind === 'video') object.embed = '';
     object[key] = asset ? { id: asset.id, alt: asset.alt } : null;
   }
   function library() {
@@ -834,18 +962,26 @@ const storefrontEditor = (() => {
         'Production requires ownership or a licence. Check the actual permission before publishing.'
       ) +
         `<input type="search" aria-label="Search images" placeholder="Search name, alt text or source">
-      <div class="asset-grid">${cards}</div><p class="cms-hint" id="no-assets" ${cards ? 'hidden' : ''}>${cards ? 'No matching images.' : 'Upload an image to use it in a banner, section or brand.'}</p>`,
-      btn('upload', 'Upload image', 'upload', 'solid')
+      <div class="asset-grid">${cards}</div><p class="cms-hint" id="no-assets" ${cards ? 'hidden' : ''}>${cards ? 'No matching media.' : 'Upload an image or MP4 to use in your store.'}</p>`,
+      `<div class="cms-actions">${btn('upload', 'Upload image', 'upload', 'solid') + btn('uploadVideo', 'Upload MP4', 'upload')}</div>`
     );
   }
   function mediaDialog(action, index) {
+    const standaloneVideo = action === 'uploadVideo';
+    if (standaloneVideo) action = 'upload';
     const asset = action === 'upload' ? null : assetById(index);
     const editing = action === 'edit';
     const details = editing ? asset : {};
     const placement = action === 'upload' ? bindings[index] : null;
+    const video =
+      standaloneVideo || placement?.video || asset?.kind === 'video';
     const modal = $('dialog');
+    modal.setAttribute(
+      'aria-label',
+      video ? 'Video settings' : 'Image settings'
+    );
     const replacement = asset?.usage.length
-      ? 'Saved versions keep the original file. The new image replaces matching placements in the working draft.'
+      ? 'Saved versions keep the original file. The new file replaces matching placements in the working draft.'
       : 'The original file has no saved uses and will be removed from the library.';
     const uses = asset?.usage
       .map((u) => {
@@ -859,12 +995,14 @@ const storefrontEditor = (() => {
       })
       .join('');
     modal.innerHTML = `<form method="post">
-      <div class="cms-row"><h2>${editing ? 'Image details' : asset ? 'Replace image' : 'Upload image'}</h2>${tool('cancel', 'Close', 'close')}</div>
+      <div class="cms-row"><h2>${video ? (editing ? 'Video details' : asset ? 'Replace video' : 'Upload MP4') : editing ? 'Image details' : asset ? 'Replace image' : 'Upload image'}</h2>${tool('cancel', 'Close', 'close')}</div>
       ${asset ? `<div class="cms-image">${thumb(asset)}<div>${escape(asset.name)}${hint(fileInfo(asset))}</div></div>` : ''}
       ${
         editing
           ? `<details><summary>Usage references (${asset.usage.length})</summary><ul>${uses || '<li>No saved uses</li>'}</ul></details>`
-          : `<label>Image file<input type="file" required accept="image/jpeg,image/png,image/webp" name="photo"></label>${hint('JPG, PNG or WebP · 5 MB maximum · 24 megapixels or less')}`
+          : video
+            ? `<label>MP4 file<input type="file" required accept="video/mp4,.mp4" name="photo"></label>${hint('H.264 MP4 with optional AAC audio · up to 32 MB, 4K and 5 minutes')}`
+            : `<label>Image file<input type="file" required accept="image/jpeg,image/png,image/webp" name="photo"></label>${hint('JPG, PNG or WebP · 5 MB maximum · 24 megapixels or less')}`
       }
       ${asset && !editing ? hint(replacement) : ''}
       <label>File name<input required maxlength="160" name="name" value="${escape(details.name)}"></label>
@@ -872,7 +1010,7 @@ const storefrontEditor = (() => {
       <label>Rights status<select name="rights">${options(rights, details.rights || 'unverified')}</select></label>
       <label>Source or creator<input name="provenance" maxlength="500" value="${escape(details.provenance)}"></label>
       <label>Licence or permission record<textarea rows="2" name="licence" maxlength="500">${escape(details.licence)}</textarea></label>
-      ${hint('Include the source and permission record for cleared assets. Unverified images can only be previewed.')}
+      ${hint('Include the source and permission record for cleared assets. Unverified media can only be previewed.')}
       <output class="error" role="alert"></output>
       <button class="solid">${editing ? 'Save details' : asset ? 'Upload replacement' : 'Add to library'}</button></form>`;
     const form = modal.querySelector('form');
@@ -886,7 +1024,7 @@ const storefrontEditor = (() => {
       if (busy) return;
       const data = Object.fromEntries(new FormData(form));
       if (action === 'replace') {
-        if (!confirm('Replace this image? ' + replacement)) return;
+        if (!confirm('Replace this file? ' + replacement)) return;
         data.id = asset.id;
         data.confirm = true;
       }
@@ -894,7 +1032,10 @@ const storefrontEditor = (() => {
       button.disabled = true;
       try {
         if (editing) data.id = asset.id;
-        else data.photo = await encodePhoto(data.photo);
+        else {
+          data.photo = await encodePhoto(data.photo, video);
+          if (video) data.video = true;
+        }
         await change(editing ? 'metadata' : action, data);
         const updated = assetById(state.target);
         if (placement) {
@@ -909,9 +1050,11 @@ const storefrontEditor = (() => {
         toast(
           editing
             ? 'Media details saved.'
-            : action === 'replace'
-              ? 'Image replaced.'
-              : 'Image added to the library.'
+            : video
+              ? 'Video saved to the library.'
+              : action === 'replace'
+                ? 'Image replaced.'
+                : 'Image added to the library.'
         );
       } catch (error) {
         form.querySelector('output').textContent = error.message;
@@ -936,7 +1079,63 @@ const storefrontEditor = (() => {
     );
     dialog.showModal();
   }
+  const localTime = (due) =>
+    new Date(due * 1000).toLocaleString(undefined, {
+      dateStyle: 'medium',
+      timeStyle: 'long',
+    });
+  function schedulePanel() {
+    const jobs = state.schedules.map((job) => {
+      const source = state.history.find((item) => item.id === job.source);
+      const name = job.page ? source.pages[job.page] : 'Whole website';
+      return `<li><strong>${escape(name)} · v${job.source} · ${job.status}</strong>
+        ${hint(localTime(job.due) + ' · ' + job.actor + (job.detail ? ' · ' + job.detail : ''))}
+        ${job.status === 'Pending' ? btn('cancelSchedule:' + job.id, 'Cancel schedule', '', 'danger') : ''}</li>`;
+    });
+    return panel(
+      'Scheduled publications',
+      hint(
+        'Schedule a saved release here, or schedule an individual page from Pages. Times use this device’s time zone. Refresh to check results.'
+      ) +
+        (jobs.length ? `<ol class="cms-history">${jobs.join('')}</ol>` : '') +
+        btn(
+          'scheduleSite',
+          'Schedule website',
+          'history',
+          '',
+          dirty() || live(state.draft) ? 'disabled' : ''
+        ) +
+        btn(
+          'refreshSchedules',
+          'Refresh schedule',
+          '',
+          '',
+          dirty() ? 'disabled' : ''
+        )
+    );
+  }
   function versions() {
+    if (review?.label === 'Schedule') {
+      const scope = review.page
+        ? 'Only “' +
+          inspecting.pages[review.page] +
+          '” will be published. Other content and navigation stay live as they are.'
+        : 'The entire saved design and all pages marked for publication will replace the live site.';
+      return panel(
+        'Schedule publication',
+        hint(
+          (state.demo ? 'Local demo only. ' : '') +
+            scope +
+            ' Later draft edits are excluded. If the live target changes or fails review, this release will be blocked.'
+        ) +
+          `<label>Publish at (${escape(Intl.DateTimeFormat().resolvedOptions().timeZone)})<input type="datetime-local" id="publish-time" required></label>
+        <output id="release-time"></output>
+        <label class="cms-toggle"><input id="rights-checked" type="checkbox" disabled>I confirm asset rights and merchant approval for this release.</label>` +
+          btn('schedule', 'Confirm schedule', 'check', 'solid', 'disabled') +
+          btn('tab:history', 'Cancel review') +
+          changes(review.changes)
+      );
+    }
     if (review)
       return panel(
         review.label === 'Published' ? 'Review publication' : 'Review rollback',
@@ -973,14 +1172,17 @@ const storefrontEditor = (() => {
         <div class="cms-actions">${btn('inspect:' + v.id, 'Preview', 'preview', '', `aria-label="Preview version ${v.id}"`)}${btn('compare:' + v.id, 'Compare')}${restoreButton(v)}${!state.demo && ['Published', 'Rolled back'].includes(v.action) && v.id !== state.applied ? btn('prepare:' + v.id, 'Roll back', '', '', dirty() ? 'disabled' : '') : ''}</div></li>`
       )
       .join('');
-    return panel(
-      tabs.history,
-      hint(
-        'Restore or reset to a private draft. Review changes before making them public.'
-      ) +
-        `<label>Compare against<select id="compare-base">${options(Object.fromEntries(state.history.map((v) => [v.id, 'v' + v.id + ' · ' + v.action])), state.applied)}</select></label>` +
-        `<ol class="cms-history">${rows}</ol>`,
-      btn('reset', 'Reset original design', '', 'danger')
+    return (
+      schedulePanel() +
+      panel(
+        tabs.history,
+        hint(
+          'Restore or reset to a private draft. Review changes before making them public.'
+        ) +
+          `<label>Compare against<select id="compare-base">${options(Object.fromEntries(state.history.map((v) => [v.id, 'v' + v.id + ' · ' + v.action])), state.applied)}</select></label>` +
+          `<ol class="cms-history">${rows}</ol>`,
+        btn('reset', 'Reset original design', '', 'danger')
+      )
     );
   }
   function restoreButton(version) {
@@ -998,8 +1200,163 @@ const storefrontEditor = (() => {
       ['Published', 'Rolled back'].includes(
         state.history.find((v) => v.id === id)?.action
       ));
-  function status() {
+  let past = [],
+    future = [],
+    snapshot,
+    lastInput,
+    lastTime,
+    cacheError = false;
+  const cacheKey = () => 'storefront-draft-' + state.workspace;
+  let backupTimer,
+    lastCached,
+    backedUp,
+    backupRequest = Promise.resolve();
+  function backUp(draft, data) {
+    const view = root;
+    // Serialize requests so an older edit cannot finish after a newer one.
+    backupRequest = backupRequest
+      .then(async () => {
+        await api('cms', {
+          action: 'autosave',
+          draft,
+          document: data ? JSON.parse(data) : null,
+        });
+        if (root === view && data && data === snapshot.data) {
+          backedUp = data;
+          $('.cms-recovery').textContent = 'Backed up for this session';
+        }
+      })
+      .catch(() => {
+        /* The tab copy remains available and the UI reports its scope. */
+      });
+  }
+  function cacheDraft() {
+    const data = dirty() ? snapshot.data : null;
+    if (data !== lastCached) {
+      clearTimeout(backupTimer);
+      backedUp = null;
+      if (data)
+        backupTimer = setTimeout(() => {
+          if (!$('.cms-preview-error')?.textContent) backUp(state.draft, data);
+        }, 1100);
+      else if (lastCached) backUp(state.draft, null);
+      lastCached = data;
+    }
+    try {
+      if (dirty())
+        sessionStorage.setItem(
+          cacheKey(),
+          JSON.stringify({ draft: state.draft, ...snapshot })
+        );
+      else sessionStorage.removeItem(cacheKey());
+      cacheError = false;
+    } catch {
+      cacheError = true;
+    }
+  }
+  function resetTimeline() {
+    past = [];
+    future = [];
+    lastInput = null;
+    snapshot = { data: JSON.stringify(doc), region, selected, tab };
+  }
+  function recover() {
+    let saved;
+    try {
+      try {
+        saved = JSON.parse(sessionStorage.getItem(cacheKey()));
+      } catch {
+        cacheError = true;
+      }
+      if (!saved && state.recovery)
+        saved = { ...state.recovery, region: 'home', selected: 0, tab: 'home' };
+      if (!saved || saved.data === snapshot.data) return;
+      if (
+        saved.draft !== state.draft &&
+        !confirm(
+          'The saved draft changed. Recover your older unsaved copy for review? Cancel discards that copy.'
+        )
+      ) {
+        backUp(saved.draft, null);
+        sessionStorage.removeItem(cacheKey());
+        return;
+      }
+      const recovered = parseWorkingCopy(saved.data);
+      // The recovery copy never advances the shared draft or public pointer.
+      past.push(snapshot);
+      restoreSnapshot(saved, recovered);
+      toast('Recovered unsaved edits. Undo to return to the saved draft.');
+    } catch {
+      cacheError = true;
+    }
+  }
+  function parseWorkingCopy(data) {
+    // Media deletion is permanent. A recovered placement may reference an
+    // unsaved asset removed since the snapshot was captured.
+    return JSON.parse(data, (key, value) =>
+      value &&
+      typeof value.id === 'number' &&
+      Object.hasOwn(value, 'alt') &&
+      !assetById(value.id)
+        ? null
+        : value
+    );
+  }
+  function restoreSnapshot(entry, copy) {
+    doc = copy || parseWorkingCopy(entry.data);
+    region = entry.region;
+    selected = entry.selected;
+    tab = entry.tab;
+    snapshot = { ...entry, data: JSON.stringify(doc) };
+    lastInput = null;
+    cacheDraft();
+  }
+  function historyStep(undo) {
+    const [source, target] = undo ? [past, future] : [future, past];
+    if (inspecting || !source.length) return;
+    target.push(snapshot);
+    restoreSnapshot(source.pop());
+    draw();
+  }
+  function remember(input) {
+    let data = JSON.stringify(doc);
+    if (data !== snapshot.data) {
+      // An edit through any linked placement invalidates policy approval.
+      const previous = JSON.parse(snapshot.data);
+      for (const p of doc.pages.filter((p) => p.approved)) {
+        const old = previous.pages.find((item) => item.id === p.id);
+        if (
+          old?.approved &&
+          JSON.stringify(old.sections) !== JSON.stringify(p.sections)
+        ) {
+          p.approved = false;
+          data = JSON.stringify(doc);
+        }
+      }
+      const now = Date.now();
+      if (!input || input !== lastInput || now - lastTime > 900) {
+        past.push(snapshot);
+        if (past.length > 30) past.shift();
+      }
+      lastInput = input;
+      lastTime = now;
+      future = [];
+    }
+    snapshot = { data, region, selected, tab };
+    cacheDraft();
+  }
+  function status(input) {
+    remember(input);
     const changed = dirty();
+    $('[data-cms="undo"]').disabled = !!inspecting || !past.length;
+    $('[data-cms="redo"]').disabled = !!inspecting || !future.length;
+    $('.cms-recovery').textContent = changed
+      ? backedUp === snapshot.data
+        ? 'Backed up for this session'
+        : cacheError
+          ? 'Recovery unavailable. Save now.'
+          : 'Backed up in this tab'
+      : '';
     $('.cms-state').textContent = changed
       ? 'Unsaved changes'
       : live(state.draft)
@@ -1007,10 +1364,14 @@ const storefrontEditor = (() => {
         : 'Draft · v' + state.draft;
     $('.cms-state').classList.toggle('changed', changed);
     $('[data-cms="save"]').disabled = !!inspecting || !changed;
+    const schedulePage = $('[data-cms="schedulePage"]');
+    if (schedulePage)
+      schedulePage.disabled = changed || owner().status === 'archived';
     $('[data-cms="apply"]').disabled =
       !!inspecting || changed || live(state.draft);
   }
   function draw() {
+    linkedSections();
     const opened = new Set(
       Array.from(
         root.querySelectorAll('[data-list] > details[open]'),
@@ -1040,7 +1401,7 @@ const storefrontEditor = (() => {
     const split =
       !['media', 'history', 'preview'].includes(tab) || !!inspecting;
     root.innerHTML = `<div class="cms-title"><div><h1>Storefront Editor</h1><span class="cms-state" role="status"></span></div>
-      <div class="cms-actions">${btn('save', 'Save draft', 'save') + btn('apply', state.demo ? 'Apply to demo' : 'Review & publish', 'check', 'solid')}</div></div>
+      <div class="cms-actions"><small class="cms-recovery"></small>${btn('undo', 'Undo') + btn('redo', 'Redo') + btn('save', 'Save draft', 'save') + btn('apply', state.demo ? 'Apply to demo' : 'Review & publish', 'check', 'solid')}</div></div>
       <nav class="cms-tabs" aria-label="Storefront editor">${Object.entries(
         tabs
       )
@@ -1161,6 +1522,9 @@ const storefrontEditor = (() => {
       )
         resetApproval();
       switch (action) {
+        case 'undo':
+        case 'redo':
+          return historyStep(action === 'undo');
         case 'list':
           return editList(index, Number(position), operation);
         case 'custom':
@@ -1183,6 +1547,22 @@ const storefrontEditor = (() => {
             return;
           doc = structuredClone(state.starter);
           region = 'home';
+          selected = 0;
+          break;
+        case 'customProduct':
+          region = 'product:' + $('#product-layout').value;
+          doc.templates[region] = structuredClone(doc.templates.product);
+          selected = 0;
+          break;
+        case 'resetProduct':
+          if (
+            !confirm(
+              'Remove this custom layout and follow the default product template?'
+            )
+          )
+            return;
+          delete doc.templates[region];
+          region = 'product';
           selected = 0;
           break;
         case 'page':
@@ -1219,14 +1599,81 @@ const storefrontEditor = (() => {
             return;
           owner().status = 'archived';
           break;
+        case 'share': {
+          const name = $('#share-name').value.trim();
+          if (!name || linkedSections().has(name) || /[<>]/.test(name))
+            return toast('Enter a unique name without markup.');
+          current().sync = name;
+          break;
+        }
+        case 'link':
+          resetApproval();
+          selected = sections.length;
+          sections.push(linkedSections().get($('#shared-section').value));
+          tab = regionTab();
+          break;
+        case 'unlink':
+          resetApproval();
+          sections[selected] = structuredClone(current());
+          delete current().sync;
+          break;
         case 'duplicate':
           sections.splice(selected + 1, 0, structuredClone(current()));
           selected++;
+          delete current().sync;
           break;
         case 'compare':
           return await compare(index);
         case 'prepare':
           return await prepare(index);
+        case 'schedulePage':
+        case 'scheduleSite':
+          return await prepare(
+            state.draft,
+            action === 'schedulePage' ? owner().id : ''
+          );
+        case 'schedule': {
+          if (!review || !$('#rights-checked').checked) return;
+          const input = $('#publish-time');
+          const date = new Date(input.value);
+          const due = date.getTime() / 1000;
+          if (
+            !Number.isFinite(due) ||
+            due <= Date.now() / 1000 ||
+            due > Date.now() / 1000 + 366 * 86400
+          )
+            return toast('Choose a future date within the next year.');
+          if (
+            !confirm(
+              'Schedule v' + inspecting.id + ' for ' + localTime(due) + '?'
+            )
+          )
+            return;
+          await change('schedule', {
+            version: inspecting.id,
+            page: review.page,
+            token: review.token,
+            due,
+            confirm: true,
+            clearance: true,
+          });
+          review = inspecting = null;
+          toast('Publication scheduled.');
+          break;
+        }
+        case 'cancelSchedule':
+          if (!confirm('Cancel this scheduled release?')) return;
+          await change('cancelSchedule', { id: index, confirm: true });
+          toast('Schedule cancelled.');
+          break;
+        case 'refreshSchedules':
+          if (dirty()) return;
+          state = await api('cms');
+          doc = structuredClone(state.document);
+          region = 'home';
+          selected = 0;
+          resetTimeline();
+          break;
         case 'publish':
           if (!review || !$('#rights-checked').checked) return;
           if (
@@ -1247,6 +1694,7 @@ const storefrontEditor = (() => {
           doc = structuredClone(state.document);
           region = 'home';
           selected = 0;
+          resetTimeline();
           toast('Website published.');
           break;
         case 'tab':
@@ -1260,7 +1708,7 @@ const storefrontEditor = (() => {
             region = doc.pages.length ? 'page:' + doc.pages[0].id : 'home';
             selected = 0;
           }
-          if (tab === 'templates' && !Object.hasOwn(templateNames, region)) {
+          if (tab === 'templates' && !Object.hasOwn(doc.templates, region)) {
             region = 'collection';
             selected = 0;
           }
@@ -1319,6 +1767,7 @@ const storefrontEditor = (() => {
           doc.sections = structuredClone(state.defaults.sections);
           selected = 0;
           break;
+        case 'uploadVideo':
         case 'upload':
         case 'edit':
         case 'replace':
@@ -1326,9 +1775,9 @@ const storefrontEditor = (() => {
         case 'cancel':
           return $('dialog').close();
         case 'delete':
-          if (!confirm('Permanently delete this unused image?')) return;
+          if (!confirm('Permanently delete this unused file?')) return;
           await change('delete', { id: index, confirm: true });
-          toast('Image deleted.');
+          toast('File deleted.');
           break;
         case 'save':
         case 'apply':
@@ -1353,6 +1802,7 @@ const storefrontEditor = (() => {
             selected = 0;
             region = 'home';
           }
+          resetTimeline();
           toast(
             action === 'apply' ? 'Design applied to the demo.' : 'Draft saved.'
           );
@@ -1372,13 +1822,14 @@ const storefrontEditor = (() => {
       toast(error.message);
     }
   }
-  async function prepare(version) {
+  async function prepare(version, scope) {
     if (dirty()) return;
     busy = true;
     root.inert = true;
     try {
       review = await api('cms', {
-        action: 'prepare',
+        action: scope === undefined ? 'prepare' : 'prepareSchedule',
+        ...(scope === undefined ? {} : { page: scope }),
         revision: state.revision,
         version,
       });
@@ -1393,8 +1844,15 @@ const storefrontEditor = (() => {
   }
   function edited(event) {
     const el = event.target;
+    if (el.id === 'publish-time') {
+      const date = new Date(el.value);
+      $('#release-time').textContent = Number.isFinite(date.getTime())
+        ? date.toUTCString()
+        : '';
+      return;
+    }
     if (el.id === 'rights-checked') {
-      $('[data-cms="publish"]').disabled = !el.checked;
+      $('[data-cms="publish"],[data-cms="schedule"]').disabled = !el.checked;
       return;
     }
     if (el.id === 'template-picker') {
@@ -1459,7 +1917,8 @@ const storefrontEditor = (() => {
       }
     }
     if (key === 'heading' && object.kind === 'info')
-      $(`[data-cms="select:${selected}"]`).textContent = el.value;
+      $(`[data-cms="select:${selected}"]`).textContent =
+        (el.value || kinds.info) + (object.sync ? ' · ' + object.sync : '');
     if (
       key === 'link' &&
       el.previousElementSibling?.querySelector('[data-pick]')
@@ -1469,7 +1928,11 @@ const storefrontEditor = (() => {
       if (chooser.selectedIndex < 0) chooser.selectedIndex = 0;
     }
     if (key === 'visible' && object.kind && $('.layers')) return draw();
-    status();
+    status(
+      ['text', 'textarea', 'url', 'number', 'color'].includes(el.type)
+        ? el
+        : null
+    );
     queuePreview(220);
   }
   function open(container, data, initial = 'home') {
@@ -1495,11 +1958,28 @@ const storefrontEditor = (() => {
     root.className = 'cms';
     container.replaceChildren(root);
     state = data;
+    lastCached = backedUp = null;
     doc = structuredClone(data.document);
     selected = 0;
     device = 'desktop';
     inspecting = null;
     tab = initial;
+    resetTimeline();
+    recover();
+    root.onkeydown = (event) => {
+      if (
+        busy ||
+        inspecting ||
+        $('dialog').open ||
+        !(event.ctrlKey || event.metaKey) ||
+        event.altKey
+      )
+        return;
+      if (event.key.toLowerCase() === 'z' || event.key.toLowerCase() === 'y') {
+        event.preventDefault();
+        historyStep(event.key.toLowerCase() === 'z' && !event.shiftKey);
+      }
+    };
     root.onclick = clicked;
     root.oninput = edited;
     root.ondragstart = (event) => {
@@ -1552,11 +2032,15 @@ const storefrontEditor = (() => {
     draw();
   }
   function close() {
+    clearTimeout(backupTimer);
+    lastCached = backedUp = null;
     clearTimeout(timer);
     previewId++;
     resize?.disconnect();
     root?.remove();
-    root = state = doc = inspecting = null;
+    root = state = doc = inspecting = snapshot = review = lastInput = null;
+    past = [];
+    future = [];
   }
   window.addEventListener('beforeunload', (event) => {
     if (dirty() || busy) {
@@ -1567,7 +2051,18 @@ const storefrontEditor = (() => {
   return {
     open,
     close,
-    canLeave: () =>
-      !busy && (!dirty() || confirm('Discard unsaved editor changes?')),
+    canLeave: () => {
+      if (busy) return false;
+      if (!dirty()) return true;
+      if (!confirm('Discard unsaved editor changes?')) return false;
+      clearTimeout(backupTimer);
+      backUp(state.draft, null);
+      try {
+        sessionStorage.removeItem(cacheKey());
+      } catch {
+        /* Storage unavailable. */
+      }
+      return true;
+    },
   };
 })();

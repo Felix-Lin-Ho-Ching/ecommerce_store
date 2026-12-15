@@ -159,6 +159,7 @@ COLUMNS.update(
     featured=4,
     collections=4,
     slideshow=1,
+    video=1,
     divider=1,
     core=4,
 )
@@ -178,6 +179,7 @@ KINDS = {
     "featured": "Featured products",
     "collections": "Featured collections",
     "slideshow": "Image slideshow",
+    "video": "Video",
     "divider": "Divider & spacing",
     "core": "Store content",
 }
@@ -294,7 +296,9 @@ def component(kind):
         return base
     copy.pop("items", None)
     if kind == "banner":
-        copy.update(bundled=False)
+        copy.update(bundled=False, clip=None, mobileClip=None)
+    if kind == "video":
+        copy.update(clip=None, embed="", image=None)
     if kind == "info":
         copy.update(mobileImage=None, **CROP)
     if kind == "slideshow":
@@ -425,6 +429,8 @@ def shell(sample):
                 ("collection", "Shop Nerf toys" if sample else "Shop"),
                 ("product", ""),
                 ("cart", "Your cart"),
+                ("checkout", "Checkout"),
+                ("account", "Your account"),
             )
         },
     }
@@ -446,6 +452,14 @@ def original():
 def upgrade(doc):
     """Read v1 snapshots without rewriting the original bytes or IDs."""
     if set(doc) != {"brand", "sections"}:
+        defaults = shell(False)["templates"]
+        for key in ("checkout", "account"):
+            doc["templates"].setdefault(key, defaults[key])
+        for _, sections, _ in regions(doc):
+            for item in sections:
+                if item["kind"] == "banner":
+                    item.setdefault("clip", None)
+                    item.setdefault("mobileClip", None)
         return doc
     result = shell(True) | {"brand": BRAND | doc["brand"], "sections": []}
     for old in doc["sections"]:
@@ -529,6 +543,8 @@ def destination(value, optional=False):
         "/cart",
         "/collections",
         "/tracking",
+        "/account",
+        "/checkout",
         "/admin",
         "/#guides",
         "/collections#collection-search",
@@ -578,7 +594,18 @@ def validate_sections(items, template=False):
         kind = s.get("kind")
         check(isinstance(kind, str) and kind in KINDS, "Unknown section.")
         expected = component(kind)
+        if "sync" in s:
+            check(kind != "core", "Store controls cannot be shared.")
+            plain(s["sync"], 80, True)
+            expected["sync"] = ""
         keys(s, expected)
+        if kind == "video":
+            from .video import provider
+
+            plain(s["embed"], 500)
+            if s["embed"]:
+                check(s["clip"] is None, "Choose an MP4 or a video link.")
+                provider(s["embed"])
         if kind == "core":
             cores += 1
             check(
@@ -710,9 +737,22 @@ def validate(doc):
         flag(group["visible"])
         validate_links(group["items"])
     validate_sections(doc["sections"])
-    keys(doc["templates"], ("collection", "product", "cart"))
-    for tpl in doc["templates"].values():
-        keys(tpl, ("title", "description", "sections"))
+    templates = doc["templates"]
+    required = set(shell(False)["templates"])
+    check(isinstance(templates, dict) and required <= templates.keys())
+    for name in templates.keys() - required:
+        check(
+            re.fullmatch(r"product:[a-z0-9-]{1,100}", name), "Unknown product template."
+        )
+    for key, tpl in templates.items():
+        fields = ["title", "description", "sections"]
+        if isinstance(tpl, dict) and "arrangement" in tpl:
+            check(
+                (key in ("product", "checkout") or key.startswith("product:"))
+                and tpl["arrangement"] in ("default", "reverse", "stacked")
+            )
+            fields.append("arrangement")
+        keys(tpl, fields)
         plain(tpl["title"], 120)
         plain(tpl["description"], 1500)
         validate_sections(tpl["sections"], True)
@@ -745,6 +785,14 @@ def validate(doc):
             and page["status"] in ("draft", "published", "archived")
         )
         validate_sections(page["sections"])
+    synced: dict[str, dict] = {}
+    for _, sections, _ in regions(doc):
+        for item in sections:
+            if name := item.get("sync"):
+                check(
+                    synced.setdefault(name, item) == item,
+                    "Linked sections differ. Unlink the section or publish the synchronized design together.",
+                )
     for _, image, _ in references(doc):
         keys(image, ("id", "alt"))
         number(image["id"])
@@ -769,7 +817,7 @@ def references(doc):
     for region, items, active in regions(doc):
         for i, s in enumerate(items):
             for j, b in enumerate([s, *s["blocks"]]):
-                for name in ("image", "mobileImage"):
+                for name in ("image", "mobileImage", "clip", "mobileClip"):
                     if b.get(name) is not None:
                         yield (
                             f"{region} / {i + 1}. {s['kind']} / {j} / {name}",

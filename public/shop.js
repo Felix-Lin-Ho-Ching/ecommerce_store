@@ -3,7 +3,7 @@ const page = storefrontPage.querySelector('#commerce') || storefrontPage;
 const templateTitle = storefrontPage.dataset.title;
 const route = location.pathname;
 const orderToken = query.get('token') || '';
-const titles = {'/collections':templateTitle || 'Shop','/cart':templateTitle || 'Your cart','/checkout':'Checkout','/confirmation':'Order confirmation','/tracking':'Order tracking'};
+const titles = {'/collections':templateTitle || 'Shop','/cart':templateTitle || 'Your cart','/checkout':templateTitle || 'Checkout','/account':templateTitle || 'Your account','/confirmation':'Order confirmation','/tracking':'Order tracking'};
 if (titles[route] && !document.querySelector('link[rel="canonical"]')) document.title = titles[route] + ' | ' + siteName;
 const priceRow = (label, cents) => '<div class="price-row"><span>' + escape(label) + '</span><strong>' + money(cents) + '</strong></div>';
 function collection() {
@@ -104,7 +104,7 @@ async function checkoutPage() {
   const {user} = await api('me');
   // Finish autofill before exposing fields so a late response cannot erase user input.
   const profile = user?.role === 'customer' ? await api('profile') : null;
-  page.innerHTML = crumb('Checkout') + '<h1>Checkout</h1>' +
+  page.innerHTML = crumb('Checkout') + '<h1>' + escape(titles[route]) + '</h1>' +
     (config.demo ? '<p class="demo-note">Demo checkout. Use fictional details and an email ending in .test. No card or bank details are collected.</p>' : '') +
     '<div class="shop-columns"><section class="shop-box">' +
     (user?.role === 'customer' ? '<p>Checking out as ' + escape(user.email) + '</p>' :
@@ -285,6 +285,7 @@ page.addEventListener('submit', async event => {
   try {
     await loadCatalog();
     if (route === '/collections') collection();
+    else if (route === '/account') await account('account');
     else if (route.startsWith('/products/')) page.innerHTML = productPage(route.split('/').at(-1));
     else if (route === '/cart') {
       if (query.has('cancel')) sessionStorage.removeItem('foam-checkout');

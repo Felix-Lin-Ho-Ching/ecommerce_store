@@ -136,9 +136,11 @@ Discounts creates percentage codes for checkout. Overview reports order totals n
 Sign in as an administrator at `/admin?section=editor`. **Pages** also opens directly at `/admin?section=pages`. Back up existing databases before upgrading. Startup preserves older designs, uploads and revision history.
 
 1. Under **Global Branding** choose **Start clean** for a neutral working copy. Configure the identity, header, navigation, announcement bar and footer. Demo mode calls this tab **Branding**.
-2. Add, duplicate, hide or reorder sections and their blocks. Choose a page template for collections, product details or the cart. Open **Pages** to add informational, contact or merchant-approved policy pages. Choose **Publish with website** for each page you want to release.
-3. Upload cleared artwork in **Media Library**. Set the alternative text, rights, permission record and source. Save the draft, then check desktop, tablet and mobile previews.
+2. Add, duplicate, hide or reorder sections and their blocks. Edit templates for collections, individual products, cart, checkout and accounts. Use **Make reusable** and **Add linked section** to synchronize content across pages. Open **Pages** to add informational, contact or merchant-approved policy pages. Choose **Publish with website** for each page you want to release.
+3. Upload cleared images and H.264 MP4 videos in **Media Library**. Assign background video in **Banners** or add a **Video** section for an MP4, YouTube or Vimeo player. Set the alternative text, rights, permission record and source. Save the draft, then check desktop, tablet and mobile previews.
 4. Demo mode uses **Apply to demo**. Production mode uses **Review & publish**. Compare the proposed version to the live design, inspect each page, confirm commercial permissions and merchant approval, then confirm publication. **Publication History** supports comparison, restoration to draft and reviewed rollback.
+5. To launch later, use **Schedule this page** on a saved page or **Schedule website** in history. Confirm the displayed local time and UTC equivalent. Track or cancel pending releases in history.
+6. **Undo** and **Redo** work on the current editing session. Automatic recovery keeps a private copy. **Save draft** creates a lasting shared version.
 
 Production starts with a neutral storefront until an administrator publishes. Existing demo-only artwork stays unavailable in production. The [editor guide](docs/CMS_IMPLEMENTATION.md) covers migration, rollback, redirects, media and the local production test. Review the [deployment requirements](docs/DEPLOYMENT.md) separately. CMS configuration does not set the legal merchant identity, currency, taxes, delivery prices or product eligibility.
 

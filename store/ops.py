@@ -179,6 +179,15 @@ def copy_database(source, destination, mode, recovery=False):
                     copy.execute(
                         "INSERT OR IGNORE INTO recovered_customers SELECT id FROM users WHERE role='customer'"
                     )
+                    if copy.execute(
+                        "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='cms_recovery'"
+                    ).fetchone():
+                        copy.execute("DELETE FROM cms_recovery")
+                    if copy.execute(
+                        "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='cms_schedule'"
+                    ).fetchone():
+                        copy.execute("""UPDATE cms_schedule SET status='Cancelled',detail='Cancelled during restore'
+                                     WHERE status='Pending'""")
                     copy.execute("UPDATE users SET salt=NULL,hash=NULL")
                     copy.execute("UPDATE orders SET tracking=rotate_link()")
                     copy.execute(

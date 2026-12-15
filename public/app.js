@@ -43,9 +43,64 @@ function syncBannerAlt(doc) {
 }
 syncBannerAlt(document);
 
+function setupVideos(doc, preview = false) {
+  const mobile = doc.defaultView.matchMedia('(max-width: 660px)');
+  const reduced = doc.defaultView.matchMedia('(prefers-reduced-motion: reduce)');
+  for (const video of doc.querySelectorAll('.hero-video')) {
+    const button = video.nextElementSibling;
+    let play = !reduced.matches;
+    const start = () => {
+      const src = mobile.matches ? video.dataset.mobile : video.dataset.desktop;
+      if (video.getAttribute('src') !== src) video.src = src;
+      video.muted = true;
+      video.play().catch(() => { if (video.paused) button.textContent = 'Play background video'; });
+    };
+    video.onplaying = () => {
+      video.classList.add('playing');
+      button.textContent = 'Pause background video';
+    };
+    video.onpause = () => { button.textContent = 'Play background video'; };
+    video.onerror = () => {
+      video.classList.remove('playing');
+      button.hidden = true;
+    };
+    button.hidden = preview;
+    button.onclick = () => {
+      play = video.paused;
+      if (play) start();
+      else video.pause();
+    };
+    reduced.addEventListener('change', () => {
+      if (reduced.matches) {
+        play = false;
+        video.pause();
+      }
+    });
+    mobile.addEventListener('change', () => {
+      video.classList.remove('playing');
+      button.hidden = preview;
+      if (play) start();
+    });
+    if (play) start();
+  }
+  if (preview) return;
+  for (const button of doc.querySelectorAll('button[data-embed]')) {
+    button.onclick = () => {
+      const frame = doc.createElement('iframe');
+      frame.title = button.dataset.title;
+      frame.referrerPolicy = 'strict-origin-when-cross-origin';
+      frame.allow = 'fullscreen; picture-in-picture';
+      frame.src = button.dataset.embed;
+      button.replaceWith(frame);
+      frame.focus();
+    };
+  }
+}
+setupVideos(document);
+
 async function api(route, data) {
   const result = await fetch('/api/' + route, data === undefined ? {} : {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data)
+    method: 'POST', headers: { 'Content-Type': 'application/json', ...(route === 'cms' && data.video === true ? {'X-CMS-Video':'1'} : {}) }, body: JSON.stringify(data)
   });
   const payload = await result.json();
   if (!result.ok) throw Object.assign(new Error(payload.error), { status: result.status });
@@ -163,7 +218,8 @@ function renderProducts(doc = document, entries = products) {
     });
   }
   for (const slot of doc.querySelectorAll('[data-featured],[data-example-product]')) {
-    const product = slot.dataset.featured ? entries.find(p => p.id === slot.dataset.featured) : entries[0];
+    const id = slot.dataset.featured || slot.dataset.exampleProduct;
+    const product = id ? entries.find(p => p.id === id) : entries[0];
     slot.innerHTML = product ? (slot.dataset.featured ? card(product) : productDetail(product)) : '<p>Product unavailable</p>';
   }
 }
@@ -299,11 +355,19 @@ async function demoPay(token) {
     '<button class="secondary" name="outcome" value="cancel">Cancel payment</button></div>' +
     '<output class="error" role="status"></output></form>');
 }
+function showAccount(title, html) {
+  const core = location.pathname === '/account' && document.querySelector('#commerce');
+  if (!core) return show(title, html);
+  if (dialog.open) dialog.close();
+  const heading = core.parentElement.dataset.title || 'Your account';
+  core.innerHTML = '<h1>' + escape(heading) + '</h1><section class="shop-box account-content">' +
+    (title === 'Your account' ? '' : '<h2>' + escape(title) + '</h2>') + html + '</section>';
+}
 function renderAuth(target) {
   const staff = target === 'staff';
   const signup = !staff && config.demo && authMode === 'signup';
   const mode = signup ? 'signup' : 'login';
-  show(staff ? 'Staff sign-in' : 'Your account',
+  (staff ? show : showAccount)(staff ? 'Staff sign-in' : 'Your account',
     (staff && config.demo && !config.restored_demo ? '<p class="muted">Demo dispatcher <b>dispatch@foamfield.test</b> / <b>demo-dispatch</b><br>Demo driver <b>driver@foamfield.test</b> / <b>demo-driver</b></p>' : '') +
     (signup ? '<p>Use the fictional email and private invitation from the demo operator. Choose a password for this demo.</p>' : '') +
     form(mode, input('Email', 'email', 'email', 'autocomplete="username"') +
@@ -360,7 +424,7 @@ async function account(target) {
   if (target === 'staff' && !staff) {
     return show('Staff portal', '<p>Sign in with a dispatcher or driver account.</p><button class="secondary" data-logout>Sign out</button>');
   }
-  show(staff ? (user.role === 'admin' ? 'Dispatch desk' : 'My deliveries') : 'Your orders',
+  (target === 'staff' ? show : showAccount)(staff ? (user.role === 'admin' ? 'Dispatch desk' : 'My deliveries') : 'Your orders',
     '<div class="row spread entry"><span>' + escape(user.email) + '</span><button class="secondary" data-logout>Sign out</button></div>' +
     (user.role === 'admin' ? '<p class="row"><button class="button" data-view="manage-catalog">Manage products</button>' +
       '<button class="secondary" data-view="manage-locations">Manage store locations</button></p>' : '') +
@@ -411,8 +475,8 @@ async function editProduct(id) {
     '<p><button class="secondary" data-view="manage-catalog">Back to products</button></p>');
 }
 
-function encodePhoto(file) {
-  if (file.size > 5 * 1024 * 1024) throw new Error('Photo must be at most 5 MB.');
+function encodePhoto(file, video = false) {
+  if (file.size > (video ? 32 : 5) * 1024 * 1024) throw new Error(video ? 'MP4 must be at most 32 MB.' : 'Photo must be at most 5 MB.');
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(reader.result.split(',')[1]);
@@ -521,6 +585,7 @@ async function view(name) {
         products.slice().sort((a, b) => a.price - b.price).map(product => '<div class="entry row spread"><button class="name" data-product="' +
           escape(product.id) + '">' + escape(product.name) + '</button><b>' + money(product.price) + '</b></div>').join(''));
     case 'checkout': return checkoutView();
+    case 'account-page': location.assign('/account'); return;
     case 'account': case 'staff': return account(name);
     case 'privacy':
       if (!config.products) await loadCatalog();
@@ -589,7 +654,7 @@ document.addEventListener('click', async event => {
     if (data.add) { toast(changeCart(data.add, 1) ? 'Added to your cart' : 'No more units available'); return; }
     if (data.qty) { changeCart(data.qty.slice(1), data.qty[0] === '+' ? 1 : -1); return cartView(); }
     if ('auth' in data) { authMode = authMode === 'signup' ? 'login' : 'signup'; return renderAuth('account'); }
-    if ('logout' in data) { await api('logout', {}); return dialog.close(); }
+    if ('logout' in data) { await api('logout', {}); if (location.pathname === '/account') return location.reload(); return dialog.close(); }
     if (data.track) return location.assign(trackingPath(data.track));
     if ('refresh' in data) return await track(currentTrack, query.has('track'));
   } catch (error) { show('Something went wrong', '<p class="error">' + escape(error.message) + '</p>'); }
@@ -614,7 +679,7 @@ document.addEventListener('submit', async event => {
     } else if (kind === 'profile') {
       if (['delete','remove'].includes(data.action) && !confirm('Permanently remove this ' + (data.action === 'delete' ? 'account' : 'address') + '?')) return;
       await api(kind,data);
-      if (data.action === 'delete') {dialog.close(); toast('Account deleted');}
+      if (data.action === 'delete') {dialog.close(); if (location.pathname === '/account') return location.reload(); toast('Account deleted');}
       else await profilePage();
     } else if (kind === 'access') {
       await api(kind,data);
@@ -655,7 +720,7 @@ document.addEventListener('submit', async event => {
         'Local employee delivery is available.' : 'Parcel delivery is available for this postcode.';
     } else if (kind === 'login' || kind === 'signup') {
       const result = await api(kind, data);
-      if (result.role === 'customer' && location.pathname === '/checkout') location.reload();
+      if (location.pathname === '/account' || (result.role === 'customer' && location.pathname === '/checkout')) location.reload();
       else await account(result.role === 'customer' ? 'account' : 'staff');
     } else if (kind === 'staff-action') {
       if (data.action === 'refund' && submit.textContent !== 'Refresh refund status' &&
@@ -708,7 +773,7 @@ function hiddenAction(action) {
 }
 async function profilePage() {
   const {name, addresses} = await api('profile');
-  show('Profile & privacy',
+  showAccount('Profile & privacy',
     form('profile', hiddenAction('name') + input('Full name','name','text','value="' + escape(name) + '"'),'Save name') +
     '<h3>Delivery addresses</h3>' + addresses.map(a => form('profile', hiddenAction('remove') +
       '<input type="hidden" name="id" value="' + a.id + '"><p>' + escape([a.street,a.suburb,a.state,a.postcode].join(', ')) + '</p>', 'Remove address')).join('') +

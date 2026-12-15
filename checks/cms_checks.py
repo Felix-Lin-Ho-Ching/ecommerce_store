@@ -384,3 +384,131 @@ class CMSChecks(StorefrontFixture):
         self.assertEqual(self.request("/cms-media/1.webp")[0], 200)
         self.post("apply", confirm=True)
         self.assertEqual(self.request("/cms-media/1.webp")[0], 404)
+
+    def test_video_library_embeds_permissions_and_seeking(self):
+        from checks.video_fixture import encoded
+        from cms import content
+
+        self.post("upload", 400, photo=fixture(), video=True, **META)
+        self.post(
+            "upload", photo=encoded(), video=True, **(META | {"name": "test.mp4"})
+        )
+        media = self.state["media"][0]
+        self.assertEqual(
+            (media["kind"], media["width"], media["height"]), ("video", 320, 180)
+        )
+        path = "/cms-media/1.mp4"
+        self.assertEqual(self.request(path)[0], 404)
+        self.assertEqual(self.request("/cms-media/1.webp")[0], 404)
+        raw = self.request(path, cookie=self.admin)[2]
+        self.assertNotIn(b"Private test metadata", raw)
+        self.assertEqual(raw[4:8], b"ftyp")
+        self.assertEqual(len(raw), media["bytes"])
+        clip = {"id": 1, "alt": "Silent landscape"}
+        banner = self.doc["sections"][0]
+        banner.update(image=clip)
+        self.post("save", 400, document=self.doc)
+        banner.update(image=None, clip=clip, mobileClip=clip, bundled=False)
+        player = content.section("video")
+        self.doc["sections"].append(player)
+        for link in (
+            "http://vimeo.com/123",
+            "https://www.youtube.com.example/embed/abcdefghijk",
+            "https://vimeo.com/123/anything",
+            "https://youtu.be/bad",
+        ):
+            player["embed"] = link
+            self.post("save", 400, document=self.doc)
+        player.update(embed="https://youtu.be/abcdefghijk?si=ignored")
+        self.doc["sections"].append(
+            content.section("video") | {"embed": "https://vimeo.com/123456"}
+        )
+        self.doc["sections"].append(content.section("video") | {"clip": clip})
+        self.post("save", document=self.doc)
+        self.assertEqual(self.request(path)[0], 404)
+        self.post("apply", confirm=True)
+        html = self.page()
+        self.assertIn(
+            'data-embed="https://www.youtube-nocookie.com/embed/abcdefghijk"', html
+        )
+        self.assertIn('data-embed="https://player.vimeo.com/video/123456?dnt=1"', html)
+        self.assertNotIn("<iframe", html)
+        self.assertIn("muted loop playsinline", html)
+        self.assertIn('data-mobile="/cms-media/1.mp4"', html)
+        self.assertIn("controls playsinline", html)
+        for span, expected in [
+            ("0-9", raw[:10]),
+            ("-16", raw[-16:]),
+            ("100-", raw[100:]),
+        ]:
+            status, headers, data = self.request(
+                path, headers={"Range": "bytes=" + span}
+            )
+            self.assertEqual(status, 206)
+            self.assertEqual(headers["content-type"], "video/mp4")
+            self.assertEqual(headers["accept-ranges"], "bytes")
+            self.assertEqual(data, expected)
+        self.assertEqual(
+            self.request(path, headers={"Range": "bytes=9999999-"})[0], 416
+        )
+        self.post("delete", 409, confirm=True, id=1)
+        self.post("reset", confirm=True)
+        self.post("apply", confirm=True)
+        self.assertEqual(self.request(path)[0], 404)
+
+    def test_product_overrides_shared_sections_and_locked_templates(self):
+        from cms import content
+
+        with closing(self.app.connect()) as db:
+            first, second = [
+                r[0] for r in db.execute("SELECT id FROM storefront_products LIMIT 2")
+            ]
+        templates = self.doc["templates"]
+        shared = content.section("rich") | {
+            "sync": "Notice",
+            "heading": "Shared headline",
+        }
+        custom = deepcopy(templates["product"])
+        custom["sections"].append(deepcopy(shared))
+        custom.update(arrangement="reverse", title="Special product")
+        templates["product:" + first] = custom
+        templates["account"]["sections"].append(deepcopy(shared))
+        templates["checkout"]["sections"].insert(0, deepcopy(shared))
+        for name in ["account", "checkout", "product:" + first]:
+            broken = deepcopy(self.doc)
+            broken["templates"][name]["sections"] = []
+            self.post("save", 400, document=broken)
+        custom["sections"][-1]["heading"] = "Stale"
+        self.post("save", 400, document=self.doc)
+        custom["sections"][-1]["heading"] = "Shared headline"
+        self.post("save", document=self.doc)
+        self.post("apply", confirm=True)
+        for path in ["/products/" + first, "/account", "/checkout"]:
+            self.assertIn("Shared headline", self.page(path))
+        self.assertIn('data-arrangement="reverse"', self.page("/products/" + first))
+        for path in ["/products/" + second, "/tracking", "/confirmation", "/"]:
+            self.assertNotIn("Shared headline", self.page(path))
+
+    def test_recovery_is_private_expires_and_never_publishes(self):
+        before = self.state["revision"]
+        self.doc["sections"][0]["heading"] = "Unsaved work"
+        data = {
+            "action": "autosave",
+            "draft": self.state["draft"],
+            "document": self.doc,
+        }
+        self.assertEqual(self.request("/api/cms", data, cookie=self.admin)[0], 200)
+        self.assertEqual(self.get()["revision"], before)
+        self.assertEqual(json.loads(self.get()["recovery"]["data"]), self.doc)
+        self.assertNotIn("Unsaved work", self.page())
+        other = self.sign_in()
+        self.assertIsNone(
+            json.loads(self.request("/api/cms", cookie=other)[2])["recovery"]
+        )
+        with closing(self.app.connect()) as db, db:
+            db.execute("UPDATE cms_recovery SET expires=0")
+        self.assertIsNone(self.get()["recovery"])
+        self.assertEqual(self.request("/api/cms", data, cookie=self.admin)[0], 200)
+        self.post("save", document=self.doc)
+        self.assertIsNone(self.get()["recovery"])
+        self.assertEqual(self.request("/api/cms", data, cookie=self.admin)[0], 409)

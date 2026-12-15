@@ -11,6 +11,7 @@ from urllib.parse import parse_qs
 from PIL import Image
 
 from . import content
+from . import video as video
 from .content import (
     COLUMNS,
     FONTS,
@@ -29,6 +30,7 @@ SCHEMA = Path(__file__).with_name("schema.sql").read_text(encoding="utf-8")
 
 def migrate(db, demo=True):
     db.executescript("BEGIN IMMEDIATE;\n" + SCHEMA)
+    db.execute("DELETE FROM cms_recovery WHERE expires<=?", (int(time.time()),))
     if not db.execute("SELECT 1 FROM cms_state").fetchone():
         initial = version(
             db, original() if demo else content.starter(), "Original design", "System"
@@ -57,23 +59,28 @@ def applied(db, demo=True):
 
 def review(db, doc, *, applying=False, publishing=False):
     validate(doc)
-    for _, image, visible in references(doc):
+    for slot, image, visible in references(doc):
         row = db.execute(
-            "SELECT rights,provenance,licence FROM cms_media WHERE id=?", (image["id"],)
+            "SELECT rights,provenance,licence, EXISTS(SELECT 1 FROM cms_clips WHERE media=id) AS clip FROM cms_media WHERE id=?",
+            (image["id"],),
         ).fetchone()
-        check(row, "An image is missing. Select a replacement.", 409)
+        check(row, "A media file is missing. Select a replacement.", 409)
+        check(
+            bool(row["clip"]) == slot.endswith((" / clip", " / mobileClip")),
+            "Choose the correct media type for this placement.",
+        )
         if publishing and visible:
             check(
                 row["rights"] in ("owned", "licensed")
                 and row["provenance"].strip()
                 and row["licence"].strip(),
-                "Public images need an ownership or licence record with source and permission.",
+                "Public media needs an ownership or licence record with source and permission.",
                 409,
             )
         if applying and visible:
             check(
                 row["rights"] != "unverified",
-                "Review image rights before applying this design.",
+                "Review media rights before applying this design.",
                 409,
             )
 
@@ -85,7 +92,7 @@ def preview(db, data):
         data.keys() - {"revision", "view"} == {"action", source},
         "Select a single preview source.",
     )
-    plain(data.get("view", "home"), 80, True)
+    plain(data.get("view", "home"), 110, True)
     if source == "version":
         return read(db, data[source])
     review(db, data[source])
@@ -108,20 +115,63 @@ def version(db, doc, action, actor, source=None):
     return ident
 
 
-def dashboard(db, demo):
+def recovery(db, session, data):
+    """Only the authenticated admin session may access its last valid working copy."""
+    key = digest("editor recovery " + session)
+    check(session, "Sign in again.", 403)
+    keys(data, ("action", "draft", "document"))
+    draft = number(data["draft"])
+    now = int(time.time())
+    db.execute("DELETE FROM cms_recovery WHERE expires<=?", (now,))
+    if data["document"] is None:
+        db.execute(
+            "DELETE FROM cms_recovery WHERE workspace=? AND draft=?", (key, draft)
+        )
+    else:
+        check(
+            db.execute("SELECT 1 FROM cms_state WHERE draft=?", (draft,)).fetchone(),
+            "The saved draft changed. Your edits are still in this tab.",
+            409,
+        )
+        review(db, data["document"])
+        db.execute(
+            "INSERT OR REPLACE INTO cms_recovery VALUES(?,?,?,?)",
+            (
+                key,
+                draft,
+                json.dumps(data["document"], ensure_ascii=False, separators=(",", ":")),
+                now + 86400,
+            ),
+        )
+    return {"ok": True}
+
+
+def dashboard(db, demo, session=""):
+    workspace = digest("editor recovery " + session)
+    backup = (
+        db.execute(
+            "SELECT draft,document FROM cms_recovery WHERE workspace=? AND expires>?",
+            (workspace, int(time.time())),
+        ).fetchone()
+        if session
+        else None
+    )
     state = dict(db.execute("SELECT * FROM cms_state").fetchone())
     media = {
         row["id"]: dict(row) | {"usage": []}
         for row in db.execute("""
-        SELECT id,name,alt,rights,provenance,licence,width,height,length(photo) AS bytes,uploader,created
-        FROM cms_media ORDER BY id DESC""")
+        SELECT id,name,alt,rights,provenance,licence,width,height,coalesce(length(data),length(photo)) AS bytes,uploader,created,
+        CASE WHEN media IS NULL THEN 'image' ELSE 'video' END AS kind
+        FROM cms_media LEFT JOIN cms_clips ON media=id ORDER BY id DESC""")
     }
     for row in db.execute("SELECT * FROM cms_usage ORDER BY version DESC"):
         media[row["media"]]["usage"].append(dict(row))
     history = [
-        dict(row) | {"pages": json.loads(row["pages"])}
+        dict(row)
+        | {"pages": json.loads(row["pages"]), "templates": json.loads(row["templates"])}
         for row in db.execute("""
             SELECT id,action,source,editor,created,
+            (SELECT json_group_array(key) FROM json_each(document,'$.templates') WHERE key LIKE 'product:%') AS templates,
             (SELECT json_group_object(json_extract(value,'$.id'),json_extract(value,'$.title'))
              FROM json_each(document,'$.pages')) AS pages
             FROM cms_versions ORDER BY id DESC""")
@@ -129,6 +179,16 @@ def dashboard(db, demo):
     return state | {
         "document": read(db, state["draft"]),
         "history": history,
+        "workspace": workspace,
+        "recovery": {"draft": backup["draft"], "data": backup["document"]}
+        if backup
+        else None,
+        "schedules": [
+            dict(row)
+            for row in db.execute(
+                "SELECT * FROM cms_schedule ORDER BY status='Pending' DESC,due DESC,id DESC LIMIT 100"
+            )
+        ],
         "media": list(media.values()),
         "defaults": original() if demo else content.starter(),
         "starter": content.starter(),
@@ -197,7 +257,13 @@ def change_media(db, data, actor, upload, demo):
         "replace": ("id", "confirm", "photo"),
         "metadata": ("id",),
     }
-    keys(data, ("action", "revision", *fields, *parameters[action]))
+    extra = ("video",) if "video" in data and action in ("upload", "replace") else ()
+    keys(data, ("action", "revision", *fields, *parameters[action], *extra))
+    if extra:
+        check(
+            data["video"] is True and upload and len(upload) == 5,
+            "Invalid video upload.",
+        )
     plain(data["name"], 160, True)
     plain(data["alt"], 240)
     check(
@@ -211,7 +277,11 @@ def change_media(db, data, actor, upload, demo):
         ident = number(data["id"])
         check(data["confirm"] is True, "Confirm replacement.")
         check(
-            db.execute("SELECT 1 FROM cms_media WHERE id=?", (ident,)).fetchone(),
+            db.execute(
+                """SELECT 1 FROM cms_media WHERE id=?
+                        AND EXISTS (SELECT 1 FROM cms_clips WHERE media=id)=?""",
+                (ident, bool(extra)),
+            ).fetchone(),
             "Image not found.",
             404,
         )
@@ -224,12 +294,15 @@ def change_media(db, data, actor, upload, demo):
         )
     if action in ("upload", "replace"):
         check(upload, "Upload a valid image.")
-        return db.execute(
+        media = db.execute(
             """INSERT INTO cms_media
             (name,alt,rights,provenance,licence,width,height,photo,thumb,uploader)
             VALUES (?,?,?,?,?,?,?,?,?,?)""",
-            (*metadata, *upload, actor),
+            (*metadata, *upload[:4], actor),
         ).lastrowid
+        if extra:
+            db.execute("INSERT INTO cms_clips VALUES (?,?)", (media, upload[4]))
+        return media
     ident = number(data["id"])
     check(
         data["rights"] in ("owned", "licensed")
@@ -261,6 +334,72 @@ def change(db, data, actor, demo, upload=None, session=""):
     action = data.get("action")
     if action in ("upload", "replace", "metadata", "delete"):
         target = change_media(db, data, actor, upload, demo)
+    elif action == "cancelSchedule":
+        keys(data, ("action", "revision", "id", "confirm"))
+        target = number(data["id"])
+        check(
+            data["confirm"] is True
+            and db.execute(
+                "UPDATE cms_schedule SET status='Cancelled',detail=? WHERE id=? AND status='Pending'",
+                ("Cancelled by " + actor, target),
+            ).rowcount,
+            "No pending publication to cancel.",
+            409,
+        )
+    elif action == "schedule":
+        keys(
+            data,
+            (
+                "action",
+                "revision",
+                "version",
+                "page",
+                "due",
+                "confirm",
+                "clearance",
+                "token",
+            ),
+        )
+        ident = number(data["version"])
+        now = int(time.time())
+        due = number(data["due"], now + 1, now + 366 * 86400)
+        page = data["page"]
+        plain(page, 64)
+        plain(data["token"], 100, True)
+        check(
+            data["confirm"] is True and data["clearance"] is True,
+            "Confirm rights and publication.",
+            403,
+        )
+        check(
+            session
+            and ident == state["draft"]
+            and db.execute(
+                "DELETE FROM cms_reviews WHERE session_hash=? AND token_hash=? AND revision=? AND version=? AND expires>?",
+                (
+                    session,
+                    schedule_hash(data["token"], page),
+                    state["revision"],
+                    ident,
+                    now,
+                ),
+            ).rowcount,
+            "Review the selected release again.",
+            409,
+        )
+        scheduled_document(db, ident, page, demo)
+        check(
+            not db.execute(
+                "SELECT 1 FROM cms_schedule WHERE status='Pending' AND (page=? OR page='' OR ?='')",
+                (page, page),
+            ).fetchone(),
+            "Cancel the overlapping publication first.",
+            409,
+        )
+        target = db.execute(
+            "INSERT INTO cms_schedule(source,baseline,page,due,actor,status) VALUES(?,?,?,?,?,'Pending')",
+            (ident, state["applied"], page, due, actor),
+        ).lastrowid
     elif action == "publish":
         keys(data, ("action", "revision", "version", "token", "confirm", "clearance"))
         check(
@@ -275,7 +414,7 @@ def change(db, data, actor, demo, upload=None, session=""):
                 "DELETE FROM cms_reviews WHERE session_hash=? AND token_hash=? AND revision=? AND version=? AND expires>?",
                 (
                     session,
-                    digest(data["token"]),
+                    review_hash(data["token"]),
                     state["revision"],
                     number(data["version"]),
                     int(time.time()),
@@ -317,6 +456,11 @@ def change(db, data, actor, demo, upload=None, session=""):
         db.execute(
             "UPDATE cms_state SET draft=?,applied=? WHERE id=1",
             (target, target if action == "apply" else state["applied"]),
+        )
+    if action in ("save", "restore", "apply", "publish", "reset"):
+        db.execute(
+            "DELETE FROM cms_recovery WHERE workspace=?",
+            (digest("editor recovery " + session),),
         )
     db.execute("UPDATE cms_state SET revision=revision+1 WHERE id=1")
     return str(target)
@@ -387,6 +531,15 @@ def eligible(db, doc, demo):
                 "Supply the policy text and record merchant approval before publishing.",
                 409,
             )
+    for key in doc["templates"]:
+        if key.startswith("product:"):
+            check(
+                db.execute(
+                    "SELECT 1 FROM storefront_products WHERE id=?", (key[8:],)
+                ).fetchone(),
+                "A product layout needs an active product. Reset unused layouts.",
+                409,
+            )
     links = set(menu_links(doc["header"]["items"]))
     footer = doc["footer"]
     if footer["showMenus"]:
@@ -403,6 +556,12 @@ def eligible(db, doc, demo):
         for s in items:
             if not s["visible"]:
                 continue
+            if s["kind"] == "video":
+                check(
+                    s["clip"] or s["embed"],
+                    "Choose a video or hide the empty video section.",
+                    409,
+                )
             check(demo or not s.get("bundled"), "Replace the sample banner image.", 409)
             for b in s["blocks"]:
                 if not b["visible"]:
@@ -490,28 +649,46 @@ def differences(left, right, path=""):
 
 
 def inspect_version(db, data, demo, session):
-    prepare = data["action"] == "prepare"
+    scheduling = data["action"] == "prepareSchedule"
+    prepare = data["action"] == "prepare" or scheduling
     keys(
         data,
-        ("action", "revision", "version") if prepare else ("action", "base", "version"),
+        ("action", "revision", "version", "page")
+        if scheduling
+        else ("action", "revision", "version")
+        if prepare
+        else ("action", "base", "version"),
     )
     state = db.execute("SELECT * FROM cms_state").fetchone()
     ident = number(data["version"])
     result: dict = {}
     if prepare:
-        check(session and not demo, "Production administrator session required.", 403)
+        check(
+            session and (scheduling or not demo),
+            "Production administrator session required.",
+            403,
+        )
         check(
             number(data["revision"]) == state["revision"],
             "Reload the editor before review.",
             409,
         )
-        doc, label = candidate(db, state, ident)
         token = secrets.token_urlsafe()
+        if scheduling:
+            check(ident == state["draft"], "Save the latest draft first.", 409)
+            plain(data["page"], 64)
+            doc = scheduled_document(db, ident, data["page"], demo)
+            label = "Schedule"
+            token_hash = schedule_hash(token, data["page"])
+            result["page"] = data["page"]
+        else:
+            doc, label = candidate(db, state, ident)
+            token_hash = review_hash(token)
         now = int(time.time())
         db.execute("DELETE FROM cms_reviews WHERE expires<=?", (now,))
         db.execute(
             "INSERT OR REPLACE INTO cms_reviews VALUES(?,?,?,?,?)",
-            (session, digest(token), state["revision"], ident, now + 900),
+            (session, token_hash, state["revision"], ident, now + 900),
         )
         result.update(token=token, label=label)
         before = applied(db, demo)
@@ -519,3 +696,103 @@ def inspect_version(db, data, demo, session):
         doc = read(db, ident)
         before = read(db, data["base"])
     return doc, result | {"changes": list(differences(before, doc))}
+
+
+def review_hash(token):
+    return digest(json.dumps(["publish", token]))
+
+
+def schedule_hash(token, page):
+    # Separate review scopes. A page token must never authorize an immediate release.
+    return digest(json.dumps(["schedule", token, page]))
+
+
+def scheduled_document(db, ident, page, demo):
+    doc = read(db, ident)
+    if page:
+        selected = next((p for p in doc["pages"] if p["id"] == page), None)
+        check(
+            selected and selected["status"] != "archived", "Select an active page.", 409
+        )
+        assert selected is not None
+        selected["status"] = "published"
+        doc = applied(db, demo)
+        for index, existing in enumerate(doc["pages"]):
+            if existing["id"] == page:
+                doc["pages"][index] = selected
+                break
+        else:
+            doc["pages"].append(selected)
+    review(db, doc, applying=demo, publishing=not demo)
+    eligible(db, doc, demo)
+    return doc
+
+
+def run_due(db, demo, now):
+    """Claim one due release under the same lock as cancellation and manual publish."""
+    if not db.execute(
+        "SELECT 1 FROM cms_schedule WHERE status='Pending' AND due<=?", (now,)
+    ).fetchone():
+        return False
+    db.execute("BEGIN IMMEDIATE")
+    job = db.execute(
+        "SELECT * FROM cms_schedule WHERE status='Pending' AND due<=? ORDER BY due,id LIMIT 1",
+        (now,),
+    ).fetchone()
+    if not job:
+        return False
+    state = db.execute("SELECT * FROM cms_state").fetchone()
+    scope = job["page"]
+    try:
+        check(
+            db.execute(
+                """SELECT 1 FROM users WHERE email=? AND role='admin' AND hash IS NOT NULL
+                    AND NOT EXISTS (SELECT 1 FROM employees WHERE user_id=users.id AND active=0)""",
+                (job["actor"],),
+            ).fetchone(),
+            "The scheduling administrator is no longer active.",
+            409,
+        )
+        if state["applied"] != job["baseline"]:
+            check(
+                scope
+                and pages(read(db, job["baseline"])).get(scope)
+                == pages(applied(db, demo)).get(scope),
+                "The live content changed. Review and schedule again.",
+                409,
+            )
+        doc = scheduled_document(db, job["source"], scope, demo)
+    except content.Invalid as exc:
+        status, result, detail = "Blocked", None, str(exc)
+    else:
+        reserve(db, doc)
+        result = version(
+            db, doc, "Applied" if demo else "Published", job["actor"], job["source"]
+        )
+        draft = state["draft"]
+        if draft == job["source"]:
+            if not scope:
+                draft = result
+            else:
+                # Preserve unrelated unpublished edits in the working copy.
+                working = read(db, draft)
+                for item in working["pages"]:
+                    if item["id"] == scope:
+                        item["status"] = "published"
+                draft = (
+                    result
+                    if working == doc
+                    else version(db, working, "Draft", job["actor"], draft)
+                )
+        db.execute("UPDATE cms_state SET applied=?,draft=?", (result, draft))
+        status, detail = "Published", ""
+    db.execute(
+        "UPDATE cms_schedule SET status=?,result=?,detail=? WHERE id=?",
+        (status, result, detail, job["id"]),
+    )
+    db.execute("UPDATE cms_state SET revision=revision+1")
+    db.execute(
+        "INSERT INTO admin_audit(actor,action,target) VALUES(?,?,?)",
+        (job["actor"], "CMS scheduled " + status, str(job["id"])),
+    )
+    return True

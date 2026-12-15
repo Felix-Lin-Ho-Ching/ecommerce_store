@@ -450,9 +450,16 @@ class StoreChecks(StorefrontFixture):
                 db.execute("SELECT count(*) FROM documents").fetchone()[0], 1
             )
             db.execute("UPDATE instance_mode SET mode='live'")
+            db.execute("INSERT INTO cms_recovery VALUES ('test',1,'{}',1)")
+            db.execute("""INSERT INTO cms_schedule(source,baseline,page,due,actor,status)
+                       VALUES (1,1,'',1,'admin@example.test','Pending')""")
         restored = self.directory / "isolated-recovery.sqlite3"
         ops.copy_database(backup, restored, "live", True)
         with closing(sqlite3.connect(restored)) as db:
+            self.assertIsNone(db.execute("SELECT * FROM cms_recovery").fetchone())
+            self.assertEqual(
+                db.execute("SELECT status FROM cms_schedule").fetchone()[0], "Cancelled"
+            )
             self.assertEqual(
                 db.execute("SELECT count(*) FROM sessions").fetchone()[0], 0
             )

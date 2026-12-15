@@ -33,6 +33,7 @@ def main():
         "cms/__init__.py",
         "cms/content.py",
         "cms/render.py",
+        "cms/video.py",
         "cms/schema.sql",
         "templates/home/banner.html",
         "templates/home/perks.html",

@@ -53,3 +53,30 @@ CREATE TABLE IF NOT EXISTS cms_reviews (
 CREATE VIEW IF NOT EXISTS storefront_products AS
 SELECT * FROM products WHERE active=1 AND
     ((SELECT mode FROM instance_mode WHERE id=1)='demo' OR image LIKE '/product-photos/%');
+
+-- Keep thumbnails and licensing data in the existing versioned media library.
+CREATE TABLE IF NOT EXISTS cms_clips (
+    media INTEGER PRIMARY KEY REFERENCES cms_media(id) ON DELETE CASCADE,
+    data BLOB NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS cms_schedule (
+    id INTEGER PRIMARY KEY,
+    source INTEGER NOT NULL REFERENCES cms_versions(id),
+    baseline INTEGER NOT NULL REFERENCES cms_versions(id),
+    page TEXT NOT NULL,
+    due INTEGER NOT NULL,
+    actor TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('Pending','Cancelled','Published','Blocked')),
+    result INTEGER REFERENCES cms_versions(id),
+    detail TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS cms_schedule_due ON cms_schedule(status,due);
+
+-- A private crash-recovery copy is independent of version history.
+CREATE TABLE IF NOT EXISTS cms_recovery (
+    workspace TEXT PRIMARY KEY,
+    draft INTEGER NOT NULL,
+    document TEXT NOT NULL CHECK(json_valid(document)),
+    expires INTEGER NOT NULL
+);

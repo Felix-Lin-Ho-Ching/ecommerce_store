@@ -299,6 +299,8 @@ class PublicationChecks(StorefrontFixture):
                 0, content.section("rich") | {"description": "A new collection"}
             )
         for section in self.doc["sections"]:
+            if section["kind"] == "video":
+                section["embed"] = "https://vimeo.com/123456789"
             if section["kind"] == "featured":
                 section["blocks"][0]["link"] = "/products/paper"
             if section["kind"] == "collections":
@@ -468,3 +470,83 @@ class PublicationChecks(StorefrontFixture):
         self.assertNotIn("Read the journal", html)
         self.assertNotIn("https://pages.example/studio", html)
         self.assertIn("/pages/warranty", html)
+
+    def schedule(self, page="", wrong_scope=False):
+        import time
+
+        ident = self.state["draft"]
+        release = self.post("prepareSchedule", version=ident, page=page)
+        due = int(time.time()) + 3600
+        args = {
+            "version": ident,
+            "token": release["token"],
+            "confirm": True,
+            "clearance": True,
+        }
+        if wrong_scope:
+            self.post("schedule", 409, **args, page="", due=due)
+            self.post("publish", 409, **args)
+        self.post("schedule", **args, page=page, due=due)
+        return due
+
+    def test_schedule_page_only_survives_restart_and_protects_later_edits(self):
+        import cms
+
+        promo = self.page("custom", "Seasonal release")
+        promo.update(slug="seasonal", status="draft")
+        self.doc["brand"]["name"] = "Private brand"
+        self.save()
+        due = self.schedule(promo["id"], True)
+        self.html("/pages/seasonal", 404)
+        self.restart()
+        promo["title"] = "Later draft"
+        self.save()
+        with self.db:
+            self.assertFalse(cms.run_due(self.db, False, due - 1))
+            self.assertTrue(cms.run_due(self.db, False, due))
+        self.assertFalse(cms.run_due(self.db, False, due + 1))
+        self.assertIn("Seasonal release", self.html("/pages/seasonal"))
+        self.assertNotIn("Private brand", self.html())
+        self.assertEqual(self.get()["document"], self.doc)
+        self.assertEqual(self.get()["schedules"][0]["status"], "Published")
+
+    def test_schedule_cancellation_conflicts_and_rights_recheck(self):
+        import cms
+
+        self.doc["brand"]["name"] = "Autumn"
+        self.save()
+        due = self.schedule()
+        self.post("cancelSchedule", id=self.state["target"], confirm=True)
+        self.assertFalse(cms.run_due(self.db, False, due))
+        self.schedule()
+        self.doc["brand"]["name"] = "New collection"
+        self.save()
+        self.publish()
+        with self.db:
+            self.assertTrue(cms.run_due(self.db, False, due + 60))
+        self.assertIn("New collection", self.html())
+        self.state = self.get()
+        self.assertEqual(self.state["schedules"][0]["status"], "Blocked")
+        self.post("upload", photo=fixture(), **(META | {"rights": "owned"}))
+        media = self.state["target"]
+        self.doc["brand"]["logo"] = {"id": media, "alt": "Logo"}
+        self.save()
+        due = self.schedule()
+        self.post("metadata", id=media, **(META | {"rights": "unverified"}))
+        with self.db:
+            self.assertTrue(cms.run_due(self.db, False, due))
+        self.assertNotIn("/cms-media/", self.html())
+        self.assertTrue(
+            any("licence" in job["detail"] for job in self.get()["schedules"])
+        )
+
+    def test_schedule_entire_saved_site(self):
+        import cms
+
+        self.doc["brand"]["name"] = "First release"
+        self.save()
+        due = self.schedule()
+        with self.db:
+            self.assertTrue(cms.run_due(self.db, False, due))
+        self.assertIn("First release", self.html())
+        self.assertEqual(self.get()["draft"], self.get()["applied"])

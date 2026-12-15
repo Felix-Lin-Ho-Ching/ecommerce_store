@@ -1,4 +1,7 @@
 import { expect, test } from '@playwright/test';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { createInterface } from 'node:readline';
 import AxeBuilder from '@axe-core/playwright';
 
 // Original geometric landscape drawn for this isolated fixture. No downloaded artwork.
@@ -387,4 +390,265 @@ test('admin composes, previews, saves, applies and restores a local design', asy
     }
   }
   expect(problems).toEqual([]);
+});
+
+test('US merchant recovers edits, shares video and notices, customizes shopping and schedules a promotion', async ({
+  browser,
+}) => {
+  test.setTimeout(90000);
+  const child = spawn('python', ['-u', '-m', 'checks.commerce_demo', '--us'], {
+    stdio: ['pipe', 'pipe', 'inherit'],
+  });
+  const done = once(child, 'exit');
+  const lines = createInterface({ input: child.stdout })[
+    Symbol.asyncIterator
+  ]();
+  const baseURL = (await lines.next()).value;
+  const staffContext = await browser.newContext({
+    baseURL,
+    viewport: { width: 1520, height: 1020 },
+  });
+  const admin = await staffContext.newPage();
+  const visitor = await browser.newPage({
+    baseURL,
+    viewport: { width: 390, height: 844 },
+  });
+  const errors = [];
+  for (const p of [admin, visitor]) {
+    p.on('pageerror', (e) => errors.push(e.message));
+    p.setDefaultTimeout(7000);
+  }
+  const external = [];
+  visitor.on('console', (msg) => {
+    if (msg.type() === 'error') errors.push(msg.text());
+  });
+  await visitor.context().route(/^https:\/\//, (route) => {
+    external.push(route.request().url());
+    return route.fulfill({
+      contentType: 'text/html',
+      body: 'Offline provider test',
+    });
+  });
+  admin.on('dialog', (dialog) => dialog.accept());
+  const cms = admin.locator('.cms');
+  const button = (name, root = cms) =>
+    root.getByRole('button', { name, exact: true });
+  const click = (name, root) => button(name, root).click();
+  const field = (name, root = cms) => root.getByLabel(name, { exact: true });
+  const select = (name, value) =>
+    cms.getByRole('combobox', { name, exact: true }).selectOption(value);
+  const preview = admin.frameLocator('iframe');
+  try {
+    await admin.goto('/admin?section=editor');
+    await field('Email', admin).fill('dispatch@foamfield.test');
+    await field('Password', admin).fill('demo-dispatch');
+    await click('Sign in', admin);
+    await click('Banners');
+    await click('Upload desktop mp4');
+    const modal = admin.getByRole('dialog');
+    const buffer = Buffer.from(
+      execFileSync('python', ['-m', 'checks.video_fixture'], {
+        encoding: 'utf8',
+      }),
+      'base64'
+    );
+    await modal
+      .locator('[type=file]')
+      .setInputFiles({ name: 'dawn.mp4', mimeType: 'video/mp4', buffer });
+    await select('Rights status', 'demo');
+    await field('Source or creator').fill('Generated');
+    await field('Licence or permission record').fill('Local only');
+    await click('Add to library');
+    await expect(modal).toHaveCount(0);
+    await select('Mobile MP4', '1');
+    await field('Heading').fill('Summer at dawn');
+    await click('Undo');
+    await expect(field('Heading')).not.toHaveValue('Summer at dawn');
+    await click('Redo');
+    await admin.reload();
+    await expect(field('Heading')).toHaveValue('Summer at dawn');
+    await expect(preview.locator('.hero-video')).toHaveAttribute(
+      'data-mobile',
+      '/cms-media/1.mp4'
+    );
+    await expect(cms.locator('.cms-recovery')).toHaveText(
+      'Backed up for this session'
+    );
+    const reopened = await admin.context().newPage();
+    await reopened.goto(baseURL + '/admin?section=editor');
+    await expect(field('Heading', reopened)).toHaveValue('Summer at dawn');
+    await reopened.close();
+    await click('Homepage');
+    await select('Section type', 'video');
+    await click('Add section');
+    await field('YouTube or Vimeo URL').fill(
+      'https://www.youtube.com/watch?v=abcdefghijk'
+    );
+    await select('Section type', 'video');
+    await click('Add section');
+    await field('YouTube or Vimeo URL').fill('https://vimeo.com/123456789');
+    await select('Section type', 'rich');
+    await click('Add section');
+    await field('Heading').fill('Summer notice');
+    await field('Shared section name').fill('Seasonal banner');
+    await click('Make reusable');
+    await click('Page Templates');
+    await select('Template', 'product');
+    const product = await cms.locator('#product-layout').inputValue();
+    await click('Create product layout');
+    await select('Content layout', 'reverse');
+    await click('Add linked section');
+    await field('Heading').fill('Summer rewards');
+    await select('Template', 'checkout');
+    await field('Template heading').fill('Secure checkout');
+    await select('Content layout', 'stacked');
+    await click('Add linked section');
+    await select('Template', 'account');
+    await field('Template heading').fill('My membership');
+    await click('Add linked section');
+    await click('Unlink this placement');
+    await field('Heading').fill('Account benefits');
+    await click('Save draft');
+    await expect(button('Apply to demo')).toBeEnabled();
+    await click('Apply to demo');
+    await expect(cms.locator('.cms-state')).toContainText('Applied');
+    await visitor.goto('/');
+    await expect(visitor.locator('.hero h1')).toContainText('Summer at dawn');
+    await expect(visitor.locator('main')).toContainText('Summer rewards');
+    await expect(visitor.locator('main')).not.toContainText('Account benefits');
+    await expect(visitor.locator('iframe')).toHaveCount(0);
+    expect(external).toEqual([]);
+    const hero = visitor.locator('.hero-video');
+    await expect
+      .poll(() =>
+        hero.evaluate(
+          (v) => v.muted && v.loop && !v.paused && v.currentTime > 0
+        )
+      )
+      .toBeTruthy();
+    await click('Pause background video', visitor);
+    await expect(hero).toHaveJSProperty('paused', true);
+    await click('Load video from YouTube', visitor);
+    await expect(visitor.locator('.store-player iframe')).toHaveAttribute(
+      'src',
+      'https://www.youtube-nocookie.com/embed/abcdefghijk'
+    );
+    await expect
+      .poll(() => external)
+      .toEqual(['https://www.youtube-nocookie.com/embed/abcdefghijk']);
+    await click('Load video from Vimeo', visitor);
+    await expect
+      .poll(() => external[1])
+      .toBe('https://player.vimeo.com/video/123456789?dnt=1');
+    await visitor.emulateMedia({ reducedMotion: 'reduce' });
+    await visitor.reload();
+    await expect(hero).toHaveJSProperty('paused', true);
+    await click('Account', visitor);
+    await expect(visitor).toHaveURL(/\/account$/);
+    await expect(visitor.locator('#commerce h1')).toHaveText('My membership');
+    await expect(visitor.locator('main')).toContainText('Account benefits');
+    await expect(field('Password', visitor.locator('#commerce'))).toBeVisible();
+    const email = 'membership@synthetic.test';
+    const password = 'New test account 74';
+    const panel = visitor.getByRole('dialog');
+    await click('Register by email', visitor);
+    await field('Email', panel).fill(email);
+    await click('Send link', panel);
+    await expect(panel).toContainText('Check your email');
+    child.stdin.write(email + '\n');
+    await visitor.goto(baseURL + (await lines.next()).value);
+    await panel.locator('[name=password]').fill(password);
+    await click('Confirm email and password', panel);
+    await expect(button('Sign in', panel)).toBeVisible();
+    await visitor.goto('/account');
+    await field('Email', visitor.locator('#commerce')).fill(email);
+    await field('Password', visitor.locator('#commerce')).fill(password);
+    await click('Sign in', visitor.locator('#commerce'));
+    await click('Profile & privacy', visitor.locator('#commerce'));
+    await expect(visitor.locator('#commerce')).toContainText(
+      'Delivery addresses'
+    );
+    await click('Back to orders', visitor);
+    await expect(visitor.locator('#commerce')).toContainText(email);
+    await click('Sign out', visitor);
+    await expect(button('Sign in', visitor.locator('#commerce'))).toBeVisible();
+    await visitor.goto('/products/' + product);
+    await expect(visitor.locator('.shop-page')).toHaveAttribute(
+      'data-arrangement',
+      'reverse'
+    );
+    await expect(visitor.locator('main')).toContainText('Summer rewards');
+    await click('Add to cart', visitor.locator('#commerce'));
+    await expect(visitor.locator('#commerce output')).toHaveText(
+      'Added to your cart.'
+    );
+    await visitor.goto('/checkout');
+    await expect(visitor.locator('#commerce h1')).toHaveText('Secure checkout');
+    await expect(visitor.locator('#commerce [name=name]')).toBeVisible();
+    await expect(visitor.locator('main')).toContainText('Summer rewards');
+    await click('Pages', cms.locator('nav'));
+    await click('Create page');
+    await field('Page title').fill('Holiday weekend');
+    await field('URL slug').fill('holiday-weekend');
+    await click('Save draft');
+    await click('Schedule this page');
+    await expect(preview.locator('main')).toContainText('Holiday weekend');
+    await cms.locator('#rights-checked').check();
+    const local = await admin.evaluate(() => {
+      const now = new Date();
+      return new Date(now.getTime() + 3600000 - now.getTimezoneOffset() * 60000)
+        .toISOString()
+        .slice(0, 16);
+    });
+    await cms.locator('#publish-time').fill(local);
+    await click('Confirm schedule');
+    await expect(cms.locator('main, .cms-controls').first()).toContainText(
+      'Pending'
+    );
+    expect((await visitor.request.get('/pages/holiday-weekend')).status()).toBe(
+      404
+    );
+    await click('Cancel schedule');
+    await expect(cms.locator('.cms-controls')).toContainText('Cancelled');
+
+    // Run the real background worker on its normal clock, without waiting for
+    // the next whole minute offered by the merchant date/time control.
+    const endpoint = baseURL + '/api/cms';
+    const draft = await (await admin.request.get(endpoint)).json();
+    const release = {
+      revision: draft.revision,
+      version: draft.draft,
+      page: draft.document.pages[0].id,
+    };
+    const prepared = await admin.request.post(endpoint, {
+      data: { action: 'prepareSchedule', ...release },
+    });
+    expect(prepared.ok()).toBeTruthy();
+    const scheduled = await admin.request.post(endpoint, {
+      data: {
+        ...release,
+        action: 'schedule',
+        confirm: true,
+        clearance: true,
+        token: (await prepared.json()).token,
+        due: Math.floor(Date.now() / 1000) + 3,
+      },
+    });
+    expect(scheduled.ok()).toBeTruthy();
+    await expect
+      .poll(
+        async () =>
+          (await visitor.request.get('/pages/holiday-weekend')).status(),
+        { timeout: 15000, intervals: [1000] }
+      )
+      .toBe(200);
+    await visitor.goto('/pages/holiday-weekend');
+    await expect(visitor.locator('main h1')).toHaveText('Holiday weekend');
+    await click('Refresh schedule');
+    await expect(cms.locator('.cms-controls')).toContainText('Published');
+    expect(errors).toEqual([]);
+  } finally {
+    child.stdin.end();
+    await Promise.all([visitor.close(), staffContext.close(), done]);
+  }
 });

@@ -822,11 +822,13 @@ class Handler(BaseHTTPRequestHandler):
         # The stdlib's request-derived error messages can reflect sensitive input.
         super().send_error(code)
 
-    def send(self, status, payload, content_type='application/json', *, no_store=False, nonce=None):
+    def send(self, status, payload, content_type='application/json', *, no_store=False, nonce=None, extra_headers=None):
         body = json.dumps(payload).encode() if content_type == 'application/json' else payload
         self.send_response(status)
         self.send_header('Content-Type', content_type)
         self.send_header('Content-Length', str(len(body)))
+        for key, value in (extra_headers or {}).items():
+            self.send_header(key, value)
         self.send_header('Referrer-Policy', 'no-referrer')
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('X-Frame-Options', 'DENY')
@@ -836,6 +838,7 @@ class Handler(BaseHTTPRequestHandler):
         is_html = content_type.startswith('text/html')
         if is_html:
             self.send_header('Content-Security-Policy', "default-src 'self'; base-uri 'none'; object-src 'none'; "
+                             "frame-src 'self' https://www.youtube-nocookie.com https://player.vimeo.com; "
                              f"frame-ancestors 'none'; form-action 'self'; style-src 'self' 'nonce-{nonce}'")
         if no_store or content_type == 'application/json' or is_html:
             self.send_header('Cache-Control', 'no-store')
@@ -892,6 +895,16 @@ class Handler(BaseHTTPRequestHandler):
                 self.send(200, pdf, 'application/pdf', no_store=True)
                 return
             if self.command == 'GET' and url.path.startswith('/cms-media/'):
+                clip = re.fullmatch(r'/cms-media/([1-9][0-9]{0,15})\.mp4', url.path)
+                if clip:
+                    with closing(connect()) as db, db:
+                        db.execute('BEGIN')
+                        user = self.user(db)
+                        ident = int(clip[1])
+                        require((user and user['role']=='admin') or cms.in_use(db, ident, DEMO), 'Video not found.',404)
+                        status, data, headers = cms.video.read_range(db, ident, self.headers.get('Range'))
+                    self.send(status, data, 'video/mp4', no_store=True, extra_headers=headers)
+                    return
                 media = re.fullmatch(r'/cms-media/([1-9][0-9]{0,15})(-thumb)?\.webp', url.path)
                 if not media:
                     raise Failure('Image not found.', 404)
@@ -932,7 +945,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if self.command == 'GET' and not url.path.startswith('/api/'):
                 filename = {'/': 'index.html', '/admin': 'admin.html'}.get(url.path, url.path.removeprefix('/'))
-                if url.path in ('/collections', '/cart', '/checkout', '/confirmation', '/tracking') or re.fullmatch(r'/products/[a-z0-9-]+', url.path):
+                if url.path in ('/collections', '/cart', '/checkout', '/account', '/confirmation', '/tracking') or re.fullmatch(r'/products/[a-z0-9-]+', url.path):
                     filename = 'shop.html'
                 if re.fullmatch(r'/pages/[a-z0-9-]{1,80}',url.path):
                     nonce=secrets.token_urlsafe(24)
@@ -992,7 +1005,7 @@ class Handler(BaseHTTPRequestHandler):
             db.execute('PRAGMA foreign_keys=ON')
             if self.command == 'GET':
                 db.execute('BEGIN')
-                return cms.dashboard(db, DEMO)
+                return cms.dashboard(db, DEMO, self.session_id())
             origin = self.headers.get('Origin')
             expected = BASE or 'http://' + self.headers.get('Host', '')
             require(self.headers.get('Sec-Fetch-Site', 'same-origin') == 'same-origin'
@@ -1082,6 +1095,8 @@ class Handler(BaseHTTPRequestHandler):
         if route in ('/api/manage-catalog', '/api/manage-gallery'):
             require(user and user['role'] == 'admin', 'Dispatcher sign-in required.', 403)
         max_length = ((MAX_PHOTO + 2) // 3) * 4 + 16384 if route in ('/api/manage-catalog', '/api/manage-gallery', '/api/cms') else 262144
+        if route == '/api/cms' and self.headers.get('X-CMS-Video') == '1':
+            max_length = ((cms.video.MAX_CLIP + 2) // 3) * 4 + 16384
         require(0 < length <= max_length, 'Invalid request size.', 413)
         raw = self.rfile.read(length)
         if route == '/api/stripe/webhook':
@@ -1127,20 +1142,27 @@ class Handler(BaseHTTPRequestHandler):
                 return {'html': render_public_html(PUBLIC / 'index.html', 'preview', document,view=data.get('view','home')).decode()}
             upload = None
             if action in ('upload', 'replace'):
-                upload = cms.thumbnail(product_photo(data.get('photo'), transparent=True))
+                if data.get('video') is True:
+                    poster, video = cms.video.ingest(data.get('photo'))
+                    upload = (*cms.thumbnail(poster), video)
+                else:
+                    upload = cms.thumbnail(product_photo(data.get('photo'), transparent=True))
             db.execute('BEGIN IMMEDIATE')
             current = self.user(db)
             require(current and current['role'] == 'admin', 'Administrator sign-in required.', 403)
-            if action in ('prepare','compare'):
+            if action == 'autosave':
+                return cms.recovery(db, self.session_id(), data)
+            if action in ('prepare','prepareSchedule','compare'):
                 document,result=cms.inspect_version(db,data,DEMO,self.session_id())
-                if action=='prepare':
-                    result['html']=render_public_html(PUBLIC/'index.html','preview',document).decode()
+                if action!='compare':
+                    view = 'page:' + result['page'] if result.get('page') else 'home'
+                    result['html']=render_public_html(PUBLIC/'index.html','preview',document,view=view).decode()
                     audit(db,current,'CMS prepare',str(data['version']))
                 return result
             target = cms.change(db, data, current['email'], DEMO, upload,self.session_id())
             reference = f"{data['id']} -> {target}" if action == 'replace' else target
             audit(db, current, 'CMS ' + action, reference)
-            return cms.dashboard(db, DEMO) | {'target': int(target)}
+            return cms.dashboard(db, DEMO, self.session_id()) | {'target': int(target)}
         if route == '/api/mcf':
             db.execute('BEGIN IMMEDIATE')
             current = self.user(db)
@@ -1170,6 +1192,7 @@ class Handler(BaseHTTPRequestHandler):
             self.cookie = self.session_cookie(sid, SESSION_TTL)
             return {'role': row['role']}
         if route == '/api/logout':
+            db.execute("DELETE FROM cms_recovery WHERE workspace=?", (cms.digest("editor recovery " + self.session_id()),))
             db.execute('DELETE FROM sessions WHERE id=?', (self.session_id(),))
             self.cookie = self.session_cookie('', 0)
             return {'ok': True}
@@ -1314,7 +1337,13 @@ def render_public_html(file, nonce='', preview=None, path='/', *, snapshot=None,
             if DEMO:
                 doc=cms.content.starter()
         if view is None:
-            view='home' if file.name!='shop.html' else ('product' if path.startswith('/products/') else {'/collections':'collection','/cart':'cart'}.get(path,'checkout'))
+            view = 'home'
+            if file.name == 'shop.html':
+                if path.startswith('/products/'):
+                    key = 'product:' + path[10:]
+                    view = key if key in doc['templates'] else 'product'
+                else:
+                    view = {'/collections':'collection','/cart':'cart','/account':'account','/checkout':'checkout'}.get(path,'status')
         html=storefront(html,doc,nonce,preview is not None,view,DEMO)
         if preview is None and file.name!='admin.html':
             html=store.marketing.metadata(db,html,path,SITE_URL,page,doc)
@@ -1332,6 +1361,7 @@ class StorefrontServer(ThreadingHTTPServer):
         stop = Event()
         workers = []
         if not RESTORED_DEMO:
+            workers.append(Thread(target=self.run_publications, args=(stop,)))
             workers.append(Thread(target=store.mail.run, args=(connect, DEMO, SITE_URL, stop)))
         if DEMO:
             workers.append(Thread(target=self.run_demo_cleanup, args=(stop,)))
@@ -1347,6 +1377,17 @@ class StorefrontServer(ThreadingHTTPServer):
             stop.set()
             for worker in workers:
                 worker.join()
+
+    def run_publications(self, stop):
+        while not stop.is_set():
+            try:
+                with closing(connect()) as db, db:
+                    db.execute("PRAGMA foreign_keys=ON")
+                    if cms.run_due(db, DEMO, int(time.time())):
+                        continue
+            except Exception:  # noqa: BLE001 - retry after transient database errors
+                LOGGER.error("Scheduled CMS publication failed. Retrying.")
+            stop.wait(5)
 
     def run_demo_cleanup(self, stop):
         while not stop.wait(CLEANUP_INTERVAL):

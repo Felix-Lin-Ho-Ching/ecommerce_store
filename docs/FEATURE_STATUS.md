@@ -11,6 +11,18 @@ Reviewed on 14 December 2026 for `dev/frontend-maintenance`. The [demo acceptanc
 - [Browser rebrand](../checks/publishing.spec.mjs) starts with a legacy draft and creates Paper Arc using the dashboard. See the [editor](theme-editor.png), [desktop](theme-desktop.png) and [mobile](theme-mobile.png) captures.
 - [Demo integration](../checks/cms_checks.py) and [browser tests](../checks/cms.spec.mjs) retain the earlier editor, media, responsive layout and recovery coverage.
 
+### Additional editor capabilities
+
+| Dashboard capability | Local verification | Before launch |
+| --- | --- | --- |
+| Background video and MP4 uploads | A generated H.264 clip was uploaded, previewed and played on a mobile viewport. Tests cover pause, reduced motion, byte ranges and draft access. | Check merchant files, rights, posters, network performance and proxy limits. |
+| YouTube and Vimeo | Tests verify allowed addresses, click-to-load behavior and player URLs using intercepted browser requests. | Confirm playback and embedding permissions with the actual videos. |
+| Individual product layouts | The editor can fork a product template and reset it to the default. HTTP tests verify isolation. The browser exercised add to cart on a customized product. | Select layouts for the active catalog. |
+| Checkout and account pages | Tests checked the customized checkout form, account sign-in, profile, order view and sign-out. | Confirm merchant copy and responsive layouts. Hosted payment fields remain provider-controlled. |
+| Draft recovery and undo | The browser exercised undo, redo, reload and recovery in a new tab. Tests verify private copies and expiry. | Save a durable shared version before switching sessions. |
+| Scheduled publication | Local tests exercised cancellation, a timed page launch, conflict handling, restart, a full release and asset rights rechecks. | Keep the server clock synchronized and check release outcomes. |
+| Linked sections | Browser tests updated a notice across templates and detached a placement. Server validation rejects inconsistent copies. | Publish related changes together. |
+
 Merchant review of rights and policy text remains necessary. Live providers, merchant configuration and hosting were outside this verification.
 ## Module 2 · US market and financial configuration
 

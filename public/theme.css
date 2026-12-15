@@ -373,3 +373,64 @@ body:not([data-sample]) .catalog .eyebrow:has(i:only-child) {
 body:not([data-sample]) .theme-item[data-item].panel {
   padding: var(--space);
 }
+
+.hero-video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  z-index: -2;
+  opacity: 0;
+}
+.hero-video.playing {
+  opacity: 1;
+}
+.hero-play {
+  position: absolute;
+  bottom: 12px;
+  right: 12px;
+  padding: 9px 14px;
+  border: 1px solid currentcolor;
+  border-radius: var(--radius);
+  background: #10183fe6;
+  color: white;
+  z-index: 1;
+}
+.hero:has(.hero-video) .hero-links {
+  margin-bottom: 48px;
+}
+.store-player {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: #10183f;
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+.store-player :is(button, iframe) {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  position: relative;
+  color: white;
+  background: transparent;
+  border: 0;
+}
+.store-player img {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  width: 100%;
+  object-fit: cover;
+}
+.store-player span {
+  position: relative;
+  padding: 14px 20px;
+  border-radius: var(--radius);
+  background: #10183fe6;
+}
+.store-player button:focus-visible {
+  outline-offset: -5px;
+}
