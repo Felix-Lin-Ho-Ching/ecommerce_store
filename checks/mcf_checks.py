@@ -763,6 +763,13 @@ class Workflow(security_checks.StorefrontFixture):
 
     def test_mail_transport_does_not_share_tracking_or_address(self):
         ref, token, _ = self.purchase()
+        with closing(self.app.connect()) as db, db:
+            doc = self.app.cms.applied(db)
+            doc["brand"]["name"] = "Blue Coast"
+            db.execute("UPDATE cms_versions SET document=? WHERE id=1", (json.dumps(doc),))
+            doc["brand"]["name"] = "Unpublished"
+            draft = self.app.cms.version(db, doc, "Draft", "Test")
+            db.execute("UPDATE cms_state SET draft=?", (draft,))
         smtp = ("smtp.example.test", "mock", secrets.token_hex(12), "sender@fixture.test")
         with patch.object(self.svc, "cfg", replace(self.svc.cfg, smtp=smtp)):
             for _ in range(3):
@@ -774,6 +781,7 @@ class Workflow(security_checks.StorefrontFixture):
             self.assertEqual(sender.call_count, 1)
             message = sender.call_args.args[0]
             self.assertEqual(str(message["To"]), EMAIL)
+            self.assertEqual(str(message["Subject"]), "Blue Coast shipment update")
             self.assert_absent(message.get_content().encode(), (token, CART["street"], ref, smtp[2]))
 
 

@@ -56,7 +56,8 @@ class StorefrontFixture(unittest.TestCase):
         cls.directory = directory
         cls.env = {key: value for key, value in os.environ.items()
                    if key.upper() not in ENV and not key.upper().startswith('MCF_')}
-        cls.env.update(STORE_MARKET=getattr(cls,'market','AU'), DEMO_MODE='1', DATABASE_PATH=str(directory / 'demo.sqlite3'))
+        cls.env.update(STORE_MARKET=getattr(cls,'market','AU'), DEMO_MODE='1', DEMO_SAMPLE_CATALOG='1',
+                       DATABASE_PATH=str(directory / 'demo.sqlite3'))
         cls.credential_markers = {
             'ADMIN_EMAIL': 'configured-staff@fixture.test', 'ADMIN_PASSWORD': secrets.token_hex(18),
             'STRIPE_SECRET_KEY': secrets.token_hex(19), 'STRIPE_WEBHOOK_SECRET': secrets.token_hex(20),

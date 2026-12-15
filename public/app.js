@@ -149,17 +149,22 @@ function changeCart(id, delta) {
   saveCart();
   return true;
 }
-function card(product) {
+function shopLabels(doc = document) {
+  const labels = JSON.parse(doc.body.dataset.labels || '{}');
+  return Object.fromEntries(Object.entries(labels).map(([key, value]) => [key, escape(value)]));
+}
+const shopWords = shopLabels();
+function card(product, words = shopWords) {
   const [first] = product.variants;
   const inStock = product.variants.some(variant => variant.stock > 0);
   const href = '/products/' + encodeURIComponent(product.id);
   const name = escape(product.name);
   const hasOptions = product.variants.length > 1;
-  let action = '<span>Sold out</span>';
+  let action = '<span>' + words.sold + '</span>';
   if (inStock) {
     action = hasOptions
-      ? `<a class="secondary" href="${href}" aria-label="Choose options for ${name}">Choose options</a>`
-      : `<button type="button" data-add="${escape(first.id)}" aria-label="Add to cart: ${name}">Add to cart</button>`;
+      ? `<a class="secondary" href="${href}" aria-label="${words.options} for ${name}">${words.options}</a>`
+      : `<button type="button" data-add="${escape(first.id)}" aria-label="${words.add}: ${name}">${words.add}</button>`;
   }
   return `
     <article class="card">
@@ -182,7 +187,7 @@ const crumb = (label = 'Shop') => '<p class="crumb"><a href="/">Home</a> / ' + e
 const routeForm = (type, controls, label) => '<form method="post" class="panel-form" data-route-form="' + type + '">' +
   controls + '<button class="button">' + label + '</button><output class="error" role="status"></output></form>';
 
-function productDetail(item) {
+function productDetail(item, words = shopWords) {
   const gallery = [{url:item.image,label:'Product photo'},...(item.gallery || [])];
   return crumb(item.category) + '<div class="shop-columns product-columns"><section class="shop-box" aria-label="Product gallery">' +
     '<img class="shop-photo" id="main-photo" src="' + escape(item.image) + '" alt="' + escape(item.name) + '">' +
@@ -194,20 +199,21 @@ function productDetail(item) {
     (item.variants.some(variant => variant.stock > 0) ? routeForm('add',
       '<label>Option<select class="field" name="variant">' + offers(item).map(variant => '<option value="' +
       escape(variant.id) + '"' + (variant.stock ? '' : ' disabled') + '>' + escape(variant.label) + ' · ' +
-      money(variant.price) + ' · ' + (variant.stock ? variant.stock + ' available' : 'Sold out') + '</option>').join('') +
-      '</select></label>', 'Add to cart') : '<p>Sold out</p>') +
-    '<p><a href="/cart">View cart →</a></p><p>' + (item.variants.some(variant => variant.mcf) ?
+      money(variant.price) + ' · ' + (variant.stock ? variant.stock + ' available' : words.sold) + '</option>').join('') +
+      '</select></label>', words.add) : '<p>' + words.sold + '</p>') +
+    '<p><a href="/cart">' + words.viewCart + ' →</a></p><p>' + (item.variants.some(variant => variant.mcf) ?
       'Amazon Standard is available for eligible options. Review your delivery fee and dates at checkout.' :
       usStore ? 'US delivery options and rates are calculated at checkout.' : 'Australian parcel delivery. Local employee delivery depends on your postcode.') + '</p></section></div>';
 }
 function renderProducts(doc = document, entries = products) {
+  const words = shopLabels(doc);
   const categories = [...new Set(entries.map(p => p.category))];
   const sample = doc.body.hasAttribute('data-sample');
   for (const grid of doc.querySelectorAll('[data-product-grid]')) {
     const section = grid.closest('.catalog');
     const filter = section?.dataset.category || 'All';
-    grid.innerHTML = entries.filter(product => filter === 'All' || product.category === filter).map(card).join('') ||
-      '<p>No products in this category.</p>';
+    grid.innerHTML = entries.filter(product => filter === 'All' || product.category === filter).map(p => card(p, words)).join('') ||
+      '<p>' + words.emptyCatalog + '</p>';
     const filters = section?.querySelector('.filters');
     if (!filters) continue;
     if (!filters.childElementCount) filters.innerHTML = ['All', ...categories].map(category =>
@@ -220,7 +226,7 @@ function renderProducts(doc = document, entries = products) {
   for (const slot of doc.querySelectorAll('[data-featured],[data-example-product]')) {
     const id = slot.dataset.featured || slot.dataset.exampleProduct;
     const product = id ? entries.find(p => p.id === id) : entries[0];
-    slot.innerHTML = product ? (slot.dataset.featured ? card(product) : productDetail(product)) : '<p>Product unavailable</p>';
+    slot.innerHTML = product ? (slot.dataset.featured ? card(product, words) : productDetail(product, words)) : '<p>Product unavailable</p>';
   }
 }
 
@@ -257,12 +263,12 @@ const cartLines = () => availableOffers().filter(product => cart[product.id]);
 const cartTotal = () => cartLines().reduce((sum, product) => sum + cart[product.id] * product.price, 0);
 function cartView() {
   const lines = cartLines();
-  if (!lines.length) return show('Your cart', '<p>Your cart is empty.</p><button class="button" data-view="browse">Keep shopping</button>');
+  if (!lines.length) return show('Your cart', '<p>' + shopWords.empty + '</p><button class="button" data-view="browse">' + shopWords.continue + '</button>');
   show('Your cart', lines.map(product => '<div class="entry row spread"><div><b>' + escape(product.name) + '</b><p>' +
     money(product.price) + ' each</p></div><div class="row"><button class="secondary" aria-label="Decrease quantity" data-qty="-' +
     escape(product.id) + '">−</button><strong>' + cart[product.id] + '</strong><button class="secondary" aria-label="Increase quantity" data-qty="+' +
     escape(product.id) + '">+</button></div></div>').join('') + '<p><strong>Subtotal ' + money(cartTotal()) +
-    '</strong></p><button class="button" data-view="checkout">Checkout →</button>');
+    '</strong></p><button class="button" data-view="checkout">' + shopWords.checkout + ' →</button>');
 }
 async function checkoutView() {
   await loadCatalog();
@@ -465,8 +471,9 @@ async function editProduct(id) {
     (item ? '<img class="detail-image" src="' + escape(item.image) + '" alt="Current photo">' : '') +
     form('save-product', '<input type="hidden" name="id" value="' + escape(id) + '">' +
       input('Product name', 'name', 'text', value('name') + ' maxlength="160"') +
-      '<label>Category<select name="category">' + ['Blasters', 'Darts & Gear', 'Puzzles', 'Building Sets', 'Plush Toys', 'Board Games'].map(category =>
-        '<option' + (category === item?.category ? ' selected' : '') + '>' + category + '</option>').join('') + '</select></label>' +
+      input('Category', 'category', 'text', value('category') + ' maxlength="60" list="product-categories" placeholder="Choose or type a category"') +
+      '<datalist id="product-categories">' + [...new Set(entries.map(p => p.category))].sort().map(category =>
+        '<option value="' + escape(category) + '"></option>').join('') + '</datalist>' +
       input('Series', 'series', 'text', value('series') + ' maxlength="40"') +
       input('Price (' + currencyCode + ')', 'price', 'number', 'min="0.01" max="9999.99" step="0.01" value="' +
         (item ? ((item.variants.find(variant => variant.id === item.id)?.price ?? item.price) / 100).toFixed(2) : '') + '"') +

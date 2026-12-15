@@ -12,6 +12,8 @@ from contextlib import closing
 from dataclasses import asdict
 from email.message import EmailMessage
 
+import cms
+
 from .config import CATEGORIES, RESTRICTED, TOY_NAMES, Config, digest
 from .contracts import MALFORMED, address, order_body, shipment_state, shipping
 from .mock import Mock
@@ -536,15 +538,16 @@ class Service:
                                 WHERE m.id=? AND m.sent IS NULL AND a.scope=?""",
                 (key, self.scope),
             ).fetchone()
-        if not row:
-            return None, "already_sent"
+            if not row:
+                return None, "already_sent"
+            brand = cms.applied(db, self.cfg.mode != "production")["brand"]
         host, user, password, sender = self.cfg.smtp
         if not re.fullmatch(r"[\w.+-]+@[\w.-]+\.[A-Za-z]+", row["email"]):
             raise Problem("invalid_recipient")
         message = EmailMessage()
         message["From"], message["To"] = sender, row["email"]
         message["Message-ID"] = f"<{key}@{sender.split('@')[1]}>"
-        message["Subject"] = "Foam Field shipment update"
+        message["Subject"] = " ".join(brand["name"].split()) + " shipment update"
         message.set_content(
             "Order status: "
             + row["state"]

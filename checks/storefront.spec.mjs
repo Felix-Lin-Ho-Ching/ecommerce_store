@@ -10,7 +10,7 @@ const productRoute = '/products/commander';
 const dialog = (page) => page.getByRole('dialog');
 const publicPages = [
   ['/', /gear up.*game on/i],
-  ['/collections', 'Shop Nerf toys'],
+  ['/collections', 'Shop'],
   [productRoute, productName],
   ['/tracking', 'Track your order'],
   ['/admin', 'Store admin'],

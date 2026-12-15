@@ -1,5 +1,7 @@
 """Staff records extend existing dispatcher and driver accounts."""
 
+import os
+
 from .accounts import issue
 from .common import address, check, field, number, rows
 
@@ -12,6 +14,12 @@ SIGNINS = "CREATE TABLE staff_signins(id INTEGER PRIMARY KEY,actor TEXT,user_id 
 ACTIVE = "hash IS NOT NULL AND NOT EXISTS(SELECT 1 FROM employees WHERE user_id=users.id AND active=0)"
 
 
+def primary_admin(demo):
+    if demo:
+        return "dispatch@foamfield.test"
+    return os.getenv("ADMIN_EMAIL", "dispatch@foamfield.test").lower()
+
+
 def dashboard(db, user, demo, query):
     staff = rows(
         db,
@@ -22,6 +30,10 @@ def dashboard(db, user, demo, query):
     (SELECT count(*) FROM admin_audit WHERE actor=u.email AND action='Order deliver') AS deliveries
     FROM users u LEFT JOIN employees ON u.id=user_id WHERE role IN ('admin','driver') ORDER BY email""",
     )
+    for person in staff:
+        person["primary"] = person["role"] == "admin" and person[
+            "email"
+        ] == primary_admin(demo)
     return {
         "staff": staff,
         "self": user["id"],
@@ -74,6 +86,12 @@ def change(db, user, demo, data):
         issue(db, person["email"], "invite")
         return uid
     check(action in ("edit", "enable", "disable"))
+    if person["role"] == "admin" and person["email"] == primary_admin(demo):
+        check(
+            action == "enable" or (action == "edit" and role == "admin"),
+            "The primary administrator must retain store access.",
+            409,
+        )
     db.execute("INSERT OR IGNORE INTO employees(user_id) VALUES(?)", (uid,))
     if action == "edit":
         db.execute(

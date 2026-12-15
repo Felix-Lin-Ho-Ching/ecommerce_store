@@ -176,7 +176,7 @@ test('the catalog remains usable when writing browser storage is blocked', async
   });
   await page.goto('/collections');
   await expect(
-    page.getByRole('heading', { name: 'Shop Nerf toys' })
+    page.getByRole('heading', { name: 'Shop', exact: true })
   ).toBeVisible();
   await page
     .getByRole('button', { name: 'Add to cart: Nerf Elite 2.0 Commander RD-6' })

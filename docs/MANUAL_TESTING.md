@@ -1,10 +1,30 @@
 # Store walkthrough and launch checks
 
-15 December 2026 · US demo · Development branch
+16 December 2026 · US demo · Development branch
+
+## Check the store identity
+
+For an empty store whose edits survive a restart, use the [standard local preview](../README.md#preview) with a dedicated database. Open `/admin` and use the demo credentials shown on the sign-in page. Select **Overview → Edit store name**. Enter a name, leave the title suffix blank, and change the empty cart message. Save a draft. A separate visitor should see the previous title until you choose **Apply to demo**. Refresh the homepage, cart and admin panel. Check the new name after a restart with the same database. The admin sign-in page uses the applied identity. Customer accounts must have no editor access.
+
+Check the [feature review](ECOMMERCE_AUDIT.md) before choosing further scenarios. Use a different browser profile for each shop if running both on the same host.
+
+To reopen the [persistent local admin preview](http://127.0.0.1:4330/admin?section=editor&panel=brand) after the server stops, run the following in a new PowerShell window in this repository with no live credentials set. This uses the separate demo file under `work`. It is for fictional data only.
+
+```powershell
+$env:DEMO_MODE = '1'
+$env:DEMO_SAMPLE_CATALOG = '0'
+$env:MCF_MODE = 'disabled'
+$env:STORE_MARKET = 'US'
+$env:DATABASE_PATH = "$PWD\work\owner-preview.sqlite3"
+$env:PORT = '4330'
+.\.venv\Scripts\python.exe server.py
+```
+
+## Disposable shopping test
 
 Start with this disposable store. All payments and Amazon responses are simulated. Use fictional details and addresses ending in `.test`. A fresh process starts with a new database. Do not use it to prepare a catalog you want to keep.
 
-## Start the demo
+### Start the demo
 
 From PowerShell in the project folder, with the project's Python dependencies installed, run
 
@@ -13,7 +33,7 @@ $env:FOAMFIELD_QA_PORT = '4329'
 .\.venv\Scripts\python.exe -m checks.mcf_demo --us --shopping
 ```
 
-Open the [Sky puzzle](http://127.0.0.1:4329/products/toy-11111111111111111111) and the [staff dashboard](http://127.0.0.1:4329/admin) in separate browser profiles, such as a normal window and a private window. Stop the command with Ctrl+C to discard the test store. The product uses a plain teal placeholder. The rest of the catalog is sample content.
+Open the [Sky puzzle](http://127.0.0.1:4329/products/toy-11111111111111111111) and the [staff dashboard](http://127.0.0.1:4329/admin) in separate browser profiles, such as a normal window and a private window. Stop the command with Ctrl+C to discard the test store. This fixture contains one fictional puzzle with a plain teal placeholder.
 
 ## First walkthrough
 

@@ -1,4 +1,6 @@
-# FOAMFIELD feature status
+# Store feature status
+
+See the [16 December feature review](ECOMMERCE_AUDIT.md) for the current 131-item register, 39 merchant tasks and launch priorities. The implementation evidence below also covers the optional historical demo.
 
 **15 December 2026 update.** See the [manual test plan and open launch checks](MANUAL_TESTING.md). Migration 12 adds checkout recovery, payment reviews, refund exceptions and guest receipt claims. Terminal Amazon shortfalls now support credits for missing units. Provider validation and commercial acceptance remain open.
 

@@ -59,6 +59,62 @@ class CMSChecks(StorefrontFixture):
         self.assertEqual(headers["cache-control"], "no-store")
         return body.decode()
 
+    def test_neutral_store_branding_survives_restart_and_metadata_reset(self):
+        path = self.directory / "neutral.sqlite3"
+        self.assertEqual(self.import_demo(path, DEMO_SAMPLE_CATALOG="0").returncode, 0)
+        self.enterContext(patch.object(self.app, "DB_PATH", path))
+        self.admin = self.sign_in()
+        self.state = self.get()
+        doc = self.state["document"]
+        self.assertFalse(doc["brand"]["sample"])
+        self.assertEqual(json.loads(self.request("/api/catalog")[2])["products"], [])
+        for url in ("/", "/collections", "/admin"):
+            self.assertNotIn("nerf", self.page(url).lower())
+        doc["brand"].update(name="Ocean & Sky", tagline="Local gifts")
+        doc["brand"]["labels"]["empty"] = ""
+        self.post("save", 400, document=doc)
+        doc["brand"]["labels"]["empty"] = "Nothing here yet"
+        self.post("save", document=doc)
+        self.assertIn("<title>Store</title>", self.page())
+        self.post("apply", confirm=True)
+        self.assertEqual(self.import_demo(path, DEMO_SAMPLE_CATALOG="0").returncode, 0)
+        self.assertEqual(self.get()["document"], doc)
+        self.assertIn("<title>Ocean &amp; Sky Admin</title>", self.page("/admin"))
+        url = "/api/operations/marketing"
+        seo = {
+            "action": "seo",
+            "path": "/",
+            "title": "Custom",
+            "description": "Our store",
+        }
+        self.assertEqual(self.request(url, seo, cookie=self.admin)[0], 200)
+        self.assertIn("<title>Custom</title>", self.page())
+        reset = {"action": "reset-seo", "path": "/"}
+        self.assertEqual(self.request(url, reset, cookie=self.admin)[0], 200)
+        self.assertIn("<title>Ocean &amp; Sky | Local gifts</title>", self.page())
+
+    def test_retire_old_demo_titles_without_rewriting_saved_versions(self):
+        self.doc["brand"].pop("labels")
+        self.doc["brand"]["tagline"] = "Nerf Blasters & Gear"
+        self.doc["templates"]["collection"]["title"] = "Shop Nerf toys"
+        catalog = next(s for s in self.doc["sections"] if s["kind"] == "catalog")
+        catalog["heading"] = "Pick your blaster"
+        snapshot = json.dumps(self.doc)
+        with closing(self.app.connect()) as db:
+            db.execute("UPDATE cms_versions SET document=?", (snapshot,))
+            db.commit()
+            upgraded = self.get()["document"]
+            self.assertEqual(upgraded["brand"]["tagline"], "")
+            self.assertEqual(upgraded["templates"]["collection"]["title"], "Shop")
+            self.assertNotIn("Pick your blaster", self.page())
+            self.assertEqual(
+                db.execute("SELECT document FROM cms_versions").fetchone()[0], snapshot
+            )
+            self.doc["brand"]["tagline"] = "Custom title"
+            db.execute("UPDATE cms_versions SET document=?", (json.dumps(self.doc),))
+            db.commit()
+            self.assertEqual(self.get()["document"]["brand"]["tagline"], "Custom title")
+
     def test_migrate_existing_store_and_restart(self):
         with closing(self.app.connect()) as db, db:
             db.executescript("""
@@ -180,7 +236,14 @@ class CMSChecks(StorefrontFixture):
         self.assertIn("opacity:0.45", preview)
         self.assertEqual(self.get()["revision"], 1)
         self.post("save", document=doc)
-        for path in ("/", "/?preview=1", "/index.html", "/collections", "/api/catalog"):
+        for path in (
+            "/",
+            "/?preview=1",
+            "/index.html",
+            "/collections",
+            "/api/catalog",
+            "/admin",
+        ):
             page = self.page(path)
             self.assertNotIn("Garden", page)
             self.assertNotIn("Dusk adventure", page)
@@ -193,7 +256,10 @@ class CMSChecks(StorefrontFixture):
             self.assertIn("Garden &amp; &quot;Sky&quot;", html)
             self.assertIn("--blue:#2468ac", html)
             self.assertIn("--radius:12px", html)
-        self.assertNotIn("Garden", self.page("/admin"))
+        admin = self.page("/admin")
+        self.assertIn("<title>Garden &amp; &quot;Sky&quot; Admin</title>", admin)
+        self.assertNotIn("Dusk adventure", admin)
+        self.assertNotIn("--blue:#2468ac", admin)
 
     def test_historical_preview_is_read_only_and_private(self):
         self.doc["sections"][0]["heading"] = "Earlier private title"

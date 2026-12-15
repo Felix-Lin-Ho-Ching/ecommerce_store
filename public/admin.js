@@ -126,7 +126,18 @@ function renderAdmin(data, coupons) {
       ['Low-stock variants',allVariants().filter(item => item.active && item.stock <= 5).length]];
     adminContent.innerHTML = heading('Overview','Store performance and recent orders', actionButton('Export orders CSV','export')) +
       '<div class="kpis">' + metrics.map(([label,value]) => '<div class="kpi">' + label + '<strong>' + value + '</strong></div>').join('') +
-      '</div><h2>Recent orders</h2>' + orderTable(shopOrders.slice(0,10));
+      '</div><section class="store-setup" aria-label="Store setup"><h2>Set up your store</h2>' +
+      '<p>Save design changes as a draft. Preview your work before you ' + (config.demo ? 'apply it to this demo.' : 'publish it.') + '</p>' +
+      '<div>' + [
+        ['editor&amp;panel=brand','Edit store name','Logo, colours and shopping labels'],
+        ['editor','Design homepage','Sections, banners and layout'],
+        ['editor&amp;panel=header','Edit navigation','Header links and menus'],
+        ['editor&amp;panel=templates','Design shop pages','Products, cart and checkout'],
+        ['pages','Manage pages','Policies and store information'],
+        ['products','Manage catalog','Products, prices and categories']
+      ].map(([url,label,detail]) => '<a href="/admin?section=' + url + '"><strong>' + label + '</strong>' +
+        '<span>' + detail + '</span></a>').join('') + '</div></section>' +
+      '<h2>Recent orders</h2>' + orderTable(shopOrders.slice(0,10));
   } else if (section === 'products') {
     adminContent.innerHTML = heading('Products','Manage listings, photos, pricing and variants.',actionButton('Add product','product','',true));
     listControls('<input class="field" aria-label="Search products" placeholder="Search products or SKUs"><select class="field" aria-label="Product status">' +
@@ -219,7 +230,7 @@ async function refreshAdmin() {
     document.querySelector('#identity').textContent = user?.email || siteName;
     if (!merchant) {
       adminNav.innerHTML = '';
-      adminContent.innerHTML = heading('Store admin','Sign in with a dispatcher account.') +
+      adminContent.innerHTML = heading('Store admin','Sign in with an administrator account.') +
         (config.demo && !config.restored_demo ? '<p>Demo account <strong>dispatch@foamfield.test</strong> / <strong>demo-dispatch</strong></p>' : '') +
         adminForm('login',input('Email','email','email','autocomplete="username"') +
           input('Password','password','password','autocomplete="current-password"'),'Sign in') +
@@ -236,7 +247,9 @@ async function refreshAdmin() {
     if (section === 'mcf') return await loadMCF(attempt);
     if (section === 'editor' || section === 'pages') {
       const data = await api('cms');
-      if (attempt === refreshId) storefrontEditor.open(adminContent, data, section === 'pages' ? 'pages' : 'home');
+      const panel = new URLSearchParams(location.search).get('panel');
+      const initial = ['brand','header','templates'].includes(panel) ? panel : 'home';
+      if (attempt === refreshId) storefrontEditor.open(adminContent, data, section === 'pages' ? 'pages' : initial);
       return;
     }
     const [productsResult, ordersResult, couponsResult, directoryResult] = await Promise.all([

@@ -33,15 +33,17 @@ const operations = (() => {
     `<details class="ops-fold"><summary>${escape(title)}</summary>${html}</details>`;
   function team({ staff, tasks, activity, self }) {
     const fields = (p = {}) =>
-      select(
-        'Role',
-        'role',
-        [
-          ['driver', 'Driver'],
-          ['admin', 'Administrator'],
-        ],
-        p.role
-      ) +
+      (p.primary
+        ? value('role', 'admin') + '<p>Primary administrator</p>'
+        : select(
+            'Role',
+            'role',
+            [
+              ['driver', 'Driver'],
+              ['admin', 'Administrator'],
+            ],
+            p.role
+          )) +
       text('Department', 'department', p.department) +
       area('Responsibilities', 'responsibility', p.responsibility);
     return (
@@ -97,7 +99,7 @@ const operations = (() => {
                 (!p.ready && p.active
                   ? editor('resend', id, 'Resend invitation')
                   : '') +
-                (p.id !== self
+                (p.id !== self && (!p.primary || !p.active)
                   ? editor(
                       p.active ? 'disable' : 'enable',
                       id,
@@ -610,7 +612,15 @@ const operations = (() => {
                   text('Page title', 'title', item.title) +
                   area('Meta description', 'description', item.description),
                 'Save metadata'
-              )
+              ) +
+                (item.title
+                  ? editor(
+                      'reset-seo',
+                      value('path', path),
+                      'Use storefront title',
+                      'Remove the custom title and description for this page?'
+                    )
+                  : '')
             );
           })
           .join('')

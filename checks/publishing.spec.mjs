@@ -186,7 +186,7 @@ test('an owner transforms the legacy draft into a fictional puzzle shop and publ
         Description: 'A geometric paper puzzle.',
       }))
         await fill(label, value, modal);
-      await select('Category', 'Puzzles', modal);
+      await fill('Category', 'Puzzles', modal);
       await modal
         .locator('input[type=file]')
         .setInputFiles(await art(admin, 'product' + index));

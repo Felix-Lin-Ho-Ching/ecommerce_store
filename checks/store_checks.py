@@ -135,6 +135,26 @@ class StoreChecks(StorefrontFixture):
             "access", {"email": "other@example.test", "action": "reset"}, status=429
         )
 
+    def test_primary_administrator_retains_access(self):
+        staff = self.ops("team")["staff"]
+        owner = next(p for p in staff if p["primary"])
+        invite = {
+            "action": "invite",
+            "email": EMAIL,
+            "role": "admin",
+            "department": "Sales",
+            "responsibility": "Manage catalog",
+        }
+        self.ops("team", invite)
+        self.call("password", {"link": self.link(), "password": PASSWORD})
+        other = self.sign_in(EMAIL, PASSWORD)
+        for change in (
+            {"action": "disable"},
+            invite | {"action": "edit", "role": "driver"},
+        ):
+            self.call("operations/team", change | {"id": owner["id"]}, other, 409)
+        self.assertEqual(self.ops("team")["self"], owner["id"])
+
     def test_team(self):
         data = {
             "email": EMAIL,

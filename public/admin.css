@@ -1,6 +1,52 @@
 .admin {
   background: #f4f6fb;
 }
+.store-setup {
+  margin: 30px 0;
+}
+.store-setup h2 {
+  margin: 0 0 6px;
+  font: 700 24px/1.25 'DM Sans', sans-serif;
+}
+.store-setup p,
+.store-setup span {
+  color: #505b76;
+}
+.store-setup p {
+  margin: 0 0 16px;
+}
+.store-setup > div {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.store-setup a {
+  display: grid;
+  gap: 6px;
+  align-content: start;
+  background: white;
+  color: #233f9e;
+  border: 1px solid #d9dfec;
+  border-radius: 12px;
+  text-decoration: none;
+  padding: 16px;
+}
+.store-setup a:hover,
+.store-setup a:focus-visible {
+  border-color: currentColor;
+  background: #fafbff;
+}
+.store-setup strong::after {
+  content: " →";
+}
+.store-setup span {
+  font-size: 14px;
+}
+@media (max-width: 1050px) {
+  .store-setup > div {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 215px), 1fr));
+  }
+}
 #admin-root {
   display: grid;
   grid-template-columns: 220px minmax(0, 1fr);
@@ -17,6 +63,7 @@
 .sidebar .logo {
   color: white;
   font-size: 31px;
+  min-width: 0;
 }
 .sidebar .logo span {
   color: #95a9ff;

@@ -240,9 +240,12 @@ def dashboard(db, user, demo, query):
 
 def change(db, user, demo, data):
     action = field(data, "action")
-    if action == "seo":
+    if action in ("seo", "reset-seo"):
         path = field(data, "path")
         check(path in paths(db))
+        if action == "reset-seo":
+            db.execute("DELETE FROM seo WHERE path=?", (path,))
+            return path
         db.execute(
             "INSERT OR REPLACE INTO seo VALUES(?,?,?)",
             (path, field(data, "title", 100), field(data, "description", 300)),

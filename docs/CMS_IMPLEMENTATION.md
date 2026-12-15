@@ -8,11 +8,11 @@ The [editor](../public/cms.js) is part of the existing administrator dashboard. 
 
 ## Author a site
 
-Sign in at `/admin`, then open **Storefront Editor**. **Pages** is also available in the main sidebar. The draft is shared among administrators. A visitor, customer or driver cannot read it.
+Sign in at `/admin`, then open **Overview → Edit store name** or **Storefront Editor**. **Pages** is also available in the main sidebar. The draft is shared among administrators. A visitor, customer or driver cannot read it. The primary administrator is the configured account. Public registration cannot grant this role. Only invite people you trust as administrators because they share store editing permissions.
 
 | Area | Controls and behaviour |
 | --- | --- |
-| Global Branding | Change the display name, title suffix, logo, mobile logo, favicon, palette, typography, button and border styles, page width and spacing. The administrator shell uses production identity and retains its operational styling. The demo has a neutral admin shell and calls this tab Branding. |
+| Global Branding | Change the display name, optional title suffix, logos, favicon, palette, typography, button and border styles, page width, spacing and nine shopping labels. The admin shell uses the applied or published identity with its own operational styling. The demo calls this tab Branding. A custom search title takes priority. Clear it with Marketing → Search and social metadata → Home → Use storefront title. |
 | Header and Navigation | Choose layout, sticky behaviour and inline or expandable mobile navigation. Edit labels and targets. Add up to three levels of links. Set device visibility on each entry. Leave a parent destination empty to use it only as a dropdown. Search, account, cart and keyboard skip links remain available. |
 | Announcement Bar | Add text and optional destinations. Set colours, size, alignment, rotation speed and dismissal. Multiple announcements and slides have manual controls. Automatic rotation starts paused when reduced motion is requested. The demo warning is independent. |
 | Footer | Set the logo, company description, contact, copyright, groups, columns, social links, newsletter, colours and visibility. Payment display follows the application checkout mode. Published policies remain available even when footer menus are hidden. |

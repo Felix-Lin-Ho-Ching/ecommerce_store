@@ -1,8 +1,8 @@
-# Foam Field
+# Ecommerce store
 
-The original demo is one storefront design. [Storefront Editor](docs/CMS_IMPLEMENTATION.md) now supports private drafts and reviewed production publications for an independent shop. [Paper Arc on desktop](docs/theme-desktop.png) and [mobile](docs/theme-mobile.png) show a fictional rebrand created entirely in the dashboard.
+New stores start with an empty catalog and a neutral name. Sign in at `/admin` and choose **Overview → Edit store name**. The [feature review](docs/ECOMMERCE_AUDIT.md) covers the current capabilities and remaining work. [Storefront Editor](docs/CMS_IMPLEMENTATION.md) supports private drafts and reviewed publications. [Paper Arc on desktop](docs/theme-desktop.png) and [mobile](docs/theme-mobile.png) show a fictional rebrand created in the dashboard.
 
-A foam-dart toy storefront demo built with Python 3.12, SQLite and browser JavaScript. New stores use sample USD prices, stock and domestic shipping zones. See [US market setup](docs/US_MARKET.md) for business details, delivery, tax and financial reporting. Existing Australian databases retain AUD. Nerf is a Hasbro trademark. Main catalog photos are credited to Hasbro, and the banner image is illustrative. Commercial clearance is outstanding for all 13 images. See the [asset licensing register](docs/ASSET_LICENSING_REGISTER.md) and [nine open requirements](docs/FEATURE_STATUS.md#outstanding-commercial-requirements).
+The shop uses Python 3.12, SQLite and browser JavaScript. See [US market setup](docs/US_MARKET.md) for business details, delivery, tax and financial reporting. Existing Australian databases retain AUD. The optional legacy sample includes Hasbro product photos and an illustrative banner. Commercial clearance is outstanding for all 13 images. See the [asset licensing register](docs/ASSET_LICENSING_REGISTER.md).
 
 ## Project structure
 
@@ -12,14 +12,14 @@ A foam-dart toy storefront demo built with Python 3.12, SQLite and browser JavaS
 | `auth.py` | Token generation and credential hashing shared with offline recovery |
 | `cms/` | Storefront Editor migration, version and media storage, content validation and rendering |
 | `mcf/` | Amazon SP-API client, offline provider, approval checks, SQLite migration and background jobs |
-| `catalog.json` | Sample product descriptions, prices and image paths used to seed a fresh demo database |
+| `catalog.json` | Optional legacy samples for isolated demo and regression tests |
 | `public/` | Homepage, shop and admin page shells, browser JavaScript, stylesheets, photos and fonts |
 | `templates/` | Shared storefront header, footer and dialog markup inserted by the Python server |
 | `licenses/` | SIL Open Font License texts for the bundled fonts |
 | `checks/` and `playwright.config.mjs` | Local static and browser checks |
 | `requirements.txt` and `package-lock.json` | Pinned Python runtime dependency and locked Node development dependencies |
 
-The browser loads product images from the catalog and finds allowlisted packaging files by product ID. On startup, the demo replaces references to the four original product illustrations with the corresponding `*-hasbro.webp` catalog photos and preserves staff-uploaded photos and edited listing text. The original files remain available for legacy links.
+The legacy demo can be selected with `DEMO_SAMPLE_CATALOG=1` on a separate, disposable demo database. In that mode startup also updates legacy illustration references while preserving uploaded photos. Leave it off for your own shop. Turning it off preserves any products already stored.
 
 ## Preview
 
@@ -39,7 +39,7 @@ If you manage Python with uv, use `uv venv --python 3.12 --seed .venv` to create
 
 ### Demo and customer data
 
-The demo includes the sample product catalog, sample stock and shipping zones, and simulated payment. The demo server binds to IPv4 loopback. The `@foamfield.test` accounts below are public demo sign-ins. Demo staff seeding uses these accounts and ignores live staff environment variables. Use fictional names, addresses, emails and passwords you created for the demo. Treat the demo database as private because it saves information entered in forms.
+The demo includes shipping zones and simulated payment. The server binds to IPv4 loopback. The `@foamfield.test` accounts below are public demo sign-ins. Demo staff seeding uses these accounts and ignores live staff environment variables. Use fictional names, addresses, emails and passwords you created for the demo. Treat the demo database as private because it saves information entered in forms.
 
 Keep live databases, backups, exports, uploads and environment credentials outside the repository. Store local demo data under `work/`. Keep customer emails, addresses, private tracking links, order exports and request text out of commits, screenshots and shared logs.
 
@@ -67,6 +67,8 @@ The demo removes expired sessions and invitations and ages out support inquiries
 
 ### Walk through a fresh demo
 
+First create a fictional product under **Admin → Products** and add stock under **Inventory**, or use the [disposable puzzle shop](docs/MANUAL_TESTING.md) with an example product already in stock.
+
 1. In **Admin → US market**, add a local delivery zone for MA with a demo fee. Add an item to the cart and select local delivery with a fictional Boston address and ZIP `02108`.
 2. Try a declined payment, then approve it and keep the private tracking link. You can also cancel and return to your saved cart. No payment credentials are required.
 3. In the staff portal, use `dispatch@foamfield.test` / `demo-dispatch` and assign the order.
@@ -77,7 +79,7 @@ For parcel orders, staff record the carrier and tracking number, then mark the p
 
 ## Catalog editor
 
-Sign in to the staff portal as the dispatcher and select **Manage products**. Add a Nerf toy or gear listing, upload or replace its JPG, PNG or WebP photo, edit its price and details, and remove or restore it. Photos and listings are saved in SQLite. Removing a listing hides it from the shop and prevents a new checkout for it. Existing orders retain their original product names and prices.
+Sign in as an administrator and select **Products → Add product**. Choose or type a category, upload a JPG, PNG or WebP photo, and enter price and details. The name “All” is reserved for the catalog filter. Photos and listings are saved in SQLite. Archiving a listing hides it from the shop and prevents a new checkout. Existing orders retain their original names and prices. Amazon eligibility and payment approvals remain separate.
 
 ## Store operations
 
@@ -105,7 +107,7 @@ Domestic checkout offers Amazon Standard only for fully eligible carts. It uses 
 
 ## Reference feature audit
 
-The main navigation, footer, collections and linked public pages on [TASER.com](https://taser.com/) informed this feature list. Foam Field adapts the storefront to Nerf toys with its own design and content.
+This historical comparison covers the optional sample theme. For the full store review, see [current findings](docs/ECOMMERCE_AUDIT.md).
 
 | Public feature | Foam Field |
 | --- | --- |
@@ -135,7 +137,7 @@ Discounts creates percentage codes for checkout. Overview reports order totals n
 
 Sign in as an administrator at `/admin?section=editor`. **Pages** also opens directly at `/admin?section=pages`. Back up existing databases before upgrading. Startup preserves older designs, uploads and revision history.
 
-1. Under **Global Branding** choose **Start clean** for a neutral working copy. Configure the identity, header, navigation, announcement bar and footer. Demo mode calls this tab **Branding**.
+1. Under **Global Branding** configure the identity and shopping labels. Demo mode calls this tab **Branding**. **Start clean** replaces the working design, menus and pages if you are converting an older sample. Keep existing work by editing individual fields instead. Configure the header, navigation, announcement bar and footer.
 2. Add, duplicate, hide or reorder sections and their blocks. Edit templates for collections, individual products, cart, checkout and accounts. Use **Make reusable** and **Add linked section** to synchronize content across pages. Open **Pages** to add informational, contact or merchant-approved policy pages. Choose **Publish with website** for each page you want to release.
 3. Upload cleared images and H.264 MP4 videos in **Media Library**. Assign background video in **Banners** or add a **Video** section for an MP4, YouTube or Vimeo player. Set the alternative text, rights, permission record and source. Save the draft, then check desktop, tablet and mobile previews.
 4. Demo mode uses **Apply to demo**. Production mode uses **Review & publish**. Compare the proposed version to the live design, inspect each page, confirm commercial permissions and merchant approval, then confirm publication. **Publication History** supports comparison, restoration to draft and reviewed rollback.

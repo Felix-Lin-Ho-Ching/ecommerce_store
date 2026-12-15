@@ -61,7 +61,8 @@ function collection() {
     const noun = results.length === 1 ? 'product' : 'products';
     page.querySelector('#collection-count').textContent = `${results.length} ${noun}`;
     page.querySelector('#collection-grid').innerHTML =
-      results.map(card).join('') || '<p>No products match these filters.</p>';
+      results.map(product => card(product)).join('') ||
+      '<p>' + (products.length ? 'No products match these filters.' : shopWords.emptyCatalog) + '</p>';
     if (updateUrl) {
       const params = new URLSearchParams();
       fields.forEach((field, index) => {
@@ -89,8 +90,8 @@ function cartPage() {
       ' each · ' + item.stock + ' available</p></div><div class="row"><button class="secondary" data-cart-change="-1" data-id="' +
       escape(item.id) + '" aria-label="Decrease quantity for ' + escape(item.name) + '">−</button><strong>' + cart[item.id] + '</strong><button class="secondary" data-cart-change="1" data-id="' +
       escape(item.id) + '" aria-label="Increase quantity for ' + escape(item.name) + '">+</button></div></div>').join('') + '</section><aside class="shop-box shop-side"><h2>Summary</h2>' +
-      priceRow('Subtotal',cartTotal()) + '<p>Delivery and discounts are calculated at checkout.</p><a class="button" href="/checkout">Checkout →</a></aside></div>'
-      : '<p>Your cart is empty.</p><a class="button" href="/collections">Keep shopping</a>');
+      priceRow('Subtotal',cartTotal()) + '<p>Delivery and discounts are calculated at checkout.</p><a class="button" href="/checkout">' + shopWords.checkout + ' →</a></aside></div>'
+      : '<p>' + shopWords.empty + '</p><a class="button" href="/collections">' + shopWords.continue + '</a>');
 }
 function summary(quote) {
   return '<h2>Order summary</h2>' + quote.items.map(item => priceRow(item.qty + ' × ' + item.name,item.price * item.qty)).join('') +
@@ -118,7 +119,7 @@ async function checkoutPage() {
       ['NSW','ACT','VIC','QLD','SA','WA','TAS','NT'].map(state => '<option>' + state + '</option>').join('') + '</select></label>' +
       input('Postcode','postcode','text','inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="postal-code"')) +
       '<label>Delivery method<select class="field" name="method"><option value="parcel">Parcel delivery</option></select></label>' +
-      '<label>Discount code (optional)<input name="coupon" maxlength="24"></label>','Review order') + '</section>' +
+      '<label>Discount code (optional)<input name="coupon" maxlength="24"></label>',shopWords.review) + '</section>' +
     '<aside class="shop-box shop-side" id="quote"><h2>Order summary</h2>' + priceRow('Subtotal',cartTotal()) +
     '<p>Enter delivery details to see your final total.</p></aside></div>';
   const form = page.querySelector('form');

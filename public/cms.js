@@ -324,7 +324,7 @@ const storefrontEditor = (() => {
       'link',
       'Destination',
       'text',
-      'placeholder="https://…" maxlength="500"'
+      'placeholder="https://…" maxlength="750"'
     );
     return (
       `<label>Link to<select data-pick="${bindings.length - 1}">${options({ '': 'Choose or enter a URL', ...choices }, item.link)}</select></label>` +
@@ -714,10 +714,19 @@ const storefrontEditor = (() => {
       panel(
         'Site identity',
         field(b, 'name', 'Website name', 'text', 'maxlength="60"') +
-          field(b, 'tagline', 'Title suffix') +
+          field(b, 'tagline', 'Title suffix', 'text', 'maxlength="120"') +
+          hint('Leave the suffix blank to use only the website name. A custom search title in Marketing takes priority.') +
           imageField(b, 'logo', 'Website logo') +
           imageField(b, 'mobileLogo', 'Mobile logo') +
           imageField(b, 'favicon', 'Favicon')
+      ) +
+      panel(
+        'Shopping labels',
+        Object.entries({
+          add: 'Add to cart button', options: 'Choose options button', sold: 'Sold out message',
+          viewCart: 'View cart link', checkout: 'Checkout link', empty: 'Empty cart message',
+          continue: 'Continue shopping link', review: 'Order review button', emptyCatalog: 'Empty category message',
+        }).map(([key, label]) => field(b.labels, key, label, 'text', 'maxlength="80"')).join('')
       ) +
       panel(
         'Colours & navigation',

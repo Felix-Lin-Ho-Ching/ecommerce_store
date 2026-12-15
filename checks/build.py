@@ -74,6 +74,7 @@ def main():
         env.update(
             STORE_MARKET="US",
             DEMO_MODE="1",
+            DEMO_SAMPLE_CATALOG="0",
             MCF_MODE="mock",
             DATABASE_PATH=str(Path(tmp) / "source.sqlite3"),
             PUBLIC_URL="",
@@ -110,8 +111,9 @@ def main():
                     (
                         "import server; from contextlib import closing\n"
                         "with closing(server.connect()) as db:\n"
-                        '    assert server.CURRENCY=="usd" and server.catalog(db) and server.MCF.dashboard(db)["mode"]=="mock"\n'
+                        '    assert server.CURRENCY=="usd" and server.catalog(db) == [] and server.MCF.dashboard(db)["mode"]=="mock"\n'
                         '    assert server.cms.dashboard(db, True)["draft"] == 1\n'
+                        '    assert not server.cms.applied(db)["brand"]["sample"]\n'
                         "assert all(server.public_file(name) for name in server.PUBLIC_FILES)\n"
                         'assert server.render_public_html(server.PUBLIC/"index.html")\n'
                     ),

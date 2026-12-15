@@ -28,12 +28,12 @@ from .content import (
 SCHEMA = Path(__file__).with_name("schema.sql").read_text(encoding="utf-8")
 
 
-def migrate(db, demo=True):
+def migrate(db, sample=False):
     db.executescript("BEGIN IMMEDIATE;\n" + SCHEMA)
     db.execute("DELETE FROM cms_recovery WHERE expires<=?", (int(time.time()),))
     if not db.execute("SELECT 1 FROM cms_state").fetchone():
         initial = version(
-            db, original() if demo else content.starter(), "Original design", "System"
+            db, original() if sample else content.starter(), "Original design", "System"
         )
         db.execute("INSERT INTO cms_state VALUES (1,1,?,?)", (initial, initial))
 
@@ -190,7 +190,7 @@ def dashboard(db, demo, session=""):
             )
         ],
         "media": list(media.values()),
-        "defaults": original() if demo else content.starter(),
+        "defaults": read(db, 1) if demo else content.starter(),
         "starter": content.starter(),
         "components": {k: content.section(k) for k in content.KINDS if k != "core"},
         "types": content.KINDS,

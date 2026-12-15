@@ -1,5 +1,6 @@
 """Render a validated snapshot. The same template and CSS serve preview and demo."""
 
+import json
 import re
 from html import escape
 from pathlib import Path
@@ -440,6 +441,7 @@ def item_css(s, i):
 
 def storefront(html, doc, nonce, preview=False, view="home", demo=True):
     brand = doc["brand"]
+    labels = {key: escape(value) for key, value in brand["labels"].items()}
     name = escape(brand["name"])
     sample = demo and brand["sample"]
     wordmark = picture(brand, "brand-photo", brand["name"], ("logo", "mobileLogo")) or (
@@ -498,7 +500,7 @@ def storefront(html, doc, nonce, preview=False, view="home", demo=True):
                 form_fields = "".join(
                     f'<label>{k}<input class="field" disabled></label>' for k in fields
                 )
-                action = "Review order" if view == "checkout" else "Sign in"
+                action = labels["review"] if view == "checkout" else "Sign in"
                 side = (
                     '<aside class="shop-box shop-side"><h2>Order summary</h2></aside>'
                     if view == "checkout"
@@ -506,7 +508,7 @@ def storefront(html, doc, nonce, preview=False, view="home", demo=True):
                 )
                 mount = f'<h1>{title}</h1><div class="shop-columns"><div class="shop-box panel-form">{form_fields}<button class="button" disabled>{action}</button></div>{side}</div>'
             elif view == "cart":
-                mount = f'<h1>{title}</h1><p>Your cart is empty.</p><a href="/collections" class="button">Keep shopping</a>'
+                mount = f'<h1>{title}</h1><p>{labels["empty"]}</p><a href="/collections" class="button">{labels["continue"]}</a>'
             else:
                 mount = (
                     f'<h1>{title}</h1><div class="grid" data-product-grid></div>'
@@ -576,7 +578,7 @@ def storefront(html, doc, nonce, preview=False, view="home", demo=True):
             "</head>", '<script defer src="/sample.js"></script></head>'
         )
     body = (
-        f'<body data-site="{name}" data-buttons="{brand["button"]}"'
+        f'<body data-site="{name}" data-buttons="{brand["button"]}" data-labels="{escape(json.dumps(brand["labels"]))}"'
         + (" data-sample" if sample else "")
         + (" inert" if preview else "")
         + ">"

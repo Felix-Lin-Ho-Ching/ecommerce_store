@@ -27,6 +27,79 @@ async function send(page, scope, label) {
   expect(res.status(), await res.text()).toBe(200);
   await expect(page.locator('#toast')).toContainText('Changes saved');
 }
+test('first administrator personalizes an empty store and the mobile cart', async ({
+  browser,
+}, testInfo) => {
+  const child = spawn(
+    'python',
+    ['-u', '-m', 'checks.commerce_demo', '--us', '--clean'],
+    {
+      stdio: ['pipe', 'pipe', 'inherit'],
+    }
+  );
+  const lines = createInterface({ input: child.stdout })[
+    Symbol.asyncIterator
+  ]();
+  const baseURL = (await lines.next()).value;
+  expect(baseURL).toMatch(/^http:\/\/127\.0\.0\.1:/);
+  const admin = await browser.newPage({ baseURL });
+  const visitor = await browser.newPage({
+    baseURL,
+    viewport: { width: 375, height: 800 },
+  });
+  admin.on('dialog', (d) => d.accept());
+  try {
+    await visitor.goto('/');
+    await expect(visitor).toHaveTitle('Store');
+    await expect(visitor.locator('body')).not.toContainText(/nerf|blaster/i);
+    await admin.goto('/admin');
+    await fill(admin.locator('main'), {
+      email: 'dispatch@foamfield.test',
+      password: 'demo-dispatch',
+    });
+    await click(admin, 'Sign in');
+    const setup = admin.getByRole('link', { name: /Edit store name/ });
+    await expect(setup).toBeVisible();
+    await admin.screenshot({ path: testInfo.outputPath('setup.png') });
+    await setup.click();
+    await admin.getByLabel('Website name', { exact: true }).fill('Ocean & Sky');
+    await admin.getByLabel('Title suffix', { exact: true }).fill('Gifts');
+    await admin
+      .getByLabel('Empty cart message', { exact: true })
+      .fill('Nothing here yet');
+    await admin
+      .getByLabel('Continue shopping link', { exact: true })
+      .fill('Explore & shop');
+    await click(admin, 'Save draft');
+    await expect(button(admin, 'Apply to demo')).toBeEnabled();
+    await visitor.reload();
+    await expect(visitor).toHaveTitle('Store');
+    await click(admin, 'Apply to demo');
+    await expect(admin.locator('.cms-state')).toContainText('Applied');
+    await visitor.reload();
+    await expect(visitor).toHaveTitle('Ocean & Sky | Gifts');
+    await visitor.goto('/cart');
+    await expect(visitor.locator('main')).toContainText('Nothing here yet');
+    await expect(
+      visitor.getByRole('link', { name: 'Explore & shop' })
+    ).toBeVisible();
+    await admin.reload();
+    await expect(admin).toHaveTitle('Ocean & Sky Admin');
+    await expect(admin.getByLabel('Website name', { exact: true })).toHaveValue(
+      'Ocean & Sky'
+    );
+    await visitor.goto('/admin?section=editor&panel=brand');
+    await expect(button(visitor, 'Sign in')).toBeVisible();
+    await expect(visitor.getByLabel('Website name')).toHaveCount(0);
+  } finally {
+    await admin.close();
+    await visitor.close();
+    const stopped = once(child, 'exit');
+    child.stdin.end();
+    await stopped;
+  }
+});
+
 test('desktop administrator and mobile customer complete a synthetic sale and return', async ({
   browser,
 }) => {
@@ -76,7 +149,7 @@ test('desktop administrator and mobile customer complete a synthetic sale and re
       feature: 'Foldable',
       description: 'Original paper puzzle',
     });
-    await modal.getByLabel('Category').selectOption('Puzzles');
+    await modal.getByLabel('Category').fill('Paper goods');
     const png = await admin.evaluate(() => {
       const canvas = document.createElement('canvas');
       canvas.width = canvas.height = 360;
@@ -105,6 +178,12 @@ test('desktop administrator and mobile customer complete a synthetic sale and re
     await expect(
       admin.getByText('Paper puzzle', { exact: true })
     ).toBeVisible();
+    await expect(admin.getByText('Paper goods', { exact: true })).toBeVisible();
+    await mobile.goto('/collections?category=Paper%20goods');
+    await expect(mobile.locator('#category')).toHaveValue('Paper goods');
+    await expect(mobile.locator('#collection-grid')).toContainText(
+      'Paper puzzle'
+    );
     await tab('Inventory');
     const row = admin.getByRole('row').filter({ hasText: 'Paper puzzle' });
     await click(row, 'Adjust stock');
@@ -203,7 +282,10 @@ test('desktop administrator and mobile customer complete a synthetic sale and re
     await expect(mobile.locator('main [name=name]')).toHaveValue('Sam Example');
     await click(mobile, 'Review order');
     await expect(mobile.locator('#quote')).toContainText('$31.95');
-    await mobile.screenshot({ path: 'work/qa-puzzle-checkout.png', fullPage: true });
+    await mobile.screenshot({
+      path: 'work/qa-puzzle-checkout.png',
+      fullPage: true,
+    });
     await click(mobile, 'Continue to demo payment');
     await click(mobile, 'Simulate decline');
     await expect(mobile.locator('main')).toContainText('Test payment declined');

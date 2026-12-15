@@ -20,7 +20,8 @@ def main():
                 "LOCAL_POSTCODES",
             ):
                 os.environ.pop(key)
-        os.environ.update(STORE_MARKET="US" if "--us" in sys.argv else "AU", DEMO_MODE="1", MCF_MODE="mock", DATABASE_PATH=str(Path(directory) / "test.sqlite3"))
+        os.environ.update(STORE_MARKET="US" if "--us" in sys.argv else "AU", DEMO_MODE="1", DEMO_SAMPLE_CATALOG="0",
+                          MCF_MODE="mock", DATABASE_PATH=str(Path(directory) / "test.sqlite3"))
         import server
         from mcf.config import Permit, digest
         from mcf.service import Service, candidate

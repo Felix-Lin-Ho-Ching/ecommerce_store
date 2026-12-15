@@ -13,7 +13,7 @@ FONTS = {
     "Georgia": "Georgia, serif",
     "Arial": "Arial, sans-serif",
 }
-BRAND = {
+BRAND: dict[str, str | int | dict[str, str] | None] = {
     "name": "Foam Field",
     "logo": None,
     "favicon": None,
@@ -64,7 +64,7 @@ COPY: dict[str, dict] = {
     },
     "catalog": {
         "label": "SHOP THE RANGE",
-        "heading": "Pick your blaster",
+        "heading": "Shop",
         "description": "",
     },
     "guides": {
@@ -137,8 +137,19 @@ def colour(value):
     )
 
 
+SHOP_LABELS = {
+    "add": "Add to cart",
+    "options": "Choose options",
+    "sold": "Sold out",
+    "viewCart": "View cart",
+    "checkout": "Checkout",
+    "empty": "Your cart is empty.",
+    "continue": "Keep shopping",
+    "review": "Review order",
+    "emptyCatalog": "No products in this category.",
+}
 BRAND.update(
-    tagline="Nerf Blasters & Gear",
+    tagline="",
     mobileLogo=None,
     width=1280,
     headingSize=44,
@@ -148,6 +159,7 @@ BRAND.update(
     headerText="",
     footerText="",
     sample=True,
+    labels=SHOP_LABELS,
 )
 COLUMNS.update(
     cards=4,
@@ -426,7 +438,7 @@ def shell(sample):
         "templates": {
             k: {"title": title, "description": "", "sections": [component("core")]}
             for k, title in (
-                ("collection", "Shop Nerf toys" if sample else "Shop"),
+                ("collection", "Shop"),
                 ("product", ""),
                 ("cart", "Your cart"),
                 ("checkout", "Checkout"),
@@ -453,6 +465,16 @@ def upgrade(doc):
     """Read v1 snapshots without rewriting the original bytes or IDs."""
     if set(doc) != {"brand", "sections"}:
         defaults = shell(False)["templates"]
+        doc["brand"].setdefault("labels", SHOP_LABELS.copy())
+        # Retire only old sample headings. Leave merchant copy and stored versions intact.
+        if doc["brand"].get("sample"):
+            if doc["brand"].get("tagline") == "Nerf Blasters & Gear":
+                doc["brand"]["tagline"] = ""
+            if doc["templates"]["collection"]["title"] == "Shop Nerf toys":
+                doc["templates"]["collection"]["title"] = "Shop"
+            for item in doc["sections"]:
+                if item["kind"] == "catalog" and item["heading"] == "Pick your blaster":
+                    item["heading"] = "Shop"
         for key in ("checkout", "account"):
             doc["templates"].setdefault(key, defaults[key])
         for _, sections, _ in regions(doc):
@@ -461,7 +483,7 @@ def upgrade(doc):
                     item.setdefault("clip", None)
                     item.setdefault("mobileClip", None)
         return doc
-    result = shell(True) | {"brand": BRAND | doc["brand"], "sections": []}
+    result = shell(True) | {"brand": deepcopy(BRAND) | doc["brand"], "sections": []}
     for old in doc["sections"]:
         kind = old["kind"]
         s = component(kind) | old
@@ -494,12 +516,12 @@ def upgrade(doc):
                 ],
             )
         result["sections"].append(s)
-    return result
+    return upgrade(result)
 
 
 def starter():
     return shell(False) | {
-        "brand": BRAND
+        "brand": deepcopy(BRAND)
         | {
             "name": "Store",
             "tagline": "",
@@ -531,7 +553,13 @@ def align(value):
 
 
 def destination(value, optional=False):
-    plain(value, 500, not optional)
+    plain(
+        value,
+        750
+        if isinstance(value, str) and value.startswith("/collections?category=")
+        else 500,
+        not optional,
+    )
     if value == "" and optional:
         return
     check(
@@ -556,7 +584,7 @@ def destination(value, optional=False):
     if re.fullmatch(r"page:[a-z0-9-]{1,64}|/products/[a-z0-9-]{1,100}", value):
         return
     if re.fullmatch(
-        r"/collections\?category=(?:[\w.-]|%[0-9A-Fa-f]{2}|\+){1,200}", value
+        r"/collections\?category=(?:[\w.!~*'()-]|%[0-9A-Fa-f]{2}|\+){1,240}", value
     ):
         plain(unquote(value), 240, True)
         return
@@ -669,6 +697,9 @@ def validate(doc):
     keys(b, BRAND)
     plain(b["name"], 60, True)
     plain(b["tagline"], 120)
+    keys(b["labels"], SHOP_LABELS)
+    for label in b["labels"].values():
+        plain(label, 80, True)
     for k in (
         "primary",
         "secondary",

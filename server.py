@@ -28,7 +28,7 @@ from auth import password_hash, token, token_verifier
 from cms.content import Invalid
 from cms.render import storefront
 from mcf import contracts
-from mcf.config import CATEGORIES, Config
+from mcf.config import Config
 from mcf.service import Service
 from mcf.spapi import Problem
 
@@ -63,6 +63,7 @@ SESSION_TTL = DAY
 DEMO_INVITE_TTL = 30 * 60
 TOKEN_PATTERN = re.compile(r'[A-Za-z0-9_-]{32}')
 DEMO = os.getenv('DEMO_MODE', '1') == '1'
+SAMPLE_CATALOG = DEMO and os.getenv('DEMO_SAMPLE_CATALOG') == '1'
 STRIPE_KEY = os.getenv('STRIPE_SECRET_KEY')
 WEBHOOK_SECRET = os.getenv('STRIPE_WEBHOOK_SECRET')
 BASE = os.getenv('PUBLIC_URL', '').rstrip('/')
@@ -199,7 +200,7 @@ with closing(connect()) as db, db:
     );
     """)
     db.executescript((ROOT / 'mcf' / 'schema.sql').read_text(encoding='utf-8'))
-    cms.migrate(db, DEMO)
+    cms.migrate(db, SAMPLE_CATALOG)
     store.migrate(db)
     store.market.initialize(db, DEMO)
     store.payments.bind(db, DEMO, STRIPE_KEY)
@@ -216,7 +217,7 @@ with closing(connect()) as db, db:
     legacy_sessions = db.execute('SELECT id FROM sessions WHERE length(id)=32').fetchall()
     db.executemany('UPDATE sessions SET id=? WHERE id=?',
                    ((token_verifier(row['id']), row['id']) for row in legacy_sessions))
-    if DEMO:
+    if SAMPLE_CATALOG:
         db.executemany("""INSERT OR IGNORE INTO products(id,name,category,series,price,image,description,feature)
                    VALUES (:id,:name,:category,:series,:price,:image,:description,:feature)""", CATALOG)
         # Update only references to the original bundled illustrations. Keep staff photos and edits.
@@ -415,8 +416,9 @@ def manage_catalog(db, data):
         db.execute('UPDATE products SET active=? WHERE id=?', (action == 'restore', product_id))
         return {'ok': True}
     require(action == 'save', 'Unknown catalog action.')
-    category = field(data, 'category')
-    require(category in ('Blasters', 'Darts & Gear', *CATEGORIES), 'Choose a product category.')
+    category = field(data, 'category', 60)
+    require(category.casefold() != 'all' and category.isprintable() and not re.search(r'[<>]', category),
+            'Use a category name other than All, without markup.')
     price = field(data, 'price', 9)
     require(re.fullmatch(r'[0-9]{1,6}(\.[0-9]{1,2})?', price), f'Enter a valid {CURRENCY.upper()} price.')
     dollars, _, cents = price.partition('.')
@@ -1441,8 +1443,6 @@ def render_public_html(file, nonce='', preview=None, path='/', *, snapshot=None,
         doc=preview or snapshot or cms.applied(db,DEMO)
         if file.name=='admin.html':
             html=html.replace('src="/cms.js"', f'src="/cms.js" nonce="{nonce}"')
-            if DEMO:
-                doc=cms.content.starter()
         if view is None:
             view = 'home'
             if file.name == 'shop.html':
