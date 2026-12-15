@@ -155,6 +155,7 @@ def maintenance(db, demo, base, now):
             )
             _views = 0
     db.execute("DELETE FROM baskets WHERE updated<?", (now - 30 * 86400,))
+    db.execute("DELETE FROM basket_reviews WHERE created<?", (now - 86400,))
     db.execute(
         "DELETE FROM basket_orders WHERE oid IN (SELECT id FROM orders WHERE payment<>'pending')"
     )

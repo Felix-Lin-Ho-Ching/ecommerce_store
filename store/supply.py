@@ -88,19 +88,26 @@ def reserve(db, oid, line):
             "Stock changed or there are insufficient units. Refresh and try again.",
             409,
         )
-        db.execute("INSERT INTO owed VALUES(?,?,?)", (oid, vid, delayed))
+        db.execute(
+            "INSERT INTO owed(oid,variant,qty,revision) SELECT ?,variant,?,revision FROM incoming WHERE variant=?",
+            (oid, delayed, vid),
+        )
     change_stock(db, vid, -(qty - delayed), "Order " + oid, oid)
 
 
 def release(db, oid, vid, qty):
     r = db.execute(
-        "SELECT qty FROM owed WHERE oid=? AND variant=?", (oid, vid)
+        "SELECT qty,revision FROM owed WHERE oid=? AND variant=?", (oid, vid)
     ).fetchone()
     if r:
         check(qty >= r[0], "Reconcile outstanding quantities first.", 409)
         qty -= r[0]
         db.execute("DELETE FROM owed WHERE oid=? AND variant=?", (oid, vid))
-        db.execute("UPDATE incoming SET units=units+? WHERE variant=?", (r[0], vid))
+        # Closing or replacing the offer must survive cancellation of older orders.
+        db.execute(
+            "UPDATE incoming SET units=units+? WHERE variant=? AND revision=?",
+            (r[0], vid, r[1]),
+        )
     change_stock(db, vid, qty, "Restock " + oid)
 
 
@@ -374,6 +381,12 @@ def change(db, data):
                     (allocated, vid, hold["oid"]),
                 )
             qty -= allocated
+        # Reserved units already reduced the incoming offer at checkout. Only
+        # the unallocated balance now moves from the offer to on-hand stock.
+        if qty:
+            db.execute(
+                "UPDATE incoming SET units=max(units-?,0) WHERE variant=?", (qty, vid)
+            )
         return rid
     v = variant(db, data)
     vid = v["id"]
@@ -381,7 +394,9 @@ def change(db, data):
         kind = field(data, "kind")
         check(kind in ("Preorder", "Backorder"))
         db.execute(
-            "INSERT OR REPLACE INTO incoming VALUES(?,?,?,?)",
+            """INSERT INTO incoming(variant,kind,due,units) VALUES(?,?,?,?)
+            ON CONFLICT(variant) DO UPDATE SET kind=excluded.kind,due=excluded.due,
+              units=excluded.units,revision=incoming.revision+1""",
             (vid, kind, day(data), number(data, "units", 0, 10000)),
         )
         return vid

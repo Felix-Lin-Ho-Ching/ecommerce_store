@@ -15,6 +15,19 @@ Use fictional data. Keep the payment simulator enabled. Leave external shipping 
 7. In **Purchasing**, receive two separate lots against an outstanding preorder. Check that the first receipt remains allocated and the order cannot ship until complete. Reconcile costs in **Financials** and export a journal from **Bookkeeping**.
 8. Invite limited staff, grant one section and verify access from a separate browser profile. Test the deployment-specific steps in the [operator guide](OPERATIONS.md) on the intended host.
 
+## Regression checks for the eight review findings
+
+Use a separate disposable store and fictional customers for these checks. The automated tests in [operations checks](../checks/operations_checks.py), [commerce browser tests](../checks/commerce.spec.mjs) and [storefront tests](../checks/storefront.spec.mjs) exercise the same scenarios.
+
+1. Submit an inquiry, delete the disposable account and create another at the same address. The new account should see no earlier conversations or labels. A guest return becomes visible only after a verified receipt claim.
+2. Offer five incoming units with no on-hand stock. Reserve two and receive all five across one or more receipts. The catalog should show three remaining and refuse an order for four. Closing the offer must survive cancellation of an older preorder.
+3. Open a saved address in one tab and sign out or delete the account in another. The first tab should clear the address. Verify that an expired session also clears on return to the tab.
+4. Open Privacy and check the explanation of server cart storage, the guest cookie, 30-day cleanup and carrier data sharing.
+5. On two signed-in devices, review two units on the first and add one on the second. The first device should require another review. An item added while payment is being confirmed should remain in the cart.
+6. Use a different receipt email on an account order. Return conversations should follow the order owner. The other account should have no thread.
+7. Assign a task to a limited employee. Verify completion in **My tasks** and that another employee cannot see or complete it.
+8. Place an outstanding inquiry behind 300 newer closed cases. Verify open-first sorting, the open filter, pagination and earlier messages in the conversation.
+
 ## Check the store identity
 
 For an empty store whose edits survive a restart, use the [standard local preview](../README.md#preview) with a dedicated database. Open `/admin` and use the demo credentials shown on the sign-in page. Select **Overview → Edit store name**. Enter a name, leave the title suffix blank, and change the empty cart message. Save a draft. A separate visitor should see the previous title until you choose **Apply to demo**. Refresh the homepage, cart and admin panel. Check the new name after a restart with the same database. The admin sign-in page uses the applied identity. Customer accounts must have no editor access.

@@ -1,4 +1,21 @@
-# FOAMFIELD data privacy review
+# Store data privacy review
+
+## Current behavior on 16 December 2026
+
+Migration 14 applies the following changes to the earlier review. The checks use synthetic identities and isolated local data.
+
+| Area | Data and access |
+| --- | --- |
+| Customer support | Order cases, public replies and return label links follow the owning customer ID. Guest orders require a verified receipt claim before account access. A different notification address does not confer access. Internal notes stay in the service desk. Signed-in standalone inquiries are attached to a customer only when the submitted address matches the account. Legacy or guest inquiries without an authenticated author stay with staff. |
+| Account deletion | Sign-in credentials, sessions, profile, addresses, subscriptions, saved products, reminders, watches, reviews and the account cart are removed. Historical transaction and support records are retained separately. A new account using the same email cannot inherit conversations. Linked cases have a record of the deleted account to prevent follow-up emails to a recycled address. |
+| Shopping | The server database stores cart item IDs, names, quantities and modification times. Guest access uses an HttpOnly cookie valid for 30 days. Account carts can be shared across signed-in devices. The maintenance worker removes cart lines unchanged for 30 days and checkout review fingerprints older than one day. Order snapshots are cleared on payment or during cleanup of completed or cancelled checkouts. Saved products and alerts belong to the account. |
+| Browser | The current tab stores recently viewed product IDs in session storage. A cross-tab notification carries no customer data. If broadcast channels are unavailable, a random change marker in local storage provides the notification. Account views recheck identity when the tab regains focus. Tracking links can remain in browser history. |
+| Shipping | When enabled, carrier quotes send the recipient name and delivery address, origin and parcel measurements to Shippo. Store records include labels, tracking details and shipment history. Treat label URLs and bearer tracking links as private. |
+| Employees | Administrators assign tasks. Staff, administrators and drivers see and complete only their assigned work in My tasks. Employees need separate permission for the service desk. |
+
+See the [operations guide](OPERATIONS.md) for upgrade behavior and the [test plan](MANUAL_TESTING.md) for checks. The remaining material records earlier reviews.
+
+## Historical scope
 
 Reviewed on 9 December 2026 on `dev/frontend-maintenance`. The inventory describes the application source as reviewed. Runtime evidence comes from an isolated loopback demo using fictional identities, generated credentials and disposable SQLite fixtures. Existing customer files, databases, deployment settings, backups and production logs were outside scope.
 

@@ -695,6 +695,7 @@ def checkout(db, data, customer, guest=None):
         preview = checkout_quote(db, data)
         bound = MCF.bind(db, preview['items'])
     db.execute('BEGIN IMMEDIATE')
+    store.retail.validate_review(db, key if preview else attempt, store.retail.owner(customer, guest))
     quote = checkout_quote(db, data, estimate=preview['estimate'] if preview else None, customer=customer)
     lines, method, subtotal, shipping, code, discount, total = (
         quote[key] for key in ('items', 'method', 'subtotal', 'shipping', 'code', 'discount', 'total'))
@@ -1397,6 +1398,7 @@ class Handler(BaseHTTPRequestHandler):
                 MCF.issue_quote(db, data, quote, key)
             else:
                 key = token()
+            store.retail.remember_review(db, key, store.retail.owner(user, self.basket_key()))
             quote['checkoutKey'] = key
             return quote
         if route == '/api/checkout':
@@ -1509,7 +1511,10 @@ class Handler(BaseHTTPRequestHandler):
                 store.accounts.limit(db,'support'+email,5)
             db.execute('INSERT INTO requests(id,kind,email,detail) VALUES (?,?,?,?)',
                        (ticket, route.removeprefix('/api/'), email, field(data, 'detail', 1000)))
-            store.desk.ticket(db,route.removeprefix('/api/'),email,field(data,'detail',1000),reference=ticket)
+            author = self.user(db)
+            owner = author['id'] if author and author['role'] == 'customer' and author['email'] == email else None
+            store.desk.ticket(db,route.removeprefix('/api/'),email,field(data,'detail',1000),
+                              reference=ticket,customer_id=owner)
             if route=='/api/support':
                 store.mail.enqueue(db,'support',email,detail=ticket)
             return {'id': ticket}

@@ -555,3 +555,125 @@ test('sellable prices, missing pages, shared cart edits and withdrawn products',
     await stopped;
   }
 });
+
+async function privateFixture(browser, run) {
+  const child = spawn(
+    'python',
+    ['-u', '-m', 'checks.commerce_demo', '--us', '--clean', '--privacy'],
+    { stdio: ['pipe', 'pipe', 'inherit'] }
+  );
+  const lines = createInterface({ input: child.stdout })[
+    Symbol.asyncIterator
+  ]();
+  const baseURL = (await lines.next()).value;
+  expect(baseURL).toMatch(/^http:\/\/127\.0\.0\.1:/);
+  const context = await browser.newContext({ baseURL });
+  try {
+    await run(context);
+  } finally {
+    await context.close();
+    const stopped = once(child, 'exit');
+    child.stdin.end();
+    await stopped;
+  }
+}
+const sampleLogin = async (
+  page,
+  path,
+  email,
+  password = 'fictional session password'
+) => {
+  await page.goto(path);
+  await fill(page.locator('main'), { email, password });
+  await click(page.locator('main'), 'Sign in');
+};
+
+for (const action of ['sign out', 'delete account', 'expire session']) {
+  test(
+    'Open tabs forget private addresses on ' + action,
+    async ({ browser }) => {
+      await privateFixture(browser, async (context) => {
+        if (action === 'delete account')
+          await context.addInitScript(() => {
+            delete window.BroadcastChannel;
+          });
+        const profile = await context.newPage();
+        await sampleLogin(profile, '/account', 'member@sample.test');
+        await click(profile, 'Profile & privacy');
+        await expect(profile.locator('main')).toContainText(
+          '34 Fictional Avenue'
+        );
+        const other = await context.newPage();
+        await other.goto('/account');
+        await expect(button(other, 'Sign out')).toBeVisible();
+        if (action === 'sign out') await click(other, 'Sign out');
+        else if (action === 'delete account') {
+          other.on('dialog', (dialog) => dialog.accept());
+          await click(other, 'Profile & privacy');
+          await open(other, 'Delete account');
+          await fill(other.locator('main'), {
+            password: 'fictional session password',
+          });
+          await click(other, 'Delete permanently');
+        } else {
+          await context.clearCookies();
+          await profile.bringToFront();
+          await profile.evaluate(() =>
+            window.dispatchEvent(new Event('focus'))
+          );
+        }
+        await expect(button(profile, 'Sign in')).toBeVisible();
+        await expect(profile.locator('body')).not.toContainText(
+          '34 Fictional Avenue'
+        );
+        await expect(profile.locator('body')).not.toContainText(
+          'member@sample.test'
+        );
+        if (action !== 'expire session')
+          await expect(button(other, 'Sign in')).toBeVisible();
+      });
+    }
+  );
+}
+test('Limited employee can complete their assigned work in admin', async ({
+  browser,
+}) => {
+  await privateFixture(browser, async (context) => {
+    const employee = await context.newPage();
+    await sampleLogin(employee, '/admin', 'employee@sample.test');
+    await expect(employee.locator('main h1')).toHaveText('My tasks');
+    await expect(employee.locator('#admin-nav button')).toHaveCount(1);
+    await expect(employee.locator('main')).toContainText(
+      'Check sample parcels'
+    );
+    await click(employee, 'Mark complete');
+    await expect(employee.locator('main')).toContainText('No open tasks.');
+    await employee.reload();
+    await expect(employee.locator('main')).toContainText('No open tasks.');
+  });
+});
+test('Service desk keeps outstanding requests visible with hundreds of newer cases', async ({
+  browser,
+}) => {
+  await privateFixture(browser, async (context) => {
+    const admin = await context.newPage();
+    await sampleLogin(
+      admin,
+      '/admin?section=care',
+      'dispatch@foamfield.test',
+      'demo-dispatch'
+    );
+    await expect(admin.locator('main h1')).toHaveText('Service desk');
+    await expect(admin.locator('main summary').first()).toContainText(
+      'REQ-EARLY'
+    );
+    await admin.getByRole('link', { name: 'Next', exact: true }).click();
+    await expect(admin.locator('main')).toContainText('Page 2 of 8');
+    await admin.getByRole('link', { name: 'Open cases', exact: true }).click();
+    const cases = admin.locator('main .operations > details > summary');
+    await expect(cases).toHaveCount(1);
+    await expect(cases).toContainText('REQ-EARLY');
+    await cases.click();
+    await expect(admin.locator('main')).toContainText('Earlier task');
+  });
+});

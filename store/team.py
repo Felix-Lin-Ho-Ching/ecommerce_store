@@ -127,7 +127,7 @@ def change(db, user, demo, data):
 
 
 def tasks(db, user, data=None):
-    check(user and user["role"] in ("driver", "admin"), "Staff only.", 403)
+    check(user and user["role"] in ("driver", "admin", "staff"), "Staff only.", 403)
     if data is not None:
         tid = number(data, "id")
         check(

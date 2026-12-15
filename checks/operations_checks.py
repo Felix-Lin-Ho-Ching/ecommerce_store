@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 from checks import market_checks as us
-from store import carrier, jobs, mail, supply, workspace
+from store import accounts, carrier, jobs, mail, supply, workspace
 from store.common import Invalid
 
 SKU = us.SKU
@@ -457,3 +457,306 @@ class OperationsChecks(us.USFixture):
                 "SELECT * FROM outbox WHERE kind='restock'"
             ).fetchone()
             self.assertIsNone(mail.compose(self.db, row, True, "http://localhost"))
+
+    def deliver(self, oid):
+        self.ops(
+            "dispatch",
+            {
+                "action": "package",
+                "id": oid,
+                "carrier": "Demo",
+                "tracking": "package-" + oid,
+                "qty0": 2,
+            },
+        )
+        parcel = next(p for p in self.ops("dispatch")["packages"] if p["oid"] == oid)
+        self.ops("dispatch", {"action": "received", "id": oid, "package": parcel["id"]})
+
+    def test_deleted_identity_cannot_inherit_cases_or_reply(self):
+        self.login()
+        oid, _ = self.create()
+        ref = self.shop(
+            "cases",
+            {"action": "case", "kind": "Support", "id": oid, "body": "Earlier inquiry"},
+        )["reference"]
+        ticket = self.ops("care")["tickets"][0]["id"]
+        reply = {"action": "reply", "ticket": ticket, "body": "Private response"}
+        self.ops("care", reply)
+        inquiry = self.shop(
+            "support", {"email": EMAIL, "detail": "Signed-in question"}
+        )["id"]
+        self.assertEqual(
+            {t["reference"] for t in self.shop("cases")["tickets"]}, {ref, inquiry}
+        )
+        other = self.sign_in("different@sample.test", PASS, signup=True)
+        self.assertFalse(self.shop("cases", cookie=other)["tickets"])
+        self.shop("profile", {"action": "delete", "password": PASS})
+        self.assertIsNone(self.shop("me")["user"])
+        self.login()
+        self.assertEqual(self.shop("cases")["tickets"], [])
+        for identifier in (ref, inquiry):
+            self.shop(
+                "cases",
+                {
+                    "action": "reply",
+                    "reference": identifier,
+                    "body": "Must not be sent",
+                },
+                404,
+            )
+        self.ops("care", reply, 409)
+        self.assertEqual(len(self.ops("care")["tickets"]), 2)
+
+    def test_unclaimed_guest_cases_and_labels_require_receipt(self):
+        quote = self.call("checkout-quote", us.CART)
+        token = self.call("checkout", us.CART | {"expected": quote})["tracking"]
+        self.call("demo-pay", {"token": token, "outcome": "approve"})
+        oid = self.call("track?token=" + token)["id"]
+        self.deliver(oid)
+        self.call("return", {"token": token, "reason": "Guest return"})
+        ref = self.ops("care")["tickets"][0]["reference"]
+        with self.db:
+            self.db.execute(
+                "INSERT INTO labels(id,oid,kind,url,tracking,carrier) VALUES('L',?,'return','https://example.test/label','X','Test')",
+                (oid,),
+            )
+        self.login()
+        self.assertFalse(self.shop("cases")["tickets"])
+        reply = {"action": "reply", "reference": ref, "body": "About my parcel"}
+        self.shop("cases", reply, 404)
+        order = self.db.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone()
+        self.shop(
+            "profile",
+            {
+                "action": "claim",
+                "order": oid,
+                "code": accounts.receipt_code(self.db, True, order),
+            },
+        )
+        thread = self.shop("cases")["tickets"][0]
+        self.assertEqual(thread["reference"], ref)
+        self.assertEqual(thread["labels"][0]["tracking"], "X")
+        self.shop("cases", reply)
+
+    def test_receipt_address_is_not_case_owner(self):
+        self.login()
+        alternate = "receipt@sample.test"
+        oid, token = self.create(email=alternate)
+        self.shop(
+            "cases", {"action": "address", "id": oid, "street": "22 Example Lane"}
+        )
+        self.deliver(oid)
+        self.call("return", {"token": token, "reason": "Exchange request"})
+        tickets = self.shop("cases")["tickets"]
+        self.assertEqual({c["kind"] for c in tickets}, {"address", "Return"})
+        other = self.sign_in(alternate, PASS, signup=True)
+        self.assertFalse(self.shop("cases", cookie=other)["tickets"])
+        for ticket in tickets:
+            reply = {
+                "action": "reply",
+                "reference": ticket["reference"],
+                "body": "Follow up",
+            }
+            self.shop("cases", reply, 404, other)
+            self.shop("cases", reply)
+            self.ops(
+                "care",
+                {"action": "reply", "ticket": ticket["id"], "body": "Owner only"},
+            )
+        recipients = self.db.execute(
+            "SELECT recipient FROM outbox WHERE payload LIKE '%Owner only%'"
+        ).fetchall()
+        self.assertEqual([r[0] for r in recipients], [EMAIL, EMAIL])
+
+    def test_partial_receipts_retire_unsold_forecast_once(self):
+        self.login()
+        with self.db:
+            self.db.execute("UPDATE variants SET stock=0 WHERE id=?", (SKU,))
+        self.ops(
+            "supply",
+            V
+            | {
+                "action": "incoming",
+                "kind": "Preorder",
+                "units": 5,
+                "due": "2099-01-01",
+            },
+        )
+        self.create()
+        self.ops("supply", {"action": "supplier", "name": "Paper", "contact": EMAIL})
+        for rid, qty, free, owed in [(1, 1, 0, 1), (2, 3, 2, 0), (3, 1, 3, 0)]:
+            self.ops(
+                "supply",
+                V
+                | {
+                    "action": "purchase",
+                    "qty": qty,
+                    "cost": 400,
+                    "supplier": 1,
+                    "warehouse": 1,
+                },
+            )
+            self.ops(
+                "supply", {"action": "receive", "id": rid, "lot": "Batch " + str(rid)}
+            )
+            state = self.ops("supply")
+            self.assertEqual(sum(r["qty"] for r in state["owed"]), owed)
+            self.assertEqual(
+                self.db.execute(
+                    "SELECT stock FROM variants WHERE id=?", (SKU,)
+                ).fetchone()[0],
+                free,
+            )
+            v = next(
+                v
+                for p in self.call("catalog")["products"]
+                for v in p["variants"]
+                if v["id"] == SKU
+            )
+            self.assertEqual(v["stock"], 3)
+            self.shop("checkout-quote", us.CART | {"items": {SKU: 4}}, 409)
+        self.assertNotIn("arrival", v)
+        self.create(items={SKU: 3})
+        self.assertFalse(self.ops("supply")["owed"])
+        self.shop("checkout-quote", us.CART | {"items": {SKU: 1}}, 409)
+
+    def test_cancelling_old_order_does_not_reopen_a_closed_offer(self):
+        self.login()
+        with self.db:
+            self.db.execute("UPDATE variants SET stock=0 WHERE id=?", (SKU,))
+        offer = V | {
+            "action": "incoming",
+            "kind": "Backorder",
+            "units": 2,
+            "due": "2099-01-01",
+        }
+        self.ops("supply", offer)
+        oid, _ = self.create()
+        self.ops("supply", offer | {"units": 0})
+        self.shop("cases", {"action": "cancel", "id": oid})
+        for action in ("refund", "restock"):
+            self.call("fulfillment", {"action": action, "id": oid}, 200, True)
+        self.assertFalse(self.ops("supply")["owed"])
+        self.shop("checkout-quote", us.CART, 409)
+
+    def test_another_device_changes_cart_before_and_after_checkout(self):
+        self.login()
+        second = self.sign_in(EMAIL, PASS)
+        add = V | {"action": "change", "delta": 1}
+        for _ in range(2):
+            self.shop("basket", add)
+        quote = self.shop("checkout-quote", us.CART)
+        self.shop("basket", add, cookie=second)
+        self.shop("checkout", us.CART | {"expected": quote}, 409)
+        self.assertEqual(self.shop("basket")["items"], {SKU: 3})
+        self.assertEqual(
+            self.db.execute("SELECT count(*) FROM orders").fetchone()[0], 0
+        )
+        cart = us.CART | {"items": {SKU: 3}}
+        revised = self.shop("checkout-quote", cart)
+        result = self.shop("checkout", cart | {"expected": revised})
+        self.shop("basket", add, cookie=second)
+        self.call("demo-pay", {"token": result["tracking"], "outcome": "approve"})
+        self.assertEqual(self.shop("basket")["items"], {SKU: 1})
+
+        single = us.CART | {"items": {SKU: 1}}
+        checkout = self.shop(
+            "checkout", single | {"expected": self.shop("checkout-quote", single)}
+        )
+        self.shop("basket", add | {"delta": -1}, cookie=second)
+        for _ in range(2):
+            self.shop("basket", add, cookie=second)
+        self.call("demo-pay", {"token": checkout["tracking"], "outcome": "approve"})
+        self.assertEqual(self.shop("basket")["items"], {SKU: 2})
+
+    def test_staff_complete_only_own_tasks(self):
+        with self.db:
+            self.app.add_user(self.db, EMAIL, PASS, "staff")
+            self.app.add_user(self.db, "second@sample.test", PASS, "staff")
+        uid = self.db.execute(
+            "SELECT id FROM users WHERE email=?", (EMAIL,)
+        ).fetchone()[0]
+        self.ops("readiness", {"action": "permissions", "staff": uid, "supply": "on"})
+        self.buyer = self.sign_in(EMAIL, PASS)
+        other = self.sign_in("second@sample.test", PASS)
+        self.ops(
+            "team", {"action": "assign", "id": uid, "description": "Check receipt"}
+        )
+        task = self.shop("tasks")["tasks"][0]
+        self.assertEqual(task["description"], "Check receipt")
+        self.assertFalse(self.shop("tasks", cookie=other)["tasks"])
+        self.shop("tasks", {"id": task["id"]}, 404, other)
+        self.shop("tasks", {"id": task["id"]})
+        self.assertFalse(self.shop("tasks")["tasks"])
+        self.shop("operations/books", status=403)
+
+    def test_open_ticket_and_entire_thread_remain_reachable(self):
+        self.login()
+        ref = self.shop("support", {"email": EMAIL, "detail": "Unresolved"})["id"]
+        with self.db:
+            self.db.execute("UPDATE cases SET updated=datetime('now','-5 days')")
+            self.db.execute(
+                "INSERT INTO messages(ticket,author,body,internal) SELECT id,'Customer','Original text',0 FROM cases"
+            )
+            self.db.executemany(
+                "INSERT INTO cases(kind,email,summary,state,priority,reference) VALUES('Support',?,'Later','Closed','Normal',?)",
+                [(EMAIL, "REQ-demo-" + str(x)) for x in range(300)],
+            )
+            self.db.executemany(
+                "INSERT INTO messages(ticket,author,body,internal) VALUES(2,'Support','Later',0)",
+                [()] * 605,
+            )
+        result = self.ops("care")
+        self.assertEqual(result["total"], 301)
+        self.assertEqual(result["tickets"][0]["reference"], ref)
+        self.assertIn("Original text", [m["body"] for m in result["messages"]])
+        self.assertEqual(self.ops("care?queue=open")["total"], 1)
+        seen: set[int] = set()
+        for page in range(1, result["pages"] + 1):
+            items = self.ops("care?page=" + str(page))["tickets"]
+            seen.update(t["id"] for t in items)
+        self.assertEqual(len(seen), 301)
+        self.assertEqual(self.ops("care?queue=closed")["total"], 300)
+        self.ops("care?page=-1", status=400)
+        self.ops("care?queue=unknown", status=400)
+
+    def test_existing_cart_and_inquiries_after_upgrade(self):
+        # Replay the migration against a populated version 13 snapshot in memory.
+        import sqlite3
+        from contextlib import closing
+
+        from store import MIGRATIONS, desk, migrate, retail
+
+        with closing(sqlite3.connect(":memory:")) as db, db:
+            db.row_factory = sqlite3.Row
+            db.executescript(
+                """CREATE TABLE store_migrations(version INTEGER PRIMARY KEY);
+                INSERT INTO store_migrations VALUES(13);
+                CREATE TABLE orders(id TEXT PRIMARY KEY,customer_id INTEGER); INSERT INTO orders VALUES('prior',1);
+                """
+                + MIGRATIONS[12]
+                + ";"
+            )
+            db.execute(
+                "INSERT INTO baskets VALUES('customer:1','paper','Paper kit',2,unixepoch())"
+            )
+            db.execute("INSERT INTO incoming VALUES('paper','Preorder','2099-01-01',3)")
+            db.execute("INSERT INTO owed VALUES('prior','paper',1)")
+            db.execute(
+                "INSERT INTO cases(email,reference) VALUES(?,'legacy')", (EMAIL,)
+            )
+            db.execute(
+                "INSERT INTO cases(oid,email,reference) VALUES('prior','other@sample.test','known')"
+            )
+            migrate(db)
+            migrate(db)
+            account = {"id": 1, "email": EMAIL, "role": "customer"}
+            self.assertEqual(
+                [c["reference"] for c in desk.portal(db, account)["tickets"]], ["known"]
+            )
+            cart = retail.contents(db, "customer:1")
+            self.assertEqual(cart[0]["qty"], 2)
+            self.assertTrue(cart[0]["line_id"])
+            self.assertEqual(db.execute("SELECT units FROM incoming").fetchone()[0], 3)
+            self.assertEqual(db.execute("SELECT qty FROM owed").fetchone()[0], 1)
+            self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")

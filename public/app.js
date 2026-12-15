@@ -57,7 +57,52 @@ if (cartUpdates) cartUpdates.onmessage = async () => {
     if (summary) summary.innerHTML = '<p role="status">Cart updated in another tab. <a href="/cart">Check your cart before continuing.</a></p>';
   }
 };
-window.addEventListener('pageshow', e => { if(e.persisted && !document.querySelector('#admin-root')) location.reload(); });
+// Never put account details, tokens or addresses into cross-tab messages.
+const authChannel = 'BroadcastChannel' in window ? new BroadcastChannel('store-session') : null;
+const authSignal = 'store-session-change';
+let observedIdentity, identityEpoch = 0, checkingIdentity = false, clearingIdentity = false;
+const userKey = user => user ? String(user.id) + '/' + user.role : '';
+function forgetRecent() {
+  try { sessionStorage.removeItem('recent-products'); } catch { /* Storage may be disabled. */ }
+}
+function clearPrivateView() {
+  if (clearingIdentity) return;
+  clearingIdentity = true;
+  forgetRecent();
+  if (typeof storefrontEditor !== 'undefined') storefrontEditor.close();
+  // Clear old content immediately, even on a slow or disconnected network.
+  document.body.replaceChildren();
+  history.replaceState(null, '', location.pathname);
+  location.reload();
+}
+function announceIdentity() {
+  identityEpoch++;
+  observedIdentity = undefined;
+  forgetRecent();
+  if (authChannel) authChannel.postMessage('changed');
+  else {
+    try { localStorage.setItem(authSignal, String(Date.now()) + '-' + Math.random()); }
+    catch { /* The focus check also works without local storage. */ }
+  }
+}
+if (authChannel) authChannel.onmessage = clearPrivateView;
+window.addEventListener('storage', e => { if (e.key === authSignal) clearPrivateView(); });
+async function recheckIdentity() {
+  if (clearingIdentity || checkingIdentity || document.hidden || observedIdentity === undefined) return;
+  checkingIdentity = true;
+  const epoch = identityEpoch;
+  try {
+    const response = await fetch('/api/me', {cache:'no-store'});
+    if (!response.ok) throw new Error('Session unavailable');
+    const {user} = await response.json();
+    if (epoch === identityEpoch && userKey(user) !== observedIdentity) clearPrivateView();
+  } catch {
+    if (epoch === identityEpoch && observedIdentity) clearPrivateView();
+  } finally { checkingIdentity = false; }
+}
+window.addEventListener('focus', recheckIdentity);
+document.addEventListener('visibilitychange', recheckIdentity);
+window.addEventListener('pageshow', e => { if (e.persisted) clearPrivateView(); });
 document.addEventListener('click',async e=>{
   if (!e.target.closest('[data-dismiss-cart]')) return;
   showBasket(await api('basket',{action:'dismiss'}));
@@ -134,11 +179,15 @@ function setupVideos(doc, preview = false) {
 setupVideos(document);
 
 async function api(route, data) {
+  const epoch = identityEpoch;
   const result = await fetch('/api/' + route, data === undefined ? {} : {
     method: 'POST', headers: { 'Content-Type': 'application/json', ...(route === 'cms' && data.video === true ? {'X-CMS-Video':'1'} : {}) }, body: JSON.stringify(data)
   });
   const payload = await result.json();
   if (!result.ok) throw Object.assign(new Error(payload.error), { status: result.status });
+  if (route==='me' && epoch===identityEpoch) observedIdentity = userKey(payload.user);
+  if (data && (['login','signup','logout','password'].includes(route) ||
+      (route==='profile' && data.action==='delete'))) announceIdentity();
   return payload;
 }
 function toast(message) {
@@ -552,10 +601,15 @@ function showPrivacy() {
     ${escape(siteName)} stores account emails, password hashes, order and delivery details, newsletter emails,
     and inquiry emails and messages in its local database. Staff can review inquiries.
   </p>` + retention + `<p>
-    The browser keeps the cart locally, uses a session cookie for sign-in, and temporarily saves a checkout
-    tracking code in the tab. Sign-in sessions expire after 24 hours. Anyone with a tracking link can see order
+    We store your cart on our server. A cookie identifies a guest cart for up to 30 days. When you sign in,
+    we combine it with the cart on your account so you can shop across devices. We remove cart items after
+    30 days without a change during routine cleanup. We keep saved products, stock alerts and reminder preferences
+    with your account. This tab stores recently viewed product IDs until you sign out or close the tab.
+  </p><p>
+    A separate cookie keeps you signed in for up to 24 hours. Anyone with a tracking link can see order
     status, items, totals and the event timeline. Sign in to the account used for checkout to see recorded delivery details.
-  </p><p>When you choose Amazon delivery, the store uses your name, delivery address and selected items
+  </p><p>If the store uses Shippo, we send the recipient’s name and delivery address, plus parcel details,
+    to request rates and arrange shipping or returns. When you choose Amazon delivery, the store uses your name, delivery address and selected items
     for Amazon delivery estimates and fulfilment. Shipment updates may be emailed to the checkout address.
     Opening Directions sends the listed store address and postal code to Google Maps.</p>`);
 }
@@ -692,7 +746,7 @@ document.addEventListener('click', async event => {
     if (data.add) { toast(await changeCart(data.add, 1) ? 'Added to your cart' : 'No more units available'); return; }
     if (data.qty) { await changeCart(data.qty.slice(1), data.qty[0] === '+' ? 1 : -1); return cartView(); }
     if ('auth' in data) { authMode = authMode === 'signup' ? 'login' : 'signup'; return renderAuth('account'); }
-    if ('logout' in data) { await api('logout', {}); await refreshBasket(); if (location.pathname === '/account') return location.reload(); return dialog.close(); }
+    if ('logout' in data) { await api('logout', {}); return clearPrivateView(); }
     if (data.track) return location.assign(trackingPath(data.track));
     if ('refresh' in data) return await track(currentTrack, query.has('track'));
   } catch (error) { show('Something went wrong', '<p class="error">' + escape(error.message) + '</p>'); }
@@ -720,7 +774,7 @@ document.addEventListener('submit', async event => {
     } else if (kind === 'profile') {
       if (['delete','remove'].includes(data.action) && !confirm('Permanently remove this ' + (data.action === 'delete' ? 'account' : 'address') + '?')) return;
       await api(kind,data);
-      if (data.action === 'delete') {dialog.close(); if (location.pathname === '/account') return location.reload(); toast('Account deleted');}
+      if (data.action === 'delete') return clearPrivateView();
       else await profilePage();
     } else if (kind === 'access') {
       await api(kind,data);

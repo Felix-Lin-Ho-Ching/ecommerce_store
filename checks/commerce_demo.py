@@ -38,6 +38,25 @@ def main():
         import server
         from store.accounts import signed
 
+        if "--privacy" in sys.argv:
+            with closing(server.connect()) as db, db:
+                server.add_user(
+                    db, "member@sample.test", "fictional session password", "customer"
+                )
+                server.add_user(
+                    db, "employee@sample.test", "fictional session password", "staff"
+                )
+                db.execute("""INSERT INTO addresses(user_id,street,suburb,state,postcode)
+                    SELECT id,'34 Fictional Avenue','Boston','MA','02108' FROM users WHERE email='member@sample.test'""")
+                db.execute("""INSERT INTO tasks(assignee,description)
+                    SELECT id,'Check sample parcels' FROM users WHERE email='employee@sample.test'""")
+                db.execute("""INSERT INTO cases(kind,email,summary,state,priority,reference,updated)
+                    VALUES('Support','member@sample.test','Earlier task','Open','Normal','REQ-EARLY','2025-01-01')""")
+                db.executemany(
+                    """INSERT INTO cases(kind,email,summary,state,priority,reference)
+                    VALUES('Support','member@sample.test','Resolved','Closed','Normal',?)""",
+                    [(f"REQ-closed-{i}",) for i in range(300)],
+                )
         if "--cart" in sys.argv:
             with closing(server.connect()) as db, db:
                 db.executemany(

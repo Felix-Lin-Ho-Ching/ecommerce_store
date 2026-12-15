@@ -533,6 +533,7 @@ const workbench = (() => {
       ) +
       fold(
         'Preorders and backorders',
+        '<p>Set the number of additional units you can offer for this SKU. Each receipt fills waiting orders first. Any remaining units move from the incoming offer to available stock.</p>' +
         matrix(
           ['Order', 'SKU', 'Awaiting'],
           d.owed.map((r) => [r.oid, sku(r.variant), r.qty])
@@ -589,6 +590,28 @@ const workbench = (() => {
     );
   }
 
+  function pager(section, d) {
+    const link = (label, page) =>
+      '<a class="secondary" href="/admin?section=' +
+      section +
+      '&amp;page=' +
+      page +
+      (d.queue ? '&amp;queue=' + e(d.queue) : '') +
+      '">' +
+      label +
+      '</a>';
+    return d.pages > 1
+      ? '<nav class="row" aria-label="Result pages">' +
+          (d.page > 1 ? link('Previous', d.page - 1) : '') +
+          '<span>Page ' +
+          d.page +
+          ' of ' +
+          d.pages +
+          '</span>' +
+          (d.page < d.pages ? link('Next', d.page + 1) : '') +
+          '</nav>'
+      : '';
+  }
   function dispatch(d) {
     return (
       hero(
@@ -626,6 +649,7 @@ const workbench = (() => {
           'Mark all eligible orders prepared?'
         )
       ) +
+      pager('dispatch', d) +
       d.orders
         .map((o) => {
           const id = hidden('id', o.id);
@@ -825,10 +849,27 @@ const workbench = (() => {
         'Assign cases, record approvals and send replies. Internal notes stay private.'
       ) +
       metric([
-        ['Cases', d.tickets.length],
-        ['Urgent', d.tickets.filter((x) => x.priority === 'Urgent').length],
-        ['Unassigned', d.tickets.filter((x) => !x.assignee).length],
+        ['Cases', d.total],
+        ['Urgent', d.urgent],
+        ['Unassigned', d.unassigned],
       ]) +
+      '<nav class="row" aria-label="Filter cases">' +
+      ['all', 'open', 'closed']
+        .map(
+          (q) =>
+            '<a class="secondary" ' +
+            (q === d.queue ? 'aria-current="page" ' : '') +
+            'href="/admin?section=care&amp;queue=' +
+            q +
+            '">' +
+            q[0].toUpperCase() +
+            q.slice(1) +
+            ' cases</a>'
+        )
+        .join('') +
+      '</nav>' +
+      pager('care', d) +
+      (d.tickets.length ? '' : '<p>No cases in this view.</p>') +
       d.tickets
         .map((c) => {
           const ref = hidden('ticket', c.id);

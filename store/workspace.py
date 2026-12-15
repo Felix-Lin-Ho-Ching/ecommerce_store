@@ -262,9 +262,11 @@ def dashboard(db, user, demo, name, query):
     if name == "supply":
         return supply.dashboard(db, demo)
     if name == "care":
-        return desk.care(db)
+        return desk.care(db, query)
     if name == "dispatch":
-        return desk.shipping(db) | {"carrier": "Carrier mode · " + carrier.mode(demo)}
+        return desk.shipping(db, query) | {
+            "carrier": "Carrier mode · " + carrier.mode(demo)
+        }
     if name == "growth":
         return {
             "reviews": rows(

@@ -1,6 +1,13 @@
-# Operating the store after migration 13
+# Operating the store after migration 14
 
 Start with the [feature report](STORE_FEATURES.md) and [deployment guide](DEPLOYMENT.md). Apply this migration on a copy first. Keep the prior release paired with its pre-migration database for rollback. The application refuses to start against a newer schema.
+
+## Upgrading an existing store
+
+- Back up the database and check the migration on a copy. The upgrade preserves current carts, orders, stock and conversations. An order conversation follows its owner, including a customer who claims a guest receipt. Older standalone inquiries have no verified owner. Staff can still see them in **Service desk**. Never assign them to a customer based only on an email match.
+- **Service desk** lists open cases first. Use **Open cases**, **Closed cases** and the page links to navigate long queues. Each listed case loads its entire message history. Internal notes remain staff-only. The packing screen also has page controls.
+- In **Purchasing**, check existing incoming offers against actual outstanding deliveries. Older receipts lacked a link to a specific offer, so the migration leaves those quantities unchanged. Going forward, each receipt for a SKU fills previous reservations first, then moves any excess from the current incoming offer to on-hand stock. Set additional incoming units separately for later deliveries.
+- Limited employees can open **My tasks** even without access to other admin sections. This lets them complete their own assignments without broadening access to reports or other employees' tasks.
 
 ## Store setup
 

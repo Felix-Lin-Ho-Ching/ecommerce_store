@@ -1,7 +1,7 @@
 const adminContent = document.querySelector('#admin-content');
 const adminNav = document.querySelector('#admin-nav');
 const signout = document.querySelector('#admin-signout');
-const tabs = new Map([['overview','Overview'],['editor','Storefront Editor'],['pages','Pages'],['products','Products'],['inventory','Inventory'],['orders','Orders'],
+const tabs = new Map([['overview','Overview'],['tasks','My tasks'],['editor','Storefront Editor'],['pages','Pages'],['products','Products'],['inventory','Inventory'],['orders','Orders'],
   ['delivery','Local delivery'],['mcf','Amazon MCF'],['customers','Customers'],['discounts','Discounts'],['reports','Reports'],['support','Support'],...operations.tabs]);
 let section = tabs.has(query.get('section')) ? query.get('section') : 'overview';
 let detailId = query.get('order') || '', directory = {accounts:[],audit:[]};
@@ -222,7 +222,7 @@ function renderAdmin(data, coupons) {
 }
 let adminRequests = [], adminCoupons = [], refreshId = 0;
 const navigationGroups = [
-  ['Store', ['overview','readiness','editor','pages']],
+  ['Store', ['overview','readiness','tasks','editor','pages']],
   ['Products', ['products','studio','inventory','supply']],
   ['Fulfillment', ['orders','dispatch','parcels','delivery','mcf']],
   ['Customers', ['customers','care','support','mail']],
@@ -278,7 +278,7 @@ async function refreshAdmin() {
         (config.restored_demo ? '' : '<button class="secondary" data-view="reset">Forgot password?</button>');
       return;
     }
-    const available = [...tabs].filter(([id])=>merchant.role==='admin'||merchant.permissions.includes(id));
+    const available = [...tabs].filter(([id])=>merchant.role==='admin'||id==='tasks'||merchant.permissions.includes(id));
     if (!available.length) {
       adminNav.innerHTML='';
       adminContent.innerHTML=heading('Account ready','Ask the store owner to assign access.');
@@ -286,6 +286,12 @@ async function refreshAdmin() {
     }
     if (!available.some(([id])=>id===section)) section=available[0][0];
     renderAdminNavigation(available);
+    if (section === 'tasks') {
+      const {tasks} = await api('tasks');
+      if (attempt === refreshId) adminContent.innerHTML = heading('My tasks','Work assigned to your account.') +
+        (tasks.length ? table(['Assigned','Task','Action'],tasks.map(t=>[escape(t.assigned),escape(t.description),actionButton('Mark complete','complete-task',t.id)])) : '<p>No open tasks.</p>');
+      return;
+    }
     if (operations.tabs.has(section)) {
       const view = await operations.page(section);
       if (attempt === refreshId) adminContent.innerHTML = view;
@@ -373,9 +379,13 @@ document.addEventListener('click', async event => {
     }
     if (button === signout) {
       await api('logout',{});
-      return await refreshAdmin();
+      return clearPrivateView();
     }
     if (!adminAction) return;
+    if (adminAction === 'complete-task') {
+      await api('tasks',{id});
+      return await refreshAdmin();
+    }
     if (adminAction.startsWith('mcf-')) {
       const action = adminAction.slice(4);
       if (action === 'cancel' && !window.confirm('Request cancellation for ' + id + '? This does not issue a refund.')) return;

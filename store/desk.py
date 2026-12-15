@@ -23,12 +23,18 @@ def message(db, email, body):
     mail.enqueue(db, "service", email, detail=body)
 
 
-def ticket(db, kind, email, summary, oid=None, reference=None):
+# An email is a notification destination, never proof of ownership. Unclaimed
+# orders and legacy inquiries without authenticated authors stay private.
+OWNED = """((cases.oid IS NULL AND cases.customer_id=:uid) OR
+           EXISTS(SELECT 1 FROM orders o WHERE o.id=cases.oid AND o.customer_id=:uid))"""
+
+
+def ticket(db, kind, email, summary, oid=None, reference=None, customer_id=None):
     ref = reference or "CASE-" + secrets.token_hex(7).upper()
     db.execute(
-        """INSERT OR IGNORE INTO cases(oid,kind,email,summary,state,priority,reference)
-        VALUES(?,?,?,?,'Open','Normal',?)""",
-        (oid, kind, email, summary, ref),
+        """INSERT OR IGNORE INTO cases(oid,kind,email,summary,state,priority,reference,customer_id)
+        VALUES(?,?,?,?,'Open','Normal',?,?)""",
+        (oid, kind, email, summary, ref, customer_id),
     )
     return ref
 
@@ -92,9 +98,8 @@ def requests(db, user, data):
     if action == "reply":
         ref = field(data, "reference")
         case = db.execute(
-            """SELECT * FROM cases WHERE reference=? AND email=? AND (oid IS NULL OR
-            EXISTS(SELECT 1 FROM orders WHERE id=cases.oid AND (customer_id IS NULL OR customer_id=?)))""",
-            (ref, user["email"], user["id"]),
+            "SELECT id FROM cases WHERE reference=:ref AND " + OWNED,
+            {"ref": ref, "uid": user["id"]},
         ).fetchone()
         check(case, "Request unavailable.", 404)
         db.execute(
@@ -194,10 +199,10 @@ def portal(db, user):
     check(user and user["role"] == "customer", "Sign in first.", 403)
     items = rows(
         db,
-        """SELECT id,reference,summary,state,kind,oid FROM cases WHERE email=? AND (oid IS NULL OR
-        EXISTS(SELECT 1 FROM orders WHERE id=cases.oid AND (customer_id IS NULL OR customer_id=?)))
-        ORDER BY id DESC LIMIT 100""",
-        (user["email"], user["id"]),
+        "SELECT id,reference,summary,state,kind,oid FROM cases WHERE "
+        + OWNED
+        + " ORDER BY updated DESC, id DESC",
+        {"uid": user["id"]},
     )
     for case in items:
         case["messages"] = rows(
@@ -213,16 +218,56 @@ def portal(db, user):
     return {"tickets": items}
 
 
-def care(db):
+PAGE_SIZE = 40
+CLOSED = "state IN ('Closed','Replaced','Declined')"
+AGENTS = """SELECT id,email FROM users u WHERE hash IS NOT NULL AND
+    NOT EXISTS (SELECT 1 FROM employees WHERE user_id=u.id AND active=0) AND
+    (role='admin' OR (role='staff' AND EXISTS (
+        SELECT 1 FROM permission_sets ps,json_each(ps.permissions) p WHERE ps.staff=u.id AND p.value='care')))"""
+
+
+def page_info(query, total):
+    pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
+    page = min(pages, number({"page": query.get("page", ["1"])[0]}, "page"))
+    return {"page": page, "pages": pages, "total": total}, (
+        PAGE_SIZE,
+        (page - 1) * PAGE_SIZE,
+    )
+
+
+def care(db, query):
+    queue = query.get("queue", ["all"])[0]
+    check(queue in ("open", "closed", "all"))
+    condition = {"all": "1", "open": "NOT " + CLOSED, "closed": CLOSED}[queue]
+    stats = dict(
+        db.execute(f"""SELECT count(*) AS total,count(*) FILTER(WHERE priority='Urgent') AS urgent,
+        count(*) FILTER(WHERE assignee IS NULL) AS unassigned FROM cases WHERE {condition}""").fetchone()
+    )
+    page, limits = page_info(query, stats["total"])
+    tickets = rows(
+        db,
+        f"""SELECT * FROM cases WHERE {condition}
+                         ORDER BY ({CLOSED}),updated DESC,id DESC LIMIT ? OFFSET ?""",
+        limits,
+    )
+    ids = json.dumps([t["id"] for t in tickets])
     return {
-        "tickets": rows(db, "SELECT * FROM cases ORDER BY updated DESC LIMIT 300"),
-        "messages": rows(db, "SELECT * FROM messages ORDER BY id DESC LIMIT 600"),
-        "agents": rows(
+        **stats,
+        **page,
+        "queue": queue,
+        "tickets": tickets,
+        "messages": rows(
             db,
-            "SELECT id,email FROM users WHERE role IN ('admin','staff') AND hash IS NOT NULL",
+            "SELECT * FROM messages WHERE ticket IN (SELECT value FROM json_each(?)) ORDER BY id DESC",
+            (ids,),
         ),
+        "agents": rows(db, AGENTS),
         "variants": rows(db, "SELECT id,sku,stock FROM variants WHERE active=1"),
-        "replacements": rows(db, "SELECT * FROM replacements"),
+        "replacements": rows(
+            db,
+            "SELECT * FROM replacements WHERE ticket IN (SELECT value FROM json_each(?))",
+            (ids,),
+        ),
     }
 
 
@@ -238,9 +283,7 @@ def service(db, user, demo, data):
         priority = field(data, "priority")
         check(
             priority in ("Normal", "Urgent")
-            and db.execute(
-                "SELECT 1 FROM users WHERE id=? AND role IN ('staff','admin')", (uid,)
-            ).fetchone()
+            and db.execute(AGENTS + " AND u.id=?", (uid,)).fetchone()
         )
         db.execute(
             "UPDATE cases SET assignee=?,priority=?,updated=CURRENT_TIMESTAMP WHERE id=?",
@@ -315,8 +358,25 @@ def service(db, user, demo, data):
         "INSERT INTO messages(ticket,author,body,internal) VALUES(?,?,?,?)",
         (tid, "Support", body, action == "note"),
     )
-    if action != "note":
-        message(db, case["email"], case["reference"] + " · " + state + "\n" + body)
+    former_owner = db.execute(
+        "SELECT 1 FROM users WHERE id=? AND role='deleted'", (case["customer_id"],)
+    ).fetchone()
+    if former_owner:
+        check(
+            action != "reply",
+            "This customer's account was deleted. Add a private note instead.",
+            409,
+        )
+    elif action != "note":
+        owner = db.execute(
+            """SELECT u.email FROM users u JOIN orders o ON u.id=o.customer_id
+                              WHERE o.id=? AND u.role='customer'""",
+            (oid,),
+        ).fetchone()
+        # Service conversations follow the claimed account. An alternate checkout
+        # email can receive order notices, but no copy of the owner's replies.
+        recipient = owner[0] if owner else case["email"]
+        message(db, recipient, case["reference"] + " · " + state + "\n" + body)
     if case["reference"].startswith("REQ-"):
         db.execute(
             "INSERT OR REPLACE INTO request_updates VALUES(?,?)",
@@ -325,24 +385,47 @@ def service(db, user, demo, data):
     return tid
 
 
-def shipping(db):
+def shipping(db, query):
+    total = db.execute(
+        "SELECT count(*) FROM orders WHERE payment='paid' AND method<>'mcf'"
+    ).fetchone()[0]
+    page, limits = page_info(query, total)
     orders = rows(
         db,
         """SELECT o.id,o.method,o.name,o.address,o.postcode,o.state,o.items,p.due,p.delay
         FROM orders o LEFT JOIN promises p ON p.oid=o.id WHERE o.payment='paid' AND o.method<>'mcf'
-        ORDER BY o.rowid DESC LIMIT 250""",
+        ORDER BY (o.state IN ('delivered','cancelled')),o.rowid DESC LIMIT ? OFFSET ?""",
+        limits,
     )
     for o in orders:
         o["items"] = json.loads(o["items"])
+    ids = json.dumps([o["id"] for o in orders])
     return {
+        **page,
         "orders": orders,
-        "packages": rows(db, "SELECT * FROM packages ORDER BY id DESC LIMIT 500"),
-        "picks": rows(db, "SELECT * FROM picks ORDER BY rowid DESC LIMIT 500"),
+        "packages": rows(
+            db,
+            "SELECT * FROM packages WHERE oid IN (SELECT value FROM json_each(?)) ORDER BY id DESC",
+            (ids,),
+        ),
+        "picks": rows(
+            db,
+            "SELECT * FROM picks WHERE oid IN (SELECT value FROM json_each(?)) ORDER BY rowid DESC",
+            (ids,),
+        ),
         "codes": rows(
             db, "SELECT variant,barcode FROM merchandising WHERE barcode<>''"
         ),
-        "quotes": rows(db, "SELECT * FROM shipment_quotes WHERE expires>unixepoch()"),
-        "labels": rows(db, "SELECT * FROM labels ORDER BY created DESC LIMIT 300"),
+        "quotes": rows(
+            db,
+            "SELECT * FROM shipment_quotes WHERE expires>unixepoch() AND oid IN (SELECT value FROM json_each(?))",
+            (ids,),
+        ),
+        "labels": rows(
+            db,
+            "SELECT * FROM labels WHERE oid IN (SELECT value FROM json_each(?)) ORDER BY created DESC",
+            (ids,),
+        ),
         "pending": rows(db, "SELECT * FROM shipping_attempts WHERE status='Pending'"),
     }
 

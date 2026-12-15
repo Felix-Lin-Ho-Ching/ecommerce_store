@@ -198,6 +198,16 @@ test('guide, company and support navigation opens the intended content', async (
       await container.getByRole('button', { name: entry }).click();
       await expect(dialog(page)).toHaveAccessibleName(title);
       if (title === 'Privacy in the preview') {
+        await expect(dialog(page)).toContainText(
+          'We store your cart on our server'
+        );
+        await expect(dialog(page)).toContainText(
+          'guest cart for up to 30 days'
+        );
+        await expect(dialog(page)).toContainText('Shippo');
+        await expect(dialog(page)).not.toContainText(
+          'browser keeps the cart locally'
+        );
         await expect(dialog(page)).toContainText(/90 days from submission/);
         await expect(dialog(page)).toContainText(/30 days from signup/);
         await expect(dialog(page)).toContainText(

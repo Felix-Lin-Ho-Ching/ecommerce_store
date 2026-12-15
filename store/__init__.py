@@ -36,6 +36,19 @@ MIGRATIONS = (
     market.SCHEMA,
     payments.RECOVERY_SCHEMA,
     retail.SCHEMA + ";" + desk.SCHEMA,
+    """
+    ALTER TABLE cases ADD COLUMN customer_id INTEGER;
+    CREATE INDEX cases_customer ON cases(customer_id);
+    CREATE INDEX cases_order ON cases(oid);
+    CREATE INDEX cases_updated ON cases(updated DESC,id DESC);
+    CREATE INDEX messages_ticket ON messages(ticket,id);
+    ALTER TABLE incoming ADD COLUMN revision INTEGER NOT NULL DEFAULT 1;
+    ALTER TABLE owed ADD COLUMN revision INTEGER NOT NULL DEFAULT 1;
+    ALTER TABLE baskets ADD COLUMN line_id TEXT NOT NULL DEFAULT '';
+    UPDATE baskets SET line_id=hex(randomblob(16));
+    CREATE TABLE basket_reviews(review TEXT PRIMARY KEY,owner TEXT NOT NULL,digest TEXT NOT NULL,created INTEGER NOT NULL);
+    CREATE INDEX review_age ON basket_reviews(created)
+    """,
 )
 ADMIN = {
     "market": market,

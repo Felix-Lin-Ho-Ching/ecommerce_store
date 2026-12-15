@@ -245,6 +245,7 @@ def profile(db, user, data=None):
         key = "customer:" + str(user["id"])
         db.execute("DELETE FROM baskets WHERE owner=?", (key,))
         db.execute("DELETE FROM basket_orders WHERE owner=?", (key,))
+        db.execute("DELETE FROM basket_reviews WHERE owner=?", (key,))
         for table in ("profiles", "addresses", "sessions"):
             db.execute(f"DELETE FROM {table} WHERE user_id=?", (uid,))
         from .marketing import remove
@@ -255,6 +256,13 @@ def profile(db, user, data=None):
         db.execute(
             "DELETE FROM outbox WHERE recipient=? AND kind IN ('verify','reset')",
             (row["email"],),
+        )
+        # Keep a non-login tombstone for support so a later reply cannot be
+        # emailed to a recycled address. Do not turn these into guest claims.
+        db.execute(
+            """UPDATE cases SET customer_id=? WHERE oid IN
+                       (SELECT id FROM orders WHERE customer_id=?)""",
+            (uid, uid),
         )
         db.execute("UPDATE orders SET customer_id=NULL WHERE customer_id=?", (uid,))
         db.execute(

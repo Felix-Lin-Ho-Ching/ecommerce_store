@@ -218,6 +218,10 @@ def copy_database(source, destination, mode, recovery=False):
                     ).fetchone():
                         copy.execute("DELETE FROM guest_receipts")
                     if copy.execute(
+                        "SELECT 1 FROM sqlite_schema WHERE name='basket_reviews'"
+                    ).fetchone():
+                        copy.execute("DELETE FROM basket_reviews")
+                    if copy.execute(
                         "SELECT 1 FROM sqlite_schema WHERE name='baskets'"
                     ).fetchone():
                         for table in (

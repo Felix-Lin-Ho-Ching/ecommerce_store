@@ -3,6 +3,8 @@
 import json
 import time
 
+from auth import token_verifier
+
 from .common import check, field, number, rows
 
 SCHEMA = """
@@ -122,7 +124,7 @@ def change_cart(db, user, guest, products, data=None):
         check(key, "Please allow cookies to keep a shopping cart.", 409)
         if action == "merge" and signed:
             db.execute(
-                """INSERT INTO baskets SELECT ?,variant,name,qty,? FROM baskets WHERE owner=?
+                """INSERT INTO baskets SELECT ?,variant,name,qty,?,hex(randomblob(16)) FROM baskets WHERE owner=?
                 ON CONFLICT(owner,variant) DO UPDATE SET qty=min(20,baskets.qty+excluded.qty),updated=excluded.updated""",
                 (key, now, guest),
             )
@@ -151,7 +153,11 @@ def change_cart(db, user, guest, products, data=None):
             name = p["name"] + (" — " + v["label"] if v["label"] != "Standard" else "")
             if qty > 0:
                 db.execute(
-                    "INSERT OR REPLACE INTO baskets VALUES(?,?,?,?,?)",
+                    """INSERT INTO baskets(owner,variant,name,qty,updated,line_id)
+                    VALUES(?,?,?,?,?,hex(randomblob(16)))
+                    ON CONFLICT(owner,variant) DO UPDATE SET name=excluded.name,
+                    qty=excluded.qty,updated=excluded.updated,
+                    line_id=CASE WHEN excluded.qty>baskets.qty THEN baskets.line_id ELSE excluded.line_id END""",
                     (key, vid, name, qty, now),
                 )
             else:
@@ -208,10 +214,44 @@ def change_cart(db, user, guest, products, data=None):
     return result
 
 
+def cart_digest(db, key):
+    values = [(r["variant"], r["qty"], r["updated"]) for r in contents(db, key)]
+    return token_verifier(json.dumps(sorted(values)))
+
+
+def remember_review(db, review, key):
+    if key:
+        db.execute(
+            "INSERT INTO basket_reviews VALUES(?,?,?,unixepoch())",
+            (token_verifier(review), key, cart_digest(db, key)),
+        )
+
+
+def validate_review(db, review, key):
+    if not review:
+        return
+    hashed = token_verifier(review)
+    saved = db.execute(
+        "SELECT owner,digest FROM basket_reviews WHERE review=?", (hashed,)
+    ).fetchone()
+    if saved:
+        check(
+            key == saved["owner"] and cart_digest(db, key) == saved["digest"],
+            "Your cart changed after review. Check your cart and review again.",
+            409,
+        )
+        db.execute("DELETE FROM basket_reviews WHERE review=?", (hashed,))
+
+
 def link_cart(db, oid, key, lines):
     if key:
-        ids = {v["variant"] for v in lines}
-        snapshot = [v for v in contents(db, key) if v["variant"] in ids]
+        quantities = {v["variant"]: v["qty"] for v in lines}
+        snapshot = [v for v in contents(db, key) if v["variant"] in quantities]
+        check(
+            all(quantities[r["variant"]] == r["qty"] for r in snapshot),
+            "Cart quantities changed. Review your order again.",
+            409,
+        )
         if snapshot:
             db.execute(
                 "INSERT INTO basket_orders VALUES(?,?,?)",
@@ -223,11 +263,31 @@ def paid(db, oid):
     event(db, "paid")
     saved = db.execute("SELECT * FROM basket_orders WHERE oid=?", (oid,)).fetchone()
     if saved:
+        # Also protect older checkouts created before cart review validation.
+        order = db.execute("SELECT items FROM orders WHERE id=?", (oid,)).fetchone()
+        quantities = {line.get("variant"): line["qty"] for line in json.loads(order[0])}
         for r in json.loads(saved["items"]):
+            if quantities.get(r["variant"]) != r["qty"]:
+                continue
             db.execute(
                 "DELETE FROM baskets WHERE owner=? AND variant=? AND qty=? AND updated=?",
                 (saved["owner"], r["variant"], r["qty"], r["updated"]),
             )
+            # Additional units added while payment was pending belong to the
+            # next purchase. Never subtract from a removed or reduced line.
+            if r.get("line_id"):
+                db.execute(
+                    """UPDATE baskets SET qty=qty-?,line_id=hex(randomblob(16)),updated=?
+                    WHERE owner=? AND variant=? AND line_id=? AND qty>?""",
+                    (
+                        r["qty"],
+                        time.time(),
+                        saved["owner"],
+                        r["variant"],
+                        r["line_id"],
+                        r["qty"],
+                    ),
+                )
         db.execute("DELETE FROM basket_orders WHERE oid=?", (oid,))
 
 
@@ -301,8 +361,6 @@ def release_credit(db, oid):
 
 
 def voucher(db, user, data):
-    from auth import token_verifier
-
     uid = account(user)
     digest = token_verifier(field(data, "code", 64))
     rec = db.execute(

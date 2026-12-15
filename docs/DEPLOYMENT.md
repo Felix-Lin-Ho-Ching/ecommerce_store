@@ -1,6 +1,6 @@
 # Single-host deployment and recovery
 
-For migration 13, read the [operations guide](OPERATIONS.md) alongside these deployment instructions. It covers staff authentication, optional carrier and mail events, the offsite vault, readiness checks, recovery rehearsals and service templates.
+For migration 14, read the [operations guide](OPERATIONS.md) alongside these deployment instructions. It covers staff authentication, optional carrier and mail events, the offsite vault, readiness checks, recovery rehearsals and service templates.
 
 ## Payment and recovery checks for migration 12
 
