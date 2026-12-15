@@ -429,6 +429,17 @@ class Workflow(security_checks.StorefrontFixture):
         self.assertEqual(stored["state"], "partially shipped")
         self.assertEqual(stored["phase"], "closed")
         self.assertEqual([box["number"] for box in stored["shipments"][0]["packages"]], ["PKG-A", "PKG-B"])
+        detail = self.get("orders", self.admin)["orders"][0]
+        self.assertEqual(detail["shortfall"], [0, 1])
+        refund = {"id": ref, "action": "partial_refund", "line": 1, "quantity": 1}
+        for change in ({"restock": True}, {"quantity": 2}, {"line": 0}):
+            self.post("fulfillment", refund | change, self.admin, 409)
+        self.post("fulfillment", refund, self.admin)
+        self.post("fulfillment", refund, self.admin, 409)
+        self.assertEqual(self.get("orders", self.admin)["orders"][0]["refunded"], 1200)
+        self.post("fulfillment", {"id": ref, "action": "refund"}, self.admin)
+        self.assertEqual(self.get("orders", self.admin)["orders"][0]["payment"], "refunded")
+        self.control("sync", ref, 409)
 
     def test_sync_requested_during_inventory_refresh_is_preserved(self):
         self.control("inventory")

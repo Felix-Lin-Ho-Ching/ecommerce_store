@@ -265,6 +265,28 @@ class StoreChecks(StorefrontFixture):
         )
         self.assertEqual(self.ops("tax")["totals"][0]["gross"], 0)
 
+    def test_damaged_return_and_cancel_after_approval_withdrawn(self):
+        from store import parcels
+
+        self.ops("finance", {"variant": "cube", "cents": 400})
+        order = self.paid()
+        oid = order["id"]
+        self.ops("parcels", {"action": "dispatch", "id": oid, "carrier": "Local", "tracking": "123"})
+        self.ops("parcels", {"action": "deliver", "id": oid})
+        self.call("return", {"token": order["tracking"], "reason": "One damaged"})
+        self.call("fulfillment", {"id": oid, "action": "partial_refund", "line": 0,
+                  "quantity": 1, "restock": False}, self.admin)
+        for action in ("refund", "restock"):
+            self.call("fulfillment", {"id": oid, "action": action}, self.admin)
+        self.assertEqual(self.db.execute("SELECT stock FROM variants WHERE id='cube'").fetchone()[0], 8)
+        self.assertEqual(self.ops("finance")["totals"]["Estimated goods cost"], 400)
+        second = self.paid()["id"]
+        with patch.object(parcels, "approved", return_value=False):
+            self.ops("parcels", {"action": "dispatch", "id": second}, 403)
+            self.ops("parcels", {"action": "cancel", "id": second, "note": "Withdrawn"})
+            self.call("fulfillment", {"action": "refund", "id": second}, self.admin)
+        self.assertEqual(self.app.get_order(self.db, second)["payment"], "refunded")
+
     def test_provider(self):
         import hmac
         import os

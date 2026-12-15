@@ -15,7 +15,7 @@ def main():
     with TemporaryDirectory(prefix="foamfield-mcf-") as directory:
         port = int(os.environ.get("FOAMFIELD_QA_PORT", "4318"))
         for key in list(os.environ):
-            if key.startswith(("MCF_", "STRIPE_", "ADMIN_", "DRIVER_", "FOAMFIELD_")) or key in (
+            if key.startswith(("MCF_", "STRIPE_", "ADMIN_", "DRIVER_", "FOAMFIELD_", "MAIL_", "SMTP_")) or key in (
                 "PUBLIC_URL",
                 "LOCAL_POSTCODES",
             ):
@@ -37,6 +37,9 @@ def main():
                 (variant, "/product-photos/" + variant + "/sample.webp", image.getvalue()),
             )
             db.execute("INSERT INTO variants VALUES (?,?,'Standard','SHOP-1',1200,0,1)", (variant, variant))
+            if "--shopping" in sys.argv:
+                server.adjust_stock(db, variant, 12, "Manual checkout fixture")
+                db.execute("INSERT INTO costs VALUES(?,400)", (variant,))
             permit = Permit(
                 variant, "Puzzles", digest(candidate(db, variant)), "SELLER-1", "B000000001", "Sky puzzle"
             )

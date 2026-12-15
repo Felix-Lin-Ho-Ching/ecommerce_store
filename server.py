@@ -364,6 +364,11 @@ def manage_variant(db, data):
     require(type(change) is int and abs(change) <= 100000, 'Enter a valid stock adjustment.')
     try:
         if requested_id:
+            used = db.execute("""SELECT 1 FROM orders, json_each(orders.items) AS line
+                WHERE json_extract(line.value,'$.variant')=? LIMIT 1""", (variant_id,)).fetchone()
+            if used:
+                require(db.execute('SELECT 1 FROM variants WHERE id=? AND sku=?', (variant_id, sku)).fetchone(),
+                        'This SKU has order history. Create a new variant instead.', 409)
             updated = db.execute('UPDATE variants SET label=?,sku=?,price=?,active=? WHERE id=? AND product_id=?',
                                  (label, sku, price, active, variant_id, product_id))
             require(updated.rowcount, 'Variant not found.', 404)
@@ -484,7 +489,24 @@ def summarize(db, row, staff=False):
     if row['method'] == 'mcf':
         mcf = db.execute('SELECT shipments FROM mcf_orders WHERE order_id=?', (row['id'],)).fetchone()
         order['shipments'] = json.loads(mcf[0]) if mcf else []
+        if staff:
+            order['shortfall'] = shipment_shortfall(db, row)
     return order
+
+def shipment_shortfall(db, order):
+    """Return unshipped quantities only after Amazon closes a partially delivered order."""
+    if order['method'] != 'mcf' or order['state'] != 'partially shipped':
+        return []
+    row = db.execute("SELECT shipments FROM mcf_orders WHERE order_id=? AND phase='closed'",
+                     (order['id'],)).fetchone()
+    if not row:
+        return []
+    remaining = [line['qty'] for line in json.loads(order['items'])]
+    for shipment in json.loads(row['shipments']):
+        if shipment['state'] == 'SHIPPED':
+            for item in shipment['items']:
+                remaining[item['line'] - 1] -= item['qty']
+    return remaining if any(remaining) else []
 
 def refunded_total(db, order_id):
     return db.execute('SELECT COALESCE(sum(amount),0) FROM refunds WHERE order_id=?', (order_id,)).fetchone()[0]
@@ -541,6 +563,7 @@ def checkout_quote(db, data, *, estimate=None):
             require(variant['stock'] >= qty, f"Insufficient stock for {product['name']} ({variant['label']}).", 409)
         name = product['name'] + (' — ' + variant['label'] if variant['label'] != 'Standard' else '')
         lines.append({'name': name, 'price': variant['price'], 'qty': qty, 'variant': variant['id'], 'sku': variant['sku']})
+    require(store.parcels.approved(lines, DEMO), 'These goods have not been approved for this payment provider.', 403)
     destination = store.market.location(data) if US else None
     postcode = destination['postcode'] if destination else field(data, 'postcode', 4)
     require(US or re.fullmatch(r'[0-9]{4}', postcode), 'Enter an Australian postcode.')
@@ -574,6 +597,8 @@ def checkout_quote(db, data, *, estimate=None):
     total = subtotal + shipping - discount
     if tax['mode'] == 'exclusive':
         total += tax['goods'] + tax['shipping']
+    if not DEMO:
+        require(50 <= total <= 99999999, 'Card payments require a total between $0.50 and $999,999.99.', 409)
     return {'items': lines, 'method': method, 'subtotal': subtotal, 'shipping': shipping,
             'code': code, 'discount': discount, 'total': total, **extra}
 
@@ -653,7 +678,7 @@ def checkout(db, data, customer):
               'payment_intent_data[receipt_email]': email,
               'success_url': f'{BASE}/?track={tracking}', 'cancel_url': f'{BASE}/?cancel=1'}
     stripe_lines = lines + ([{'name': 'Delivery', 'price': shipping, 'qty': 1}] if shipping else [])
-    if total != subtotal + shipping:
+    if len(stripe_lines) > 100 or total != subtotal + shipping:
         stripe_lines = [{'name': 'Order ' + order_id, 'price': total, 'qty': 1}]
     for index, line in enumerate(stripe_lines):
         prefix = f'line_items[{index}]'
@@ -727,9 +752,11 @@ def fulfill(db, user, data):
     order = get_order(db, field(data, 'id'))
     action = field(data, 'action')
     order_id = order['id']
+    shortfall = shipment_shortfall(db, order)
     if order['method'] == 'mcf':
-        require(user['role'] == 'admin' and action == 'refund' and
-                order['state'] in ('cancelled', 'unfulfillable', 'delivered'),
+        require(user['role'] == 'admin' and (
+                (action == 'refund' and order['state'] in ('cancelled', 'unfulfillable', 'delivered'))
+                or (shortfall and action in ('partial_refund', 'refund'))),
                 'Use Amazon MCF to manage this shipment.', 409)
     if user['role'] == 'driver':
         require(order['assigned'] == user['id'], 'This delivery is assigned to another employee.', 403)
@@ -741,8 +768,8 @@ def fulfill(db, user, data):
         returned: dict[int, int] = {}
         for refund in db.execute('SELECT items FROM refunds WHERE order_id=?', (order_id,)):
             item = json.loads(refund['items'])
-            if item.get('restock'):
-                returned[item['line']] = returned.get(item['line'], 0) + item['qty']
+            # Every partial return already has a disposition. Never put a rejected unit back on sale.
+            returned[item['line']] = returned.get(item['line'], 0) + item['qty']
         db.execute('DELETE FROM stock_reservations WHERE order_id=?', (order_id,))
         for index, line in enumerate(json.loads(order['items'])):
             qty = line['qty'] - returned.get(index, 0)
@@ -751,7 +778,7 @@ def fulfill(db, user, data):
         record(db, order_id, 'Returned items restocked')
         return {'ok': True}
     if action == 'partial_refund':
-        require(order['payment'] == 'paid' and order['state'] == 'delivered' and order['return_reason'],
+        require(order['payment'] == 'paid' and (shortfall or (order['state'] == 'delivered' and order['return_reason'])),
                 'A delivered order with a return request is required.', 409)
         lines = json.loads(order['items'])
         index = data.get('line')
@@ -762,6 +789,9 @@ def fulfill(db, user, data):
         previous = [json.loads(row['items']) for row in db.execute('SELECT items FROM refunds WHERE order_id=?', (order_id,))]
         returned = sum(item['qty'] for item in previous if item['line'] == index)
         line = lines[index]
+        if shortfall:
+            require(not data.get('restock') and returned + qty <= shortfall[index],
+                    'Refund only missing units. Amazon controls inventory.', 409)
         require(returned + qty <= line['qty'], 'This quantity exceeds the remaining returnable units.', 409)
         discount = db.execute('SELECT amount FROM order_discounts WHERE order_id=?', (order_id,)).fetchone()
         net = order['subtotal'] - (discount['amount'] if discount else 0)
@@ -775,13 +805,15 @@ def fulfill(db, user, data):
         return {'ok': True}
     if action == 'refund':
         require(order['payment'] in ('paid', 'refund pending', 'refund failed') and
-                (order['return_reason'] or order['state'] in ('processing', 'prepared', 'assigned', 'delivery failed')
+                (shortfall or order['return_reason'] or order['state'] in ('processing', 'prepared', 'assigned', 'delivery failed')
                  or (order['method'] == 'parcel' and order['state']=='cancelled')
                  or (order['method'] == 'mcf' and order['state'] in ('cancelled', 'unfulfillable'))),
                 'Refunds require a return request or an order that has not shipped.', 409)
         store.payments.refund(db,order,order['total']-refunded_total(db,order_id),{},DEMO,stripe,adjust_stock)
         return {'ok': True}
     require(order['payment'] == 'paid', 'The order must be paid before fulfillment.', 409)
+    if action in ('prepare', 'assign', 'out', 'ship'):
+        require(store.parcels.approved(json.loads(order['items']), DEMO), 'Unapproved SKU.', 403)
     if action == 'prepare':
         require(order['state'] == 'processing', 'Only paid orders awaiting fulfillment can be prepared.', 409)
         db.execute("UPDATE orders SET state='prepared' WHERE id=?", (order_id,))

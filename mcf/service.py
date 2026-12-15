@@ -34,7 +34,7 @@ def candidate(db, variant):
         not row
         or row["category"] not in CATEGORIES
         or not re.search(TOY_NAMES[row["category"]], row["name"], re.IGNORECASE)
-        or not re.fullmatch(r"toy-[a-f0-9]{20}", row["product"])
+        or not re.fullmatch(r"(?:toy|item)-[a-f0-9]{20}", row["product"])
         or RESTRICTED.search(" ".join(str(v) for v in row))
     ):
         raise Problem("ineligible")

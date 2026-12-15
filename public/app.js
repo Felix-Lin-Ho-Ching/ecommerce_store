@@ -384,7 +384,7 @@ function staffActions(order, role, drivers) {
   const action = (id, label, controls = '') => form('staff-action',
     '<input type="hidden" name="id" value="' + escape(order.id) + '"><input type="hidden" name="action" value="' + id + '">' + controls, label);
   if (order.method === 'mcf') {
-    const refundable = ['cancelled', 'unfulfillable'].includes(order.state) ||
+    const refundable = order.shortfall?.length || ['cancelled', 'unfulfillable'].includes(order.state) ||
       (order.state === 'delivered' && order.return_reason);
     return admin && refundable && ['paid','refund pending','refund failed'].includes(order.payment)
       ? action('refund', order.payment === 'refund pending' ? 'Refresh refund status' : 'Confirm full refund')

@@ -278,13 +278,22 @@ function editVariant(item, productId) {
     '<label>Reason for stock change<input name="reason" placeholder="Stock received or count correction"></label>', 'Save variant'));
 }
 function orderControls(order) {
-  if (order.method === 'mcf') return orderDetails(order,true) + staffActions(order,'admin',shopDrivers);
+  if (order.method === 'mcf') {
+    const missing = order.payment === 'paid' && order.shortfall?.length
+      ? '<h3>Closed shipment with missing units</h3><p>Check earlier credits before issuing a refund. No local stock will be added.</p>' +
+        order.shortfall.map((qty, index) => qty ? adminForm('partial_refund',hidden('id',order.id) +
+          hidden('balance',String(order.refunded)) + hidden('line',String(index)) +
+          input(escape(order.items[index].name) + ' · ' + qty + ' unshipped','quantity','number','min="1" max="' + qty + '" value="1"'),
+          'Refund missing units') : '').join('') : '';
+    return orderDetails(order,true) + missing + staffActions(order,'admin',shopDrivers);
+  }
   const partial = order.payment === 'paid' && order.state === 'delivered' && order.return_reason ?
     '<h3>Partial refund</h3>' + adminForm('partial_refund',hidden('id',order.id) + hidden('balance',String(order.refunded)) +
     '<label>Item<select name="line">' + order.items.map((item,index) =>
       '<option value="' + index + '">' + escape(item.name) + ' · ' + item.qty + ' ordered</option>').join('') +
     '</select></label>' + input('Quantity','quantity','number','min="1" step="1" value="1"') +
-    '<label class="row"><input type="checkbox" name="restock"> Restock inspected items</label>','Issue partial refund') : '';
+    '<label class="row"><input type="checkbox" name="restock"> Restock inspected items</label>' +
+    '<p>Leave unchecked to keep damaged units off sale, including after a balance refund.</p>','Issue partial refund') : '';
   const restock = order.payment === 'refunded' && !order.restocked && order.items.some(item => item.variant) ?
     adminForm('restock',hidden('id',order.id),'Restock returned items') : '';
   return orderDetails(order,true) + staffActions(order,'admin',shopDrivers) + partial + restock;
@@ -405,7 +414,7 @@ document.addEventListener('submit', async event => {
     else if (kind === 'manage-gallery') await api(kind,{...data,action:'add',photo:await encodePhoto(data.photo)});
     else if (kind === 'coupons') await api(kind,{...data,percent:Number(data.percent),active:data.active === 'true'});
     else if (kind === 'partial_refund' || kind === 'restock') {
-      if (!window.confirm(kind === 'restock' ? 'Return these units to sellable stock?' : 'Issue this refund?')) return;
+      if (!window.confirm(kind === 'restock' ? 'Return only the remaining inspected units to sellable stock? Earlier partial returns are excluded.' : 'Issue this refund?')) return;
       await api('fulfillment',{...data,action:kind,line:Number(data.line),quantity:Number(data.quantity),restock:data.restock === 'on'});
     } else await api(kind,data);
     if (dialog.open) dialog.close();

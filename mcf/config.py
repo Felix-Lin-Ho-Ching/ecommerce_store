@@ -56,7 +56,7 @@ def permits(path):
                 not all(isinstance(v, str) and v and v == v.strip() for v in entry.values())
                 or item.category not in CATEGORIES
                 or not re.search(TOY_NAMES[item.category], item.title, re.IGNORECASE)
-                or not re.fullmatch(r"(?:toy|variant)-[0-9a-f]{20}", item.variant)
+                or not re.fullmatch(r"(?:toy|item|variant)-[0-9a-f]{20}", item.variant)
                 or not re.fullmatch(r"[a-f0-9]{64}", item.fingerprint)
                 or not re.fullmatch(r"[A-Za-z0-9._-]{1,40}", item.sellerSku)
                 or not re.fullmatch(r"[A-Z0-9]{10}", item.asin)

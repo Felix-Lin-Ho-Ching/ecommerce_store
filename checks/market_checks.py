@@ -318,6 +318,34 @@ class USChecks(StorefrontFixture):
             )
             self.assertEqual(self.ops("tax")["documents"][0]["kind"], "CN")
 
+    def test_real_catalog_ids_and_permits(self):
+        import base64
+        from dataclasses import asdict
+
+        from mcf.config import permits
+
+        with patch.object(self.app, "DEMO", False), self.db as db:
+            saved = self.app.manage_catalog(db, {
+                "action": "save", "name": "Cloud puzzle", "category": "Puzzles",
+                "description": "Paper", "feature": "Clouds", "series": "Sky", "price": "5",
+                "photo": base64.b64encode((self.app.PUBLIC / "hero.webp").read_bytes()).decode(),
+            })
+            parent = saved["id"]
+            self.assertTrue(parent.startswith("item-"))
+            self.app.manage_variant(db, {"product_id": parent, "label": "Blue", "price": 500,
+                                        "active": True, "sku": "CLOUD-BLUE"})
+            variants = [r[0] for r in db.execute("SELECT id FROM variants WHERE product_id=?", (parent,))]
+            self.assertEqual(len(variants), 2)
+            entries = [asdict(Permit(v, "Puzzles", digest(candidate(db, v)), f"SKU-{i}",
+                                     f"B00000000{i}", "Cloud puzzle")) for i, v in enumerate(variants)]
+            path = self.directory / "synthetic-permits.json"
+            path.write_text(json.dumps(entries))
+            self.assertEqual(set(permits(path)), set(variants))
+            entries[0]["variant"] = "item-unknown"
+            path.write_text(json.dumps(entries))
+            with self.assertRaises(ValueError):
+                permits(path)
+
     def test_us_mcf(self):
         with patch.dict(os.environ, {"MCF_MODE": "mock"}, clear=True):
             cfg = Config.load(True, "US")

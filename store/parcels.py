@@ -55,7 +55,8 @@ def change(db, user, demo, data, *, legacy=False):
         "Shipment unavailable or status changed.",
         409,
     )
-    check(approved(json.loads(order["items"]), demo), "Unapproved SKU.", 403)
+    if action in ("dispatch", "resume"):
+        check(approved(json.loads(order["items"]), demo), "Unapproved SKU.", 403)
     state, event = EVENTS[action][1:]
     if action in ("dispatch", "correct"):
         carrier = field(data, "carrier", 200)
