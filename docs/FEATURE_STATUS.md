@@ -2,6 +2,14 @@
 
 See the [current feature report](STORE_FEATURES.md) and [operator guide](OPERATIONS.md) for migration 17. The [release report](PRE_RELEASE_REPORT.md) tracks all 61 spreadsheet tasks. The [original register](ECOMMERCE_AUDIT.md) and the evidence below describe earlier versions.
 
+## 19 December 2026 · Owner-controlled parcel sales
+
+| Row | Feature | Status |
+| ---: | --- | --- |
+| 67 | Flagged variants | Reviewed flagged products are sellable by store parcel when `SPECIAL_SALES_AUTHORIZED=1`. The default is off. Existing destination, age, service and SKU checks still apply. |
+
+The owner switch covers every variant marked restricted, hazardous or adult-signature on the special, store or either route. Local delivery and Amazon MCF remain unavailable for those variants. For orders containing any flagged line, the store refuses Shippo label purchases. Enter tracking in **Shipments → Dispatch**. See [US product reviews](US_MARKET.md#product-reviews-and-launch-controls).
+
 **15 December 2026 update.** See the [manual test plan and open launch checks](MANUAL_TESTING.md). Migration 12 adds checkout recovery, payment reviews, refund exceptions and guest receipt claims. Terminal Amazon shortfalls now support credits for missing units. Provider validation and commercial acceptance remain open.
 
 Reviewed on 14 December 2026 for `dev/frontend-maintenance`. The [demo acceptance report](DEMO_ACCEPTANCE_REPORT.md) covers the isolated, non-transactional preview. The nine commercial acceptance decisions below remain with the merchant and providers. Separate MCF checks used synthetic orders, simulated payment, mocked providers and published API models. No live or authorised sandbox transactions, deployments or commercial acceptances were performed.

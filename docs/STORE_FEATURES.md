@@ -21,7 +21,7 @@ Open **Admin → Launch & tasks** for outstanding setup and daily work. **Overvi
 
 ## Before accepting orders
 
-Use the [US launch guide](US_MARKET.md#product-reviews-and-launch-controls) to configure standard products. Products requiring special handling, verified ID, permits or adult signatures must remain on hold. Ground and signature options are simulated only. The service uses Waitress behind Caddy. Local verification covers a temporary HTTPS certificate, a synthetic mail queue, simulated payment and carrier responses and a database recovery drill.
+Use the [US launch guide](US_MARKET.md#product-reviews-and-launch-controls) to configure product rules. The owner switch allows reviewed flagged products by store parcel with manual tracking. Ground and adult-signature options are checked against the selected zone. The store does not verify ID or permits. The service uses Waitress behind Caddy. Local verification covers a temporary HTTPS certificate, a synthetic mail queue, simulated payment and carrier responses and a database recovery drill.
 
 - Supply your own catalog, stock, image permissions, business details, shipping rules, tax settings and policies. Run a complete test order with your intended setup.
 - Gateway verification, merchant approval and banking remain outstanding. Deposits are entered manually. Accounting uses CSV exports. Gift vouchers grant promotional discounts and cannot be purchased for cash.

@@ -369,6 +369,8 @@ def storefront_catalog(db):
                 v.update(minimumAge=store.eligibility.minimum_age(rule, ''), warning=rule.get('warning', ''),
                          stateAges=rule.get('stateAges', {}), prop65=rule.get('prop65', False),
                          groundOnly=rule.get('hazmat',False), adultSignature=rule.get('adult',False))
+                if store.eligibility.flagged(rule):
+                    v['parcelOnly'] = True
                 if not store.eligibility.permitted(rule, DEMO, 'mcf'):
                     v.pop('mcf', None)
                     v['stock'] = v.get('localStock', v['stock'])

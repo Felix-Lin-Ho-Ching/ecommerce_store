@@ -265,6 +265,7 @@ async function checkoutPage() {
       select.replaceChildren();
       select.required = true;
       for (const [method,label] of Object.entries(labels)) {
+        if (method === 'local' && cartLines().some(v => v.parcelOnly)) continue;
         if (method === 'mcf' ? !amazonStock : !localStock) continue;
         const options = matches.filter(z => z.method === method);
         const zone = options.find(z => z.low) || options[0];

@@ -213,7 +213,7 @@ const operations = (() => {
     const entry = (r) => {
       const routes = [
         ['hold', 'Hold for review'],
-        ['special', 'Blocked · special handling, permit, ID or adult signature required'],
+        ['special', 'Store parcel (flagged products)'],
         ['store', 'Standard goods · store stock only'],
         ['amazon', 'Standard goods · approved Amazon inventory only'],
         ['either', 'Standard goods · both approved sources'],
@@ -242,7 +242,7 @@ const operations = (() => {
       ));
     };
     return card('Product restrictions',
-      '<p>Only reviewed standard goods can be sold outside the demo. Restricted, hazardous and adult-signature products are blocked outside simulation. Service flags let you test shipping rules in the demo. Check processor approval separately.</p>' +
+      '<p>Restricted, hazardous and adult-signature products require store parcel delivery. Outside the demo, the owner must enable SPECIAL_SALES_AUTHORIZED=1 on the server. Add tracking manually in Shipments.</p>' +
       '<p>City exclusions block associated postal names and ZIPs. Use a broader block if boundaries are uncertain. The age checkbox records a customer statement only. Warnings appear for all shoppers.</p>' +
       (reviews.map(entry).join('') || '<p>Add a listing to review its variants.</p>'));
   }

@@ -111,6 +111,8 @@ def main():
                     [(f"REQ-closed-{i}",) for i in range(300)],
                 )
         if "--cart" in sys.argv:
+            from checks.market_checks import ZONE
+
             with closing(server.connect()) as db, db:
                 db.executemany(
                     "INSERT INTO products(id,name,category,series,price,image,description,feature) VALUES(?,?,?,?,?,?,?,?)",
@@ -136,6 +138,20 @@ def main():
                         ("puzzle", "puzzle", "Standard", "SKY", 1500, 8),
                         ("cards", "cards", "Standard", "DECK", 500, 0),
                     ],
+                )
+                user = {"email": "test@example.test"}
+                server.store.market.change(db, user, True, ZONE | {"method": "local"})
+                review = server.store.eligibility.reviews(db)["puzzle"]
+                server.store.eligibility.save(
+                    db,
+                    user,
+                    dict(
+                        review,
+                        variant="puzzle",
+                        age=0,
+                        route="special",
+                        restricted="on",
+                    ),
                 )
         with server.StorefrontServer(("127.0.0.1", 0), server.Handler) as http:
             if "--gateway" in sys.argv:

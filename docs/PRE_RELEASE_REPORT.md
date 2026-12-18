@@ -1,6 +1,6 @@
 # US store pre-release report
 
-18 December 2026 · Private testing only
+19 December 2026 · Private testing only
 
 **Launch is on hold.** The review covers the 61 tasks in the original Pre-release checklist.xlsx. Rows below use the workbook’s row numbers. The workbook describes an older revision. This report covers the changes on `dev/frontend-maintenance`.
 
@@ -17,9 +17,11 @@
 
 The storefront gained clearer product pages, a more useful cart, a shorter mobile checkout and explicit policy acceptance. The server rechecks product restrictions, destination and age requirements. Payment tests exercise one-time tokens and failures. The release also adds an encrypted backup path, a login limit at the proxy and authenticated monitoring. Fast cart navigation and overlapping editor saves were fixed during regression testing.
 
-Real orders remain blocked for products marked restricted, hazardous or adult-signature. There is no legal determination, identity check, live special-handling service or confirmed payment approval. The local store uses fictional data. No provider application, transaction, payout, deployment or merge was performed.
+Row 67 records a follow-up change outside the 61 workbook tasks. Flagged variants default to disabled outside demo mode. The owner switch applies across the store. There is no legal determination, identity check, live special-handling service or confirmed payment approval. The local store uses fictional data. No provider application, transaction, payout, deployment or merge was performed.
 
 ## Verification
+
+The original checks below ran on 18 December. The follow-up results for row 67 are recorded separately at the end of this report.
 
 - All 149 Python tests passed. The complete Playwright run passed 86 of 87 cases. One US checkout case timed out while editing a zone before the prior settings had finished refreshing. The test now waits for the saved review to appear. All 13 commerce and editor cases passed together on the subsequent run, including that case. Across the runs, all 87 distinct browser cases passed.
 - [US market tests](../checks/market_checks.py) and [gateway tests](../checks/release_checks.py) passed all 22 checks. They use synthetic goods and simulated responses.
@@ -57,7 +59,7 @@ See the [manual test plan](MANUAL_TESTING.md), [US store guide](US_MARKET.md), [
 | ---: | --- | --- | --- | --- |
 | 16 | Blocker | Hosted payment entry | Local | Added Authorize.Net AcceptUI with a single-use token, tested with a simulated form. The store does not need card numbers or security codes. |
 | 17 | Blocker | Payment lifecycle | Local | Added signed event verification, replay checks, transaction lookup, review holds, voids, partial and full credits, and reconciliation. Ambiguous requests stay pending. |
-| 18 | Required | Stripe restrictions | Local | Reviewed SKU allowlist plus per-variant checks. Restricted goods are blocked from both real gateways. |
+| 18 | Required | Stripe restrictions | Local | The reviewed SKU allowlist and per-variant checks remain in effect. The owner switch applies across gateways. It does not grant processor approval. |
 | 19 | Required | AVS, CVV and 3D Secure | Partial | Address or security-code mismatches hold local orders. Stripe requests 3D Secure. Authorize.Net challenges and external rejection rules remain unverified. A local hold does not reverse a charge. |
 | 20 | Required | Card form usability | Partial | Added card marks, address autofill hints and 16px checkout inputs. Provider-hosted fields still need device and autofill checks. |
 | 21 | Required | Disputes and statement name | Partial | Added case tracking, deadlines, notes and dispatch holds. Confirm the statement descriptor and response process with the processor. |
@@ -70,7 +72,7 @@ See the [manual test plan](MANUAL_TESTING.md), [US store guide](US_MARKET.md), [
 | 23 | Blocker | SKU restrictions | Local | Added separate restricted, hazardous and signature flags. An unreviewed or changed listing cannot proceed through non-demo checkout. |
 | 24 | Blocker | State and city blocks | Local | Server checks at quote, purchase and release cover state, ZIP and city. The postal lookup can block a whole ZIP and cannot establish municipal boundaries. Approved rules are still needed under row 10. |
 | 25 | Blocker | Age confirmation | Local | Checks the highest applicable minimum across cart items and the state. Saves the attested threshold and review with the order. This is a customer statement only. |
-| 26 | Required | Adult signature | Partial | Simulated service matching and a 21+ statement are available. Real delivery requiring a signature is blocked. |
+| 26 | Required | Adult signature | Partial | The delivery zone must offer adult signature service. The customer must confirm 21+. Signature collection is handled by the carrier. |
 | 27 | Required | Buyer acknowledgement | Local | An explicit checkbox covers terms and local responsibility. The order records the policy revision and stale checkouts require a new review. |
 | 28 | Required | Product warnings | Local | The California flag requires warning text. Product and checkout display the supplied warning for every destination. Row 14 remains open. |
 
@@ -81,9 +83,9 @@ See the [manual test plan](MANUAL_TESTING.md), [US store guide](US_MARKET.md), [
 | 29 | Blocker | Fulfillment decision | External | No inventory operator, stock allocation or third-party facility was selected. |
 | 30 | Blocker | Carrier approval | External | No approved special-handling carrier contract was supplied. |
 | 31 | Blocker | Product safety records | External | No verified product documentation or packaging review was supplied. |
-| 32 | Blocker | Ground-only eligibility | Partial | An offline demo rejects incompatible services. Flagged items cannot use real checkout or automated fulfillment. |
+| 32 | Blocker | Ground-only eligibility | Partial | Parcel checkout requires a matching ground service for hazardous items. Carrier arrangements and tracking are manual. |
 | 33 | Required | Shipping rates | Partial | The admin supports state and ZIP zones, fees and free shipping thresholds. Real fees and coverage remain unset. |
-| 34 | Required | Labels and tracking | Partial | Ordinary parcel labels, manual tracking and shipment updates have local simulations. Real carrier credentials, label and tracking checks remain open. |
+| 34 | Required | Labels and tracking | Partial | Automatic label purchases are refused for orders containing a flagged variant. Manual tracking remains available. Real carrier credentials, label and tracking checks remain open. |
 | 35 | Required | Checkout sales tax | Local | Existing destination rules, delivery tax, rounding, invoices and credits were exercised. A combined rate cannot model every street or exemption. |
 | 36 | Required | Approved tax coverage | Partial | State and ZIP rates can be entered. Missing production coverage blocks checkout. Real rates and applicability need validation. |
 | 37 | Required | Invoice seller details | Partial | Checkout snapshots the business profile. Enter and verify the actual issuer. |
@@ -131,3 +133,11 @@ See the [manual test plan](MANUAL_TESTING.md), [US store guide](US_MARKET.md), [
 | 64 | Blocker | Processor review | External | The site was not submitted. Approval remains outstanding. |
 | 65 | Blocker | Live payment and payout | External | No funds moved. A live payment, refund, payout and bank reconciliation remain outstanding. |
 | 66 | Blocker | Owner sign-off | External | The release decision belongs to the owner after all applicable gates pass. |
+
+## Follow-up change
+
+| Row | Priority | Task | Result | Evidence or outstanding work |
+| ---: | --- | --- | --- | --- |
+| 67 | Required | Owner switch | Local | Reviewed flagged products are sellable by store parcel when `SPECIAL_SALES_AUTHORIZED=1`. The switch defaults to off. Local and Amazon delivery remain excluded. Shippo label purchase is refused for the whole order, including mixed carts. Use manual tracking. |
+
+On 19 December, all 154 Python tests and all 87 Playwright tests passed locally. The tests cover the default-off setting, parcel eligibility, destination checks at quote and release, age and service requirements, manual tracking, refusal of label purchases and unchanged unflagged routes. A mixed-cart test confirmed that local delivery reappears after the flagged item is removed. The tests used synthetic orders and simulated providers. No production setting was changed.

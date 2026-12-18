@@ -9,7 +9,7 @@ import time
 from decimal import Decimal, InvalidOperation
 from urllib.parse import urlsplit
 
-from . import market, parcels, payments
+from . import eligibility, market, parcels, payments
 from .common import Invalid, check, field, number
 
 
@@ -122,6 +122,19 @@ def change(db, user, demo, data):
         )
         db.execute("DELETE FROM shipment_quotes WHERE oid=?", (oid,))
         return oid
+    if action == "label":
+        # Recheck every variant at purchase, including mixed orders and older quotes.
+        rules = db.execute(
+            """SELECT r.rules FROM orders o JOIN json_each(o.items) line
+               JOIN sale_reviews r ON r.variant=json_extract(line.value, '$.variant')
+               WHERE o.id=?""",
+            (oid,),
+        )
+        check(
+            not any(eligibility.flagged(json.loads(row[0])) for row in rules),
+            "Ship with the approved hazmat carrier and add tracking manually.",
+            409,
+        )
     provider = mode(demo)
     check(provider != "Disabled", "Shipping provider is disabled.", 409)
     mock = provider == "Simulation"

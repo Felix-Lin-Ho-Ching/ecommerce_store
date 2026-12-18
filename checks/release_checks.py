@@ -6,7 +6,7 @@ import os
 from unittest.mock import patch
 
 from checks.market_checks import CART, RULE, SKU, ZONE, USFixture
-from store import authorize
+from store import authorize, carrier, eligibility
 
 OPAQUE = {
     "dataDescriptor": "COMMON.ACCEPT.INAPP.PAYMENT",
@@ -50,8 +50,7 @@ class ReleaseChecks(USFixture):
         cart = CART | {"ageConfirmation": "21"}
         self.call("checkout-quote", cart | {"termsAccepted": "no"}, 403)
         with patch.dict(os.environ, SHIPPO_TOKEN="shippo_test_placeholder"):
-            self.call("checkout-quote", cart, 403)
-        q = self.call("checkout-quote", cart)
+            q = self.call("checkout-quote", cart)
         self.assertTrue(q["items"][0]["groundOnly"] and q["items"][0]["adultSignature"])
         self.call("checkout", cart | {"expected": q, "termsAccepted": False}, 403)
         self.call("checkout", cart | {"expected": q, "termsVersion": "old"}, 409)
@@ -60,9 +59,127 @@ class ReleaseChecks(USFixture):
             self.db.execute("SELECT age FROM acceptance").fetchone()[0], 21
         )
         with patch.object(self.app, "DEMO", False), patch.dict(os.environ, ENV):
+            os.environ.pop("SPECIAL_SALES_AUTHORIZED", None)
             self.call("checkout-quote", cart, 403)
             self.ops("market", self.review(restricted="on"))
             self.call("checkout-quote", cart, 403)
+
+    def test_flagged_quote_and_zone_requirements_outside_demo(self):
+        self.ops("tax", RULE)
+        self.ops(
+            "market", self.review(route="special", restricted="on", stateAges="MA 21")
+        )
+        cart = CART | {"ageConfirmation": "21"}
+        with (
+            patch.object(self.app, "DEMO", False),
+            patch.dict(os.environ, ENV, SHIPPO_TOKEN="shippo_test_fixture"),
+        ):
+            os.environ.pop("SPECIAL_SALES_AUTHORIZED", None)
+            self.call("checkout-quote", cart, 403)
+            os.environ["SPECIAL_SALES_AUTHORIZED"] = "1"
+            for method in ("local", "mcf"):
+                self.call("checkout-quote", cart | {"method": method}, 403)
+            self.call("checkout-quote", cart)
+            self.call("checkout-quote", cart | {"ageConfirmation": "18"}, 403)
+            for flag, reason in (
+                ("hazmat", "ground service"),
+                ("adult", "Adult signature"),
+            ):
+                self.ops("market", self.review(route="special", **{flag: "on"}))
+                error = self.call("checkout-quote", cart, 403)
+                self.assertIn(reason, error["error"])
+            self.ops("market", self.review(route="special", hazmat="on", adult="on"))
+            self.ops("market", ZONE | {"ground": "on", "adult": "on"})
+            self.assertEqual(self.call("checkout-quote", cart)["zone"], ZONE["name"])
+
+    def test_flagged_destinations_rechecked_on_release(self):
+        self.enterContext(patch.dict(os.environ, SPECIAL_SALES_AUTHORIZED="1"))
+        data = self.gateway(
+            route="special",
+            restricted="on",
+            denyStates="NY",
+            denyZips="02109",
+            denyCities="MA Cambridge",
+        )
+        self.transport.return_value = response("123")
+        self.call("checkout", data)
+        order = self.db.execute("SELECT * FROM orders").fetchone()
+        items = json.loads(order["items"])
+        oid = order["id"]
+        self.assertTrue(eligibility.release(self.db, items, False, oid))
+        # Keep the review revision unchanged so only the address can cause a denial.
+        for state, city, zip_code in (
+            ("NY", "New York", "10001"),
+            ("MA", "Boston", "02109"),
+            ("MA", "Cambridge", "02139"),
+        ):
+            with self.subTest(state=state, city=city, zip_code=zip_code):
+                denied = CART | {"state": state, "suburb": city, "postcode": zip_code}
+                error = self.call("checkout-quote", denied, 403)
+                self.assertIn("cannot be sold to this destination", error["error"])
+                with self.db as db:
+                    db.execute(
+                        "UPDATE orders SET postcode=? WHERE id=?", (zip_code, oid)
+                    )
+                    db.execute(
+                        "UPDATE shipping_addresses SET state=?,city=? WHERE oid=?",
+                        (state, city, oid),
+                    )
+                self.assertFalse(eligibility.release(self.db, items, False, oid))
+
+    def test_mixed_order_refuses_shippo_and_keeps_manual_tracking(self):
+        self.enterContext(patch.dict(os.environ, SPECIAL_SALES_AUTHORIZED="1"))
+        with self.db as db:
+            db.execute(
+                "INSERT INTO variants VALUES('book',?,'Paper','BOOK',500,3,1)", (SKU,)
+            )
+        self.ops("market", self.review("book"))
+        self.gateway(route="special", restricted="on")
+        self.enterContext(
+            patch.dict(
+                os.environ,
+                APPROVED_SKUS="TEST-CUBE,BOOK",
+                SHIPPO_TOKEN="shippo_live_fixture",
+                SHIPPO_LIVE="1",
+            )
+        )
+        cart = CART | {"items": {"book": 1, SKU: 1}}
+        quote = self.call("checkout-quote", cart)
+        self.transport.return_value = response("123")
+        self.call("checkout", cart | {"expected": quote, "opaqueData": OPAQUE})
+        oid = self.db.execute("SELECT id FROM orders").fetchone()[0]
+        # Even with a valid rate, a restricted-only line has no automatic label.
+        with self.db as db:
+            db.execute(
+                """INSERT INTO shipment_quotes VALUES(
+                   'fixture',?,'outbound','Example',500,'USD',unixepoch()+600)""",
+                (oid,),
+            )
+        with patch.object(carrier, "request") as shippo:
+            error = self.ops(
+                "dispatch", {"id": oid, "action": "label", "rate": "fixture"}, 409
+            )
+            self.assertEqual(
+                error["error"],
+                "Ship with the approved hazmat carrier and add tracking manually.",
+            )
+            self.assertFalse(
+                self.db.execute("SELECT 1 FROM shipping_attempts").fetchone()
+            )
+            manual = {
+                "action": "dispatch",
+                "id": oid,
+                "tracking": "TEST42",
+                "carrier": "Example",
+            }
+            with patch.dict(os.environ, SPECIAL_SALES_AUTHORIZED="0"):
+                self.ops("parcels", manual, 403)
+            self.ops("parcels", manual)
+            shippo.assert_not_called()
+        self.assertEqual(self.ops("parcels")["events"][0]["tracking"], "TEST42")
+        self.assertEqual(
+            self.db.execute("SELECT state FROM orders").fetchone()[0], "shipped"
+        )
 
     def test_state_minimum_and_product_warning(self):
         self.ops("market", self.review(prop65="on"), 400)
@@ -110,8 +227,8 @@ class ReleaseChecks(USFixture):
                 403,
             )
 
-    def gateway(self):
-        self.ops("market", self.review())
+    def gateway(self, **review):
+        self.ops("market", self.review(**review))
         self.ops("tax", RULE | {"rate": "0"})
         self.enterContext(patch.dict(os.environ, ENV))
         self.enterContext(patch.object(self.app, "DEMO", False))

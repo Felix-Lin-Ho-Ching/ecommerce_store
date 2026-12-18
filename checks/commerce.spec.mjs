@@ -615,13 +615,13 @@ test('US business, ZIP pricing and tax reach mobile checkout and financials', as
     admin.on('dialog', (d) => d.accept());
     const review = admin.locator('details.ops-fold').filter({hasText: 'Commander'}).first();
     await review.locator('summary').click();
-    await review.locator('[name=route]').selectOption('store');
+    await review.locator('[name=route]').selectOption({label: 'Store parcel (flagged products)'});
     await fill(review, {age: '18', stateAges: 'MA 21', warning: 'Fictional product warning', denyCities: 'MA Cambridge'});
     await review.locator('[name=hazmat]').check();
     await review.locator('[name=prop65]').check();
     await send(admin, review, 'Save product review');
     // A previous save's toast can linger while this dashboard refreshes.
-    await expect(review.locator('summary')).toContainText('Standard goods · store stock only');
+    await expect(review.locator('summary')).toContainText('Store parcel (flagged products)');
     await open(admin, 'Add shipping zone');
     const zone = admin.locator('[data-operation=zone]').first();
     await fill(zone, {
@@ -750,11 +750,21 @@ test('sellable prices, missing pages, shared cart edits and withdrawn products',
     await second.goto('/cart');
     await expect(second.locator('#count')).toHaveText('3');
     await expect(second.locator('main')).toContainText('$50.00');
+    const checkDelivery = async (page, localCount) => {
+      await page.goto('/checkout');
+      await page.locator('main [name=postcode]').fill('02108');
+      await page.locator('main [name=state]').selectOption('MA');
+      const methods = page.locator('main [name=method]');
+      await expect(methods.locator('option[value=parcel]')).toHaveCount(1);
+      await expect(methods.locator('option[value=local]')).toHaveCount(localCount);
+    };
+    await checkDelivery(second, 0);
     child.stdin.write('archive\n');
     expect((await lines.next()).value).toBe('archived');
     await first.goto('/cart');
     await expect(first.locator('main')).toContainText('no longer available');
     await expect(first.locator('.shop-cart-item')).toHaveCount(1);
+    await checkDelivery(first, 1);
   } finally {
     await context.close();
     const stopped = once(child, 'exit');

@@ -1,14 +1,70 @@
 """Independent HTTP exercises of store operations, using synthetic goods only."""
 
 import json
+import os
 from contextlib import closing
+from itertools import product
+from unittest import TestCase
 from unittest.mock import patch
 
 from checks.security_checks import StorefrontFixture
-from store import mail
+from store import eligibility, mail
 
 EMAIL = "sam@customer.test"
 PASSWORD = "sample password 123!"
+
+
+class DeliveryEligibilityChecks(TestCase):
+    def test_flagged_routes_and_exact_owner_switch(self):
+        flags = ("restricted", "hazmat", "adult")
+        methods = (None, "parcel", "local", "mcf", "unknown")
+        routes = ("special", "store", "either", "hold", "amazon", "unreviewed")
+        for switch, demo in product((None, "0", "true", "01", "1"), (False, True)):
+            with patch.dict(os.environ, SHIPPO_TOKEN="shippo_test_fixture"):
+                if switch is None:
+                    os.environ.pop("SPECIAL_SALES_AUTHORIZED", None)
+                else:
+                    os.environ["SPECIAL_SALES_AUTHORIZED"] = switch
+                self.assertFalse(eligibility.permitted(None, demo))
+                allowed: set[str] = set()
+                if demo or switch == "1":
+                    allowed.update(("special", "store", "either"))
+                if demo:
+                    allowed.add("unreviewed")
+                for flag, route in product(flags, routes):
+                    rule = {"route": route, flag: True}
+                    with self.subTest(switch=switch, demo=demo, rule=rule):
+                        self.assertEqual(
+                            [
+                                m
+                                for m in methods
+                                if eligibility.permitted(rule, demo, m)
+                            ],
+                            [None, "parcel"] if route in allowed else [],
+                        )
+
+    def test_unflagged_routes_ignore_owner_switch(self):
+        methods = (None, "parcel", "local", "mcf")
+        for switch, demo in product(("0", "1"), (False, True)):
+            with patch.dict(os.environ, SPECIAL_SALES_AUTHORIZED=switch):
+                for route, allowed in {
+                    "special": (),
+                    "hold": (),
+                    "unreviewed": methods if demo else (),
+                    "store": (None, "parcel", "local"),
+                    "amazon": (None, "mcf"),
+                    "either": methods,
+                }.items():
+                    rule = {"route": route}
+                    with self.subTest(switch=switch, demo=demo, route=route):
+                        self.assertEqual(
+                            tuple(
+                                m
+                                for m in methods
+                                if eligibility.permitted(rule, demo, m)
+                            ),
+                            allowed,
+                        )
 
 
 class StoreChecks(StorefrontFixture):

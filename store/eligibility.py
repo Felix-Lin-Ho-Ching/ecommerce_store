@@ -1,4 +1,4 @@
-"""US sale reviews. Only standard goods can use automated checkout and shipping."""
+"""US sale reviews and delivery eligibility for each variant."""
 
 import hashlib
 import json
@@ -152,18 +152,26 @@ def save(db, user, data):
     return variant
 
 
+def special_sales_enabled():
+    return os.getenv("SPECIAL_SALES_AUTHORIZED") == "1"
+
+
+def flagged(rule):
+    return any(rule.get(key) for key in ("restricted", "hazmat", "adult"))
+
+
 def permitted(rule, demo, method=None):
     if not rule:
         return False
-    # No unverified special handling or restricted catalog through a real provider.
-    flagged = any(rule.get(key) for key in ("restricted", "hazmat", "adult"))
-    if flagged and (not demo or os.getenv("SHIPPO_TOKEN") or method == "mcf"):
-        return False
-    if (rule.get("hazmat") or rule.get("adult")) and (
-        not demo or method not in (None, "parcel")
-    ):
-        return False
     route = rule["route"]
+    if flagged(rule):
+        if method not in (None, "parcel"):
+            return False
+        if route == "unreviewed":
+            return demo
+        return route in ("special", "store", "either") and (
+            demo or special_sales_enabled()
+        )
     if route == "unreviewed":
         return demo
     if route == "either":
