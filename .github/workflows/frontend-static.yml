@@ -45,7 +45,7 @@ jobs:
       - name: Validate JavaScript and CSS
         run: npm run check:static
       - name: Test payments, MCF, fulfilment and access controls offline
-        run: python -m unittest -v checks.mcf_checks checks.security_checks checks.cms_checks checks.publishing_checks checks.store_checks checks.market_checks checks.operations_checks
+        run: python -m unittest -v checks.mcf_checks checks.security_checks checks.cms_checks checks.publishing_checks checks.store_checks checks.market_checks checks.operations_checks checks.release_checks
       - name: Rehearse local traffic and backup recovery
         run: python -m checks.rehearse
       - name: Check SP-API contracts against pinned Amazon models

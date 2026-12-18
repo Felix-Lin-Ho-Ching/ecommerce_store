@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { once } from 'node:events';
 
@@ -27,6 +27,185 @@ async function send(page, scope, label) {
   expect(res.status(), await res.text()).toBe(200);
   await expect(page.locator('#toast')).toContainText('Changes saved');
 }
+test('mixed gallery uploads, orders, plays on demand and zooms on mobile', async ({
+  browser,
+}, testInfo) => {
+  const child = spawn(
+    'python',
+    ['-u', '-m', 'checks.commerce_demo', '--clean'],
+    {
+      stdio: ['pipe', 'pipe', 'inherit'],
+    }
+  );
+  const lines = createInterface({ input: child.stdout })[
+    Symbol.asyncIterator
+  ]();
+  const baseURL = (await lines.next()).value;
+  const admin = await browser.newPage({ baseURL });
+  const shopper = await browser.newPage({
+    baseURL,
+    viewport: { width: 375, height: 812 },
+    hasTouch: true,
+  });
+  const errors = [],
+    requests = [];
+  for (const p of [admin, shopper])
+    p.on('pageerror', (e) => errors.push(e.message));
+  shopper.on('request', (r) => {
+    if (r.url().endsWith('.mp4')) requests.push(r.url());
+  });
+  admin.on('dialog', (d) => d.accept());
+  try {
+    const img = await shopper.screenshot({
+      clip: { x: 0, y: 0, width: 48, height: 48 },
+    });
+    const mp4 = Buffer.from(
+      execFileSync('python', ['-m', 'checks.video_fixture'], {
+        encoding: 'utf8',
+      }).trim(),
+      'base64'
+    );
+    const api = async (route, data) => {
+      const res = await admin.request.post('/api/' + route, { data });
+      expect(res.status(), await res.text()).toBe(200);
+      return res.json();
+    };
+    await api('login', {
+      email: 'dispatch@foamfield.test',
+      password: 'demo-dispatch',
+    });
+    const { id } = await api('manage-catalog', {
+      action: 'save',
+      name: 'Test journal',
+      category: 'Books',
+      series: 'Paper',
+      price: '18',
+      description: 'A notebook',
+      feature: 'Pocket size',
+      photo: img.toString('base64'),
+    });
+    await api('manage-variant', {
+      product_id: id,
+      id,
+      sku: 'PAPER-1',
+      price: 1800,
+      active: true,
+      label: 'Standard',
+      change: 5,
+      reason: 'Initial stock',
+    });
+    await admin.goto('/admin?section=products');
+    await click(admin, 'Gallery');
+    const panel = admin.getByRole('dialog');
+    const rows = panel.locator('.media-editor li');
+    await panel.getByLabel('Photos and videos').setInputFiles([
+      { name: 'clip.mp4', mimeType: 'video/mp4', buffer: mp4 },
+      { name: 'cover.png', mimeType: 'image/png', buffer: img },
+    ]);
+    await panel.getByLabel('Media label 1').fill('Turning pages');
+    await panel.getByLabel('Media label 2').fill('Linen texture');
+    await click(panel, 'Upload media');
+    await expect(panel.locator('output')).toContainText('Uploaded 2 of 2');
+    await expect(rows).toHaveCount(3);
+    await click(panel, 'Make main photo Linen texture');
+    await expect(rows.first()).toContainText('Linen texture');
+    const cover = await rows.first().locator('img').getAttribute('src');
+    await rows.last().dragTo(rows.nth(1));
+    await expect(rows.nth(1)).toContainText('Turning pages');
+    await click(panel, 'Move down Turning pages');
+    await expect(rows.last()).toContainText('Turning pages');
+    await click(panel, 'Move up Turning pages');
+    await expect(rows.nth(1)).toContainText('Turning pages');
+    await admin.setViewportSize({ width: 375, height: 812 });
+    await expect
+      .poll(() => panel.evaluate((el) => el.scrollWidth <= el.clientWidth))
+      .toBeTruthy();
+    await admin.screenshot({ path: testInfo.outputPath('gallery-admin.png') });
+
+    await shopper.goto('/collections');
+    const card = shopper.locator('#collection-grid .card-link');
+    await expect(card.locator('img')).toHaveAttribute('src', cover);
+    await card.click();
+    await expect(shopper.locator('meta[property="og:image"]')).toHaveAttribute(
+      'content',
+      new RegExp(cover + '$')
+    );
+    const gallery = shopper.getByRole('region', { name: 'Product gallery' });
+    const photo = shopper.locator('#main-photo');
+    await expect(photo).toHaveAttribute('src', cover);
+    await expect(gallery.locator('video')).toHaveCount(0);
+    expect(requests).toEqual([]);
+    await shopper.screenshot({
+      path: testInfo.outputPath('gallery-mobile.png'),
+    });
+    await click(gallery, 'Full screen');
+    await click(shopper, 'Zoom in');
+    await expect
+      .poll(() =>
+        photo.evaluate((el) => el.clientWidth > el.parentElement.clientWidth)
+      )
+      .toBeTruthy();
+    const enlarged = shopper.getByRole('group', { name: /Zoomed photo/ });
+    await expect(enlarged).toBeFocused();
+    const left = await enlarged.evaluate((el) => el.scrollLeft);
+    await shopper.keyboard.press('ArrowRight');
+    await expect
+      .poll(() => enlarged.evaluate((el) => el.scrollLeft))
+      .toBeGreaterThan(left);
+    await expect(gallery.locator('video')).toHaveCount(0);
+    await shopper.keyboard.press('Escape');
+    await expect(shopper.getByRole('dialog')).toHaveCount(0);
+    await click(gallery, 'Play video: Turning pages');
+    const player = gallery.locator('video');
+    await expect(player).toHaveAttribute('controls', '');
+    await expect.poll(() => requests.length).toBeGreaterThan(0);
+    await expect
+      .poll(() => player.evaluate((v) => v.currentTime))
+      .toBeGreaterThan(0);
+    await click(gallery, 'Next media');
+    await expect(player).toHaveCount(0);
+    await expect(button(gallery, 'Product photo')).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+    const stage = gallery.locator('.gallery-stage');
+    await stage.scrollIntoViewIfNeeded();
+    const rect = await stage.boundingBox();
+    const cdp = await shopper.context().newCDPSession(shopper);
+    for (const [type, offset] of [
+      ['touchStart', 0.8],
+      ['touchMove', 0.5],
+      ['touchMove', 0.2],
+      ['touchEnd', 0],
+    ]) {
+      await cdp.send('Input.dispatchTouchEvent', {
+        type,
+        touchPoints: offset
+          ? [{ x: rect.x + rect.width * offset, y: rect.y + rect.height / 2 }]
+          : [],
+      });
+    }
+    await expect(photo).toHaveAttribute('src', cover);
+    await button(gallery, 'Linen texture').focus();
+    await shopper.keyboard.press('ArrowRight');
+    await expect(player).toBeVisible();
+    await shopper.keyboard.press('ArrowLeft');
+    await expect(player).toHaveCount(0);
+    await click(panel, 'Remove Turning pages');
+    await expect(rows).toHaveCount(2);
+    await shopper.reload();
+    await expect(shopper.locator('.gallery-buttons button')).toHaveCount(2);
+    await expect(photo).toHaveAttribute('src', cover);
+    expect(errors).toEqual([]);
+  } finally {
+    await admin.close();
+    await shopper.close();
+    const stopped = once(child, 'exit');
+    child.stdin.end();
+    await stopped;
+  }
+});
+
 test('first administrator personalizes an empty store and the mobile cart', async ({
   browser,
 }, testInfo) => {
@@ -266,6 +445,7 @@ test('desktop administrator and mobile customer complete a synthetic sale and re
     await mobile.goto('/cart');
     await expect(mobile.locator('main')).toContainText('Paper puzzle');
     await mobile.locator('[data-cart-change="1"]').click();
+    await expect(mobile.locator('.quantity-buttons b')).toHaveText('2');
     // Keep autofill pending so a slow profile response cannot overwrite typed input.
     const { promise: profileReady, resolve: releaseProfile } =
       Promise.withResolvers();
@@ -432,6 +612,16 @@ test('US business, ZIP pricing and tax reach mobile checkout and financials', as
     await expect(profile.locator('[name=company]')).toHaveValue(
       'Sample Books LLC'
     );
+    admin.on('dialog', (d) => d.accept());
+    const review = admin.locator('details.ops-fold').filter({hasText: 'Commander'}).first();
+    await review.locator('summary').click();
+    await review.locator('[name=route]').selectOption('store');
+    await fill(review, {age: '18', stateAges: 'MA 21', warning: 'Fictional product warning', denyCities: 'MA Cambridge'});
+    await review.locator('[name=hazmat]').check();
+    await review.locator('[name=prop65]').check();
+    await send(admin, review, 'Save product review');
+    // A previous save's toast can linger while this dashboard refreshes.
+    await expect(review.locator('summary')).toContainText('Standard goods · store stock only');
     await open(admin, 'Add shipping zone');
     const zone = admin.locator('[data-operation=zone]').first();
     await fill(zone, {
@@ -441,6 +631,7 @@ test('US business, ZIP pricing and tax reach mobile checkout and financials', as
       high: '02108',
       fee: '3.25',
     });
+    await zone.locator('[name=ground]').check();
     await send(admin, zone, 'Create zone');
     await expect(
       admin.locator('summary').filter({ hasText: 'Test ZIP' })
@@ -455,6 +646,7 @@ test('US business, ZIP pricing and tax reach mobile checkout and financials', as
       admin.locator('summary').filter({ hasText: 'Test rate' })
     ).toBeVisible();
     await mobile.goto('/products/commander');
+    await expect(mobile.locator('main')).toContainText('Fictional product warning');
     await click(mobile, 'Add to cart');
     await expect(mobile.locator('main')).toContainText('Added to your cart.');
     await mobile.goto('/checkout');
@@ -467,9 +659,18 @@ test('US business, ZIP pricing and tax reach mobile checkout and financials', as
       postcode: '02108-1234',
     });
     await form.locator('[name=state]').selectOption('MA');
+    await expect(form).toContainText('Fictional product warning');
+    await expect(form).toContainText('California Proposition 65');
+    await expect(form.locator('[name=method] option')).toHaveCount(1);
+    await expect(form.locator('[name=method] option')).toContainText('Ground');
+    await click(mobile, 'Review order');
+    await expect(mobile.locator('#quote')).not.toContainText('Total USD');
+    await form.getByLabel('I confirm I am at least 21 years old.').check();
+    await form.locator('[name=termsAccepted]').check();
     await click(mobile, 'Review order');
     await expect(mobile.locator('#quote')).toContainText('Total USD');
     await expect(mobile.locator('#quote')).toContainText('$30.41');
+    await expect(mobile.locator('#quote .review-line strong')).toHaveCSS('white-space', 'nowrap');
     await expect(mobile.locator('#quote')).not.toContainText('Discount');
     await mobile.screenshot({
       path: 'work/qa-us-checkout.png',
@@ -487,6 +688,11 @@ test('US business, ZIP pricing and tax reach mobile checkout and financials', as
     await click(admin, 'Financials');
     await expect(admin.locator('main')).toContainText('America/Los_Angeles');
     await expect(admin.locator('main')).toContainText('$30.41');
+    await click(admin, 'Tax & invoices');
+    const report = admin.locator('.ops-card').filter({ hasText: 'Sales by destination state' });
+    await expect(report).toContainText('MA');
+    await expect(report).toContainText('$28.20');
+    await expect(report).toContainText('$2.21');
     expect(errors).toEqual([]);
   } finally {
     child.stdin.end();
@@ -539,6 +745,7 @@ test('sellable prices, missing pages, shared cart edits and withdrawn products',
     const second = await context.newPage();
     await second.goto('/products/notebook');
     await second.locator('select[name=variant]').selectOption('large');
+    await expect(second.locator('.product-price')).toHaveText('$20.00');
     await Promise.all([add(first), add(second)]);
     await second.goto('/cart');
     await expect(second.locator('#count')).toHaveText('3');
@@ -676,4 +883,57 @@ test('Service desk keeps outstanding requests visible with hundreds of newer cas
     await cases.click();
     await expect(admin.locator('main')).toContainText('Earlier task');
   });
+});
+
+test('US checkout with a simulated AcceptUI form uses a single-use token', async ({browser}) => {
+  const child = spawn('python', ['-u','-m','checks.commerce_demo','--gateway','--clean'], {stdio:['pipe','pipe','inherit']});
+  const lines = createInterface({input:child.stdout})[Symbol.asyncIterator]();
+  const baseURL = (await lines.next()).value;
+  const page = await browser.newPage({baseURL,viewport:{width:390,height:844}});
+  let requests = 0;
+  try {
+    await page.route('https://jstest.authorize.net/v3/AcceptUI.js', route => route.fulfill({
+      contentType:'application/javascript',
+      body:`document.querySelector('.AcceptUI').addEventListener('click', () => {
+        window.storeCardResponse({messages:{resultCode:'Ok'},opaqueData:{
+          dataDescriptor:'COMMON.ACCEPT.INAPP.PAYMENT',dataValue:'fake_payment_token_used_only_in_automated_tests'}});
+      });`
+    }));
+    page.on('request', req => {if (req.url().endsWith('/api/checkout')) requests++;});
+    await page.goto('/products/book');
+    await expect(page.locator('footer')).toContainText('555-0100');
+    await expect(page.locator('footer')).not.toContainText('Hasbro');
+    await expect(page.locator('[name=variant]')).toBeHidden();
+    await page.locator('.compact-menu summary').first().click();
+    await expect(page.locator('.compact-menu')).toHaveAttribute('open','');
+    await page.keyboard.press('Escape');
+    await page.getByLabel('Quantity').fill('3');
+    await click(page,'Add to cart');
+    await expect(page.locator('#count')).toHaveText('3');
+    await page.goto('/cart');
+    await expect(page.locator('.basket-line')).toContainText('$30.00');
+    await expect(page.locator('.basket-line .line-photo')).toBeVisible();
+    await expect(page.locator('.delivery-progress')).toContainText('threshold reached');
+    await click(page,'Remove');
+    await expect(page.locator('#count')).toHaveText('0');
+    await page.goto('/products/book');
+    await click(page,'Add to cart');
+    await expect(page.locator('#count')).toHaveText('1');
+    await page.goto('/checkout');
+    await expect(page.locator('header,footer')).toHaveCount(0);
+    const form = page.locator('[data-route-form=review]');
+    await fill(form,{name:'Sample Customer',email:'buyer@example.test',street:'12 Fiction Road',suburb:'Boston',postcode:'02108'});
+    await form.locator('[name=state]').selectOption('MA');
+    await expect(form.locator('[name=street]')).toHaveCSS('font-size','16px');
+    await form.locator('[name=termsAccepted]').check();
+    await click(page,'Review order');
+    await expect(page.locator('#quote')).toContainText('PAPER TEST');
+    await expect(page.locator('#quote .line-photo')).toBeVisible();
+    await click(page,'Enter card securely');
+    await expect(page).toHaveURL(/track=/);
+    expect(requests).toBe(1);
+  } finally {
+    child.stdin.end();
+    await page.close();
+  }
 });

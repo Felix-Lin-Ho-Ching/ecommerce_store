@@ -1,6 +1,6 @@
 # Store feature status
 
-See the [current feature report](STORE_FEATURES.md) and [operator guide](OPERATIONS.md) for migration 14. The [original register](ECOMMERCE_AUDIT.md) and the evidence below describe earlier versions.
+See the [current feature report](STORE_FEATURES.md) and [operator guide](OPERATIONS.md) for migration 17. The [release report](PRE_RELEASE_REPORT.md) tracks all 61 spreadsheet tasks. The [original register](ECOMMERCE_AUDIT.md) and the evidence below describe earlier versions.
 
 **15 December 2026 update.** See the [manual test plan and open launch checks](MANUAL_TESTING.md). Migration 12 adds checkout recovery, payment reviews, refund exceptions and guest receipt claims. Terminal Amazon shortfalls now support credits for missing units. Provider validation and commercial acceptance remain open.
 

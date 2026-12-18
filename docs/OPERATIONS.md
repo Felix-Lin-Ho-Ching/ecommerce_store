@@ -1,13 +1,26 @@
-# Operating the store after migration 14
+# Operating the store after migration 17
 
 Start with the [feature report](STORE_FEATURES.md) and [deployment guide](DEPLOYMENT.md). Apply this migration on a copy first. Keep the prior release paired with its pre-migration database for rollback. The application refuses to start against a newer schema.
 
 ## Upgrading an existing store
 
+Migration 17 records US checkout consent, shipping service options, gateway attempts and dispute deadlines. Check the [payment and secret configuration](DEPLOYMENT.md#us-payment-gateways) before starting. Existing databases stay pinned to their original provider and mode. The updated vault requires a private backup key when offsite storage is configured.
+
+Migration 16 adds per-variant reviews. Before upgrading, reconcile pending orders and outstanding shipments. US variants start unreviewed and cannot proceed to non-demo checkout or dispatch until reviewed. Re-saving a review changes its version, so an earlier order needs manual resolution. Review the order and arrange a refund and new checkout if needed. Never edit saved order evidence to clear a hold. See the [US launch guide](US_MARKET.md#product-reviews-and-launch-controls).
+
+Migration 15 keeps existing gallery photos and their order. It adds per-product media ordering and storage for video. Include room for videos in database backups. Duplicating a product gives the copy its own media.
+
 - Back up the database and check the migration on a copy. The upgrade preserves current carts, orders, stock and conversations. An order conversation follows its owner, including a customer who claims a guest receipt. Older standalone inquiries have no verified owner. Staff can still see them in **Service desk**. Never assign them to a customer based only on an email match.
 - **Service desk** lists open cases first. Use **Open cases**, **Closed cases** and the page links to navigate long queues. Each listed case loads its entire message history. Internal notes remain staff-only. The packing screen also has page controls.
 - In **Purchasing**, check existing incoming offers against actual outstanding deliveries. Older receipts lacked a link to a specific offer, so the migration leaves those quantities unchanged. Going forward, each receipt for a SKU fills previous reservations first, then moves any excess from the current incoming offer to on-hand stock. Set additional incoming units separately for later deliveries.
 - Limited employees can open **My tasks** even without access to other admin sections. This lets them complete their own assignments without broadening access to reports or other employees' tasks.
+
+## Product galleries
+
+1. Save the product with a photo, then open **Products → Gallery**. Choose several photos and videos together, enter a short description for each, and select **Upload media**. Each file saves separately. Check the result before retrying any failed files.
+2. Each product supports its original photo, ten additional photos (JPG, PNG or WebP up to 5 MB each) and four H.264 MP4 videos with optional AAC audio (32 MB, 4K and five minutes each). The first frame becomes the video thumbnail. External embeds still belong in a separate **Video** section in the Storefront Editor.
+3. Drag items into order or use the arrow buttons. Choose **Make main** on a photo to set the product card and default gallery image. A selected variant can show its own photo. Choose a replacement main image before removing an uploaded cover. Replace the original photo in **Edit**.
+4. Changes to listed products appear immediately. Work on a draft when preparing unpublished media.
 
 ## Store setup
 
@@ -37,11 +50,11 @@ Provision one independent authenticator secret per administrator, driver and sta
 
 ## Hosting, monitoring and recovery
 
-The [systemd unit](../deploy/store.service) and [Caddy configuration](../deploy/Caddyfile) are Linux deployment templates. Adapt the paths, service user, private vault mount, hostname, trusted monitor IP and edge limits. Validate both configurations on the target host before activation. Keep service secrets in a private file. Use a single process and set `PORT=3000` for these templates.
+The [systemd unit](../deploy/store.service) and [Caddy configuration](../deploy/Caddyfile) are Linux deployment templates. Adapt the paths, service user, private vault mount, hostname, trusted monitor IP and edge limits. Validate both configurations on the target host before activation. Inject secrets from a private credentials directory or a managed secret store. Use a single process and set `PORT=3000` for these templates.
 
-Set `OFFSITE_BACKUP_DIR` to a separately mounted private encrypted destination outside the release. Verify the mount at startup and monitor it independently. Snapshots are checked after copying. Arrange retention, storage limits and deletion with the operator. Confirm successful backups and worker activity, then enable `STORE_MONITORING=1` to include a stale backup, stalled worker, delayed email or low disk space in readiness checks. Set `STORE_ALERT_EMAIL` for operational alerts. The store's own mail queue cannot warn of a complete outage.
+Set `OFFSITE_BACKUP_DIR` to a separately mounted private encrypted destination outside the release. Verify the mount at startup and monitor it independently. Set `BACKUP_KEY` to a cryptographically random 32-byte value encoded as 64 hexadecimal characters. Store a recoverable copy separately from the vault. Retain each old key until its last backup expires. The local snapshot needs private, encrypted disk storage. The offsite copy uses AES-GCM and is decrypted locally for verification before publication. Verify that the remote destination supports renaming files. Arrange retention, storage limits and deletion with the operator. Confirm successful backups and worker activity, then enable `STORE_MONITORING=1` to include a stale backup, stalled worker, delayed email or low disk space in readiness checks. Set `STORE_ALERT_EMAIL` for operational alerts. The store's own mail queue cannot warn of a complete outage.
 
-Run the independent [health probe](../deploy/monitor.py) every few minutes on another host using the real HTTPS origin. Without the optional flag it only returns health and an exit status. To enable notifications, provision separate SMTP settings and a private writable state path on that host. The probe emails on failure and recovery transitions. Test both and monitor the scheduler itself.
+Run the independent [health probe](../deploy/monitor.py) every few minutes on another host using the real HTTPS origin. Set the same independent `METRICS_TOKEN` of at least 32 random characters on the store and the monitor to check mail, backups, refunds and stale unlinked payments. Without the token the probe only checks liveness and readiness. Without the email flag the probe reports its result and returns an exit status. To enable notifications, provision separate SMTP settings and a private writable state path on that host. The probe emails on failure and recovery transitions. Test both and monitor the scheduler itself.
 
 ```sh
 python deploy/monitor.py https://shop.example.invalid

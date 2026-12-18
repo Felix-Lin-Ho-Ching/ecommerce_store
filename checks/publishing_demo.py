@@ -7,7 +7,9 @@ import sys
 from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Thread
+from threading import Event, Thread
+
+from waitress import create_server, wasyncore
 
 from cms import content
 
@@ -76,7 +78,9 @@ def main():
             del os.environ[key]
     with TemporaryDirectory() as folder:
         os.environ.update(
-            settings(folder), STORE_MARKET="US", DATABASE_PATH=str(Path(folder) / "site.sqlite3")
+            settings(folder),
+            STORE_MARKET="US",
+            DATABASE_PATH=str(Path(folder) / "site.sqlite3"),
         )
         import server
 
@@ -84,10 +88,25 @@ def main():
             db.execute(
                 "UPDATE cms_versions SET document=? WHERE id=1", (json.dumps(legacy()),)
             )
-        with server.StorefrontServer(("127.0.0.1", 0), server.Handler) as http:
+        with server.Workers().running():
+            channels: dict[int, object] = {}
+            stop = Event()
+            http = create_server(
+                server.application,
+                map=channels,
+                host="127.0.0.1",
+                port=0,
+                threads=8,
+                asyncore_loop_timeout=0.1,
+            )
             # The browser treats loopback as a secure context. Keep the real secure cookie.
-            server.BASE = f"http://127.0.0.1:{http.server_port}"
-            thread = Thread(target=http.serve_forever)
+            server.BASE = f"http://127.0.0.1:{http.effective_port}"
+
+            def serve():
+                while not stop.is_set():
+                    wasyncore.loop(map=channels, timeout=0.1, count=1)
+
+            thread = Thread(target=serve)
             thread.start()
             try:
                 print(
@@ -102,8 +121,10 @@ def main():
                 )
                 sys.stdin.readline()
             finally:
-                http.shutdown()
+                stop.set()
                 thread.join()
+                http.task_dispatcher.shutdown()
+                wasyncore.close_all(channels, ignore_all=True)
 
 
 if __name__ == "__main__":

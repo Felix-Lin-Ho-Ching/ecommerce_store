@@ -3,7 +3,7 @@
 import json
 import os
 
-from . import mail, payments
+from . import eligibility, mail, payments
 from .common import check, field, rows
 
 SCHEMA = """
@@ -33,7 +33,7 @@ def approved(lines, demo):
     )
 
 
-def releasable(db, lines, demo):
+def releasable(db, lines, demo, oid, *, replacement=False):
     return approved(lines, demo) and all(
         db.execute(
             """SELECT 1 FROM variants v JOIN products p ON p.id=v.product_id
@@ -41,7 +41,7 @@ def releasable(db, lines, demo):
             (line.get("variant"), line.get("sku")),
         ).fetchone()
         for line in lines
-    )
+    ) and eligibility.release(db, lines, demo, oid, replacement)
 
 
 def dashboard(db, user, demo, query):
@@ -81,7 +81,7 @@ def change(db, user, demo, data, *, legacy=False):
             409,
         )
         check(
-            releasable(db, json.loads(order["items"]), demo),
+            releasable(db, json.loads(order["items"]), demo, oid),
             "Unapproved or inactive SKU.",
             403,
         )

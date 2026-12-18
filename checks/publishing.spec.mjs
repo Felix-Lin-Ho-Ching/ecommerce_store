@@ -341,7 +341,7 @@ test('an owner transforms the legacy draft into a fictional puzzle shop and publ
     );
     await expect(visitor.locator('.hero')).toContainText('Time to play');
     await expect(visitor.locator('footer')).toContainText('© Paper Arc');
-    await expect(visitor.locator('footer')).toContainText('Stripe Checkout');
+    await expect(visitor.locator('footer')).toContainText('Secure hosted card checkout');
     await expect(
       visitor.getByRole('link', { name: 'Studio social' })
     ).toHaveAttribute('href', 'https://social.example/studio');

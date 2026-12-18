@@ -56,6 +56,87 @@ class StoreChecks(StorefrontFixture):
             "SELECT * FROM orders WHERE tracking=?", (result["tracking"],)
         ).fetchone()
 
+    def test_mixed_gallery_access_ranges_order_and_copy(self):
+        from checks.video_fixture import encoded
+        from store import supply
+
+        with self.db:
+            self.db.execute("UPDATE products SET image='/sample.webp' WHERE id='cube'")
+        clip = {
+            "action": "add",
+            "label": "View in motion",
+            "video": True,
+            "photo": encoded(),
+        }
+
+        def gallery(data, status=200):
+            return self.call(
+                "manage-gallery", {"id": "cube", **data}, self.admin, status
+            )
+
+        self.call("manage-gallery", {"id": "cube", **clip}, status=403)
+        gallery({**clip, "photo": "bad!"}, 400)
+        media = gallery(clip)["media"]
+        self.assertEqual(len(media), 2)
+        movie = media[1]
+        path = movie["video"]
+        self.ops(
+            "studio",
+            {
+                "action": "style",
+                "variant": "cube",
+                "was": 0,
+                "photo": movie["id"],
+                "threshold": 0,
+            },
+            400,
+        )
+        self.assertFalse(
+            any(row["id"] == movie["id"] for row in self.ops("studio")["gallery"])
+        )
+        self.assertEqual(self.request(movie["url"])[1]["content-type"], "image/webp")
+        status, headers, body = self.request(path)
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["content-type"], "video/mp4")
+        self.assertEqual(headers["cache-control"], "no-store")
+        self.assertNotIn(b"Private test metadata", body)
+        status, headers, part = self.request(path, headers={"Range": "bytes=6-22"})
+        self.assertEqual((status, part), (206, body[6:23]))
+        self.assertEqual(headers["content-range"], f"bytes 6-22/{len(body)}")
+        self.assertEqual(
+            self.request(path, headers={"Range": "bytes=9999999-"})[0], 416
+        )
+        order = ["main", movie["id"]]
+        change = {"previous": order, "action": "arrange"}
+        for invalid in (
+            order[::-1],
+            ["main", "main"],
+            ["main", "unknown"],
+            [[], "main"],
+        ):
+            gallery({**change, "order": invalid}, 400)
+        for _ in range(3):
+            gallery(clip)
+        gallery(clip, 400)
+        gallery({**change, "order": order}, 409)
+        with self.db:
+            duplicate = supply.duplicate(self.db, "cube", True)
+        products = self.call("manage-catalog", cookie=self.admin)["products"]
+        copied = next(p for p in products if p["id"] == duplicate)["gallery"][0]
+        self.assertNotEqual(copied["video"], path)
+        self.assertEqual(self.request(copied["video"])[0], 404)
+        self.assertEqual(self.request(copied["video"], cookie=self.admin)[2], body)
+        self.call("manage-catalog", {"action": "archive", "id": "cube"}, self.admin)
+        for url in (path, movie["url"]):
+            self.assertEqual(self.request(url)[0], 404)
+            self.assertEqual(self.request(url, cookie=self.admin)[0], 200)
+        remove = {"action": "remove", "photo_id": movie["id"]}
+        gallery({**remove, "id": duplicate}, 404)
+        gallery(remove)
+        for url in (path, movie["url"]):
+            self.assertEqual(self.request(url, cookie=self.admin)[0], 404)
+        self.assertEqual(self.request(copied["video"], cookie=self.admin)[2], body)
+
     def test_email(self):
         self.call("operations/mail", status=403)
         self.ops("mail", {"kind": "order", "subject": "Hello {bad}", "body": "No"}, 400)
@@ -614,7 +695,7 @@ class StoreChecks(StorefrontFixture):
             ops.copy_database(backup, restored, "live", True)
         self.assertEqual(self.import_demo(self.path).returncode, 0)
         self.assertEqual(
-            self.db.execute("SELECT count(*) FROM store_migrations").fetchone()[0], 14
+            self.db.execute("SELECT count(*) FROM store_migrations").fetchone()[0], len(self.app.store.MIGRATIONS)
         )
         self.assertEqual(self.db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
 
@@ -631,7 +712,7 @@ class StoreChecks(StorefrontFixture):
             self.assertEqual(result.returncode, 0, result.stderr)
         with closing(sqlite3.connect(path)) as db:
             self.assertEqual(
-                db.execute("SELECT count(*) FROM store_migrations").fetchone()[0], 14
+                db.execute("SELECT count(*) FROM store_migrations").fetchone()[0], len(self.app.store.MIGRATIONS)
             )
             self.assertEqual(
                 db.execute("SELECT count(*) FROM subscriptions").fetchone()[0], 1

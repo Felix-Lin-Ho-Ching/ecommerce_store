@@ -10,12 +10,17 @@ import os
 import re
 import secrets
 import sqlite3
+import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from contextlib import closing
+from contextlib import closing, contextmanager
+from email.message import Message
+from html import escape as html_escape
+from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from ipaddress import ip_address
 from pathlib import Path
 from socket import SOMAXCONN
 from threading import Event, Thread
@@ -23,6 +28,7 @@ from threading import Event, Thread
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 import cms
+import store.authorize
 import store.ops
 from auth import password_hash, token, token_verifier
 from cms.content import Invalid
@@ -63,7 +69,14 @@ SESSION_TTL = DAY
 DEMO_INVITE_TTL = 30 * 60
 TOKEN_PATTERN = re.compile(r'[A-Za-z0-9_-]{32}')
 DEMO = os.getenv('DEMO_MODE', '1') == '1'
+if __name__ == '__main__' and '--production' in sys.argv and DEMO:
+    raise SystemExit('The production service requires DEMO_MODE=0.')
 SAMPLE_CATALOG = DEMO and os.getenv('DEMO_SAMPLE_CATALOG') == '1'
+if not DEMO:
+    store.ops.vault.provision()
+ANET = not DEMO and store.authorize.enabled()
+if not DEMO and os.getenv('PAYMENT_GATEWAY','stripe') not in ('stripe','authorize'):
+    raise SystemExit('Select stripe or authorize for PAYMENT_GATEWAY.')
 STRIPE_KEY = os.getenv('STRIPE_SECRET_KEY')
 WEBHOOK_SECRET = os.getenv('STRIPE_WEBHOOK_SECRET')
 BASE = os.getenv('PUBLIC_URL', '').rstrip('/')
@@ -74,8 +87,8 @@ if DB_PATH.is_relative_to(PUBLIC.resolve()):
     raise SystemExit('Keep the database and backups outside the public directory.')
 DB_PATH.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
 EMAIL = re.compile(r'[^@\s]+@[^@\s]+\.[^@\s]+')
-if not DEMO and not (STRIPE_KEY and WEBHOOK_SECRET and BASE.startswith('https://') and os.getenv('ADMIN_PASSWORD') and os.getenv('DRIVER_PASSWORD')):
-    raise SystemExit('Live mode requires Stripe credentials, an HTTPS PUBLIC_URL and staff passwords.')
+if not DEMO and not ((ANET or (STRIPE_KEY and WEBHOOK_SECRET)) and BASE.startswith('https://') and os.getenv('ADMIN_PASSWORD') and os.getenv('DRIVER_PASSWORD')):
+    raise SystemExit('Live mode requires payment credentials, an HTTPS PUBLIC_URL and staff passwords.')
 
 store.ops.configure(DEMO, BASE)
 MONITOR = store.ops.Monitor()
@@ -209,7 +222,10 @@ with closing(connect()) as db, db:
     cms.migrate(db, SAMPLE_CATALOG)
     store.migrate(db)
     store.market.initialize(db, DEMO)
-    store.payments.bind(db, DEMO, STRIPE_KEY)
+    if ANET:
+        store.authorize.bind(db, US)
+    else:
+        store.payments.bind(db, DEMO, STRIPE_KEY)
     now = int(time.time())
     if 'created' not in {column['name'] for column in db.execute('PRAGMA table_info(subscriptions)')}:
         db.execute('ALTER TABLE subscriptions ADD COLUMN created INTEGER')
@@ -335,13 +351,7 @@ def catalog(db, include_archived=False):
     for row in db.execute('SELECT * FROM variants WHERE active=1 OR ? ORDER BY rowid', (include_archived,)):
         if row['product_id'] in products:
             products[row['product_id']]['variants'].append(dict(row))
-    for product in products.values():
-        packaging = product['id'] + '-packaging.webp'
-        product['gallery'] = [{'url': '/' + packaging, 'label': 'Retail packaging'}] if public_file(packaging) else []
-    for photo in db.execute('SELECT id,product_id,label FROM gallery ORDER BY rowid'):
-        if photo['product_id'] in products:
-            products[photo['product_id']]['gallery'].append(
-                {'id': photo['id'], 'url': '/gallery-photos/' + photo['id'] + '.webp', 'label': photo['label']})
+    store.gallery.populate(db, products, public_file)
     result = list(products.values())
     store.retail.decorate(db, result, include_archived)
     return result
@@ -351,14 +361,24 @@ def storefront_catalog(db):
     if not RESTORED_DEMO and MCF.cfg.approvals and (not US or any(z['method']=='mcf' for z in store.market.public(db)['zones'])):
         MCF.public_availability(db, result)
         store.retail.prices(result)
-    if not DEMO:
-        for p in result:
-            for v in p['variants']:
-                if not store.parcels.approved([v],False):
-                    v['blocked']=True
-                    v['stock']=0
-                    v.pop('mcf',None)
-        store.retail.prices(result)
+    rules = store.eligibility.reviews(db) if US else {}
+    for p in result:
+        for v in p['variants']:
+            rule = rules.get(v['id'])
+            if rule:
+                v.update(minimumAge=store.eligibility.minimum_age(rule, ''), warning=rule.get('warning', ''),
+                         stateAges=rule.get('stateAges', {}), prop65=rule.get('prop65', False),
+                         groundOnly=rule.get('hazmat',False), adultSignature=rule.get('adult',False))
+                if not store.eligibility.permitted(rule, DEMO, 'mcf'):
+                    v.pop('mcf', None)
+                    v['stock'] = v.get('localStock', v['stock'])
+                if not store.eligibility.permitted(rule, DEMO, 'parcel'):
+                    v['stock'] = v.get('mcf', 0)
+                    v['localStock'] = 0
+            if not store.parcels.approved([v], DEMO) or (US and not store.eligibility.permitted(rule, DEMO)):
+                v.update(blocked=True, stock=0, localStock=0)
+                v.pop('mcf', None)
+    store.retail.prices(result)
     return result
 
 def adjust_stock(db, variant_id, change, reason):
@@ -500,8 +520,12 @@ def summarize(db, row, staff=False):
     if staff:
         order['held'] = store.payments.held(db, row['intent'])
         if row['payment'] == 'paid' and row['state'] in ('processing','prepared','assigned','delivery failed'):
-            order['stopSale'] = not store.parcels.releasable(db, json.loads(row['items']), DEMO)
+            order['stopSale'] = not store.parcels.releasable(db, json.loads(row['items']), DEMO, row['id'])
     order['items'] = json.loads(order['items'])
+    if not staff:
+        for line in order['items']:
+            line.pop('ageConfirmed', None)
+            line.pop('saleReview', None)
     store.desk.summary(db,order,True)
     tax = store.tax.breakdown(db, row['id'])
     if tax['mode'] != 'none':
@@ -579,12 +603,16 @@ def mark_paid(db, row, intent, *, live=False):
         else:
             reserve_stock(db, row['id'], json.loads(row['items']))
         store.tax.document(db, row['id'])
-        if not DEMO and not store.parcels.releasable(db, json.loads(row['items']), False):
+        if not DEMO and not store.parcels.releasable(db, json.loads(row['items']), False, row['id']):
             record(db, row['id'], 'Dispatch held for product review')
         if row['customer_id'] is None:
             db.execute('INSERT INTO guest_receipts VALUES(?,?)', (row['id'], int(time.time())))
         store.retail.paid(db, row['id'])
         record(db, row['id'], 'Payment confirmed', intent)
+
+def live_payment():
+    return store.authorize.live() if ANET else (STRIPE_KEY or '').startswith('sk_live_')
+
 
 def checkout_quote(db, data, *, estimate=None, customer=None):
     offers = {variant['id']: (product, variant) for product in catalog(db) for variant in product['variants']}
@@ -611,9 +639,12 @@ def checkout_quote(db, data, *, estimate=None, customer=None):
     subtotal = sum(line['price'] * line['qty'] for line in lines)
     extra: dict = {}
     if destination:
+        if not DEMO and live_payment():
+            store.workspace.require_live_sales(db)
+        extra["termsVersion"] = store.eligibility.check_cart(db, lines, destination, data, DEMO)
         revision = db.execute('SELECT revision FROM business').fetchone()[0]
         require('company' in store.market.profile(db), 'Store setup is incomplete.', 409)
-        zone, shipping = store.market.shipping(db, destination, method, subtotal)
+        zone, shipping = store.market.shipping(db, destination, method, subtotal, lines)
         extra.update(zone=zone, revision=revision, currency='USD')
     else:
         shipping = 0 if subtotal >= 10000 else (595 if method == 'local' else 995)
@@ -662,6 +693,9 @@ def checkout(db, data, customer, guest=None):
     preview = None
     expected = data.get('expected')
     attempt = None
+    if ANET:
+        opaque = store.authorize.validate_token(data)
+        data = {k:v for k,v in data.items() if k!='opaqueData'}
     if not DEMO:
         review = expected.get('checkoutKey') if isinstance(expected, dict) else None
         require(isinstance(review, str) and TOKEN_PATTERN.fullmatch(review), 'Review your order first.', 409)
@@ -670,11 +704,14 @@ def checkout(db, data, customer, guest=None):
         basket = token_verifier(json.dumps([email, data.get('items')], sort_keys=True))
         prior = db.execute('SELECT * FROM checkout_recovery WHERE key_hash=?', (review_hash,)).fetchone()
         if prior:
+            require(not ANET, 'Payment already submitted. Check your order or contact support.',409)
             order = get_order(db, prior['order_id'])
             require(prior['request_hash'] == request_hash and order['payment'] == 'pending'
                     and not order['session'] and time.time() - prior['started'] < 23 * 3600,
                     'Checkout already submitted. Check your orders or contact support.', 409)
-            require(store.parcels.releasable(db, json.loads(order['items']), False), 'Unapproved or inactive SKU.', 403)
+            require(store.parcels.releasable(db, json.loads(order['items']), False, order['id']), 'Unapproved or inactive SKU.', 403)
+            if US and live_payment():
+                store.workspace.require_live_sales(db)
             return start_session(db, order, retry=True)
     if data.get('method') != 'mcf' and (US or not DEMO or isinstance(expected,dict)):
         require(isinstance(expected,dict),'Review your order first.',409)
@@ -721,7 +758,7 @@ def checkout(db, data, customer, guest=None):
         require(unique.rowcount,'Checkout already submitted. Review your orders.',409)
     if not DEMO:
         require(not db.execute("""SELECT 1 FROM checkout_recovery c JOIN orders o ON o.id=c.order_id
-                WHERE c.basket=? AND o.payment='pending' AND o.session IS NULL""", (basket,)).fetchone(),
+                WHERE c.basket=? AND o.payment='pending' AND (o.session IS NULL OR o.session LIKE 'anet_%')""", (basket,)).fetchone(),
                 'There is an unfinished checkout for these items. Use your original checkout or contact support.', 409)
         db.execute("INSERT INTO checkout_recovery VALUES(?,?,?,?,?)",
                    (order_id, review_hash, basket, request_hash, int(time.time())))
@@ -732,6 +769,8 @@ def checkout(db, data, customer, guest=None):
     db.execute("INSERT INTO order_tax VALUES(:order_id,:name,:bps,:mode,:goods,:shipping)", quote['tax'] | {'order_id': order_id})
     if US:
         store.market.snapshot(db, order_id, quote, addr['state'])
+        db.execute("INSERT INTO acceptance(oid,terms,age) VALUES(?,?,?)",
+                   (order_id, quote["termsVersion"],lines[0].get("ageConfirmed")))
     store.finance.snapshot(db, order_id, lines)
     store.desk.snapshot(db,order_id,quote,addr if US else None)
     store.retail.link_cart(db, order_id, store.retail.owner(customer, guest), lines)
@@ -747,7 +786,11 @@ def checkout(db, data, customer, guest=None):
         MCF.register(db, order_id, bound, shipping)
     elif not DEMO:
         reserve_stock(db, order_id, lines)
+    if ANET:
+        store.authorize.reserve(db,order_id,total)
     db.commit()
+    if ANET:
+        return store.authorize.charge(db,get_order(db,order_id),opaque,mark_paid,release_stock)
     if DEMO:
         return {'url': '/?demo=' + tracking, 'tracking': tracking}
     return start_session(db, get_order(db, order_id))
@@ -757,6 +800,8 @@ def start_session(db, order, *, retry=False):
     lines = json.loads(order['items'])
     shipping, subtotal, total = order['shipping'], order['subtotal'], order['total']
     params = {'mode': 'payment', 'customer_email': email, 'payment_method_types[0]': 'card',
+              'billing_address_collection': 'required',
+              'payment_method_options[card][request_three_d_secure]': 'any',
               'metadata[order_id]': order_id, 'payment_intent_data[metadata][order_id]': order_id,
               'payment_intent_data[receipt_email]': email,
               'success_url': f'{BASE}/?track={tracking}', 'cancel_url': f'{BASE}/?cancel=1'}
@@ -931,7 +976,7 @@ def fulfill(db, user, data):
     require(order['payment'] == 'paid', 'The order must be paid before fulfillment.', 409)
     if action in ('prepare', 'assign', 'out', 'ship'):
         require(not db.execute("SELECT 1 FROM owed WHERE oid=?",(order_id,)).fetchone(), 'Receive outstanding items first.',409)
-        require(store.parcels.releasable(db, json.loads(order['items']), DEMO), 'Unapproved or inactive SKU.', 403)
+        require(store.parcels.releasable(db, json.loads(order['items']), DEMO, order['id']), 'Unapproved or inactive SKU.', 403)
         require(not store.payments.held(db, order['intent']), 'Payment under review.', 409)
     if action == 'prepare':
         require(order['state'] == 'processing', 'Only paid orders awaiting fulfillment can be prepared.', 409)
@@ -973,6 +1018,24 @@ class Handler(BaseHTTPRequestHandler):
         # The stdlib's request-derived error messages can reflect sensitive input.
         super().send_error(code)
 
+    def do_GET(self):
+        Application(self).handle_request()
+
+    do_POST = do_GET
+
+
+class Application:
+    def __init__(self, request):
+        self.path = request.path
+        self.command = request.command
+        self.headers = request.headers
+        self.rfile = request.rfile
+        self.wfile = request.wfile
+        self.client_address = request.client_address
+        self.send_response = request.send_response
+        self.send_header = request.send_header
+        self.end_headers = request.end_headers
+
     def send(self, status, payload, content_type='application/json', *, no_store=False, nonce=None, extra_headers=None):
         body = json.dumps(payload).encode() if content_type == 'application/json' else payload
         self.send_response(status)
@@ -988,8 +1051,11 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('Strict-Transport-Security','max-age=31536000')
         is_html = content_type.startswith('text/html')
         if is_html:
+            payment = ANET and urllib.parse.urlsplit(self.path).path == '/checkout'
+            card_origin = (' https://js.authorize.net' if store.authorize.live() else ' https://jstest.authorize.net') if payment else ''
+            card_policy = f"script-src 'self'{card_origin}; connect-src 'self'{card_origin}; style-src-attr 'unsafe-inline'; " if payment else ''
             self.send_header('Content-Security-Policy', "default-src 'self'; base-uri 'none'; object-src 'none'; "
-                             "frame-src 'self' https://www.youtube-nocookie.com https://player.vimeo.com; "
+                             + card_policy + f"frame-src 'self' https://www.youtube-nocookie.com https://player.vimeo.com{card_origin}; "
                              f"frame-ancestors 'none'; form-action 'self'; style-src 'self' 'nonce-{nonce}'")
         if no_store or content_type == 'application/json' or is_html:
             self.send_header('Cache-Control', 'no-store')
@@ -1021,16 +1087,15 @@ class Handler(BaseHTTPRequestHandler):
                              WHERE sessions.id=? AND expires>? AND hash IS NOT NULL AND salt IS NOT NULL AND NOT EXISTS(SELECT 1 FROM employees WHERE user_id=users.id AND active=0)''',
                           (self.session_id(), int(time.time()))).fetchone()
 
-    def do_GET(self):
-        self.handle_request()
-
-    def do_POST(self):
-        self.handle_request()
-
     def handle_request(self):
         self.cookie = None
         try:
             url = urllib.parse.urlsplit(self.path)
+            if self.command == 'GET' and url.path == '/internal/login-limit':
+                require(self.headers.get('X-Store-Client-IP'), 'Page not found.',404)
+                require(MONITOR.login_allowed(self.client_address[0]),'Too many requests. Try again later.',429)
+                self.send(200,{'ok':True})
+                return
             if self.command == 'GET' and url.path == '/healthz':
                 self.send(200, {'ok': True})
                 return
@@ -1040,7 +1105,7 @@ class Handler(BaseHTTPRequestHandler):
                     ready = ready and not db.execute('SELECT failed FROM maintenance').fetchone()[0] and (DEMO or store.jobs.health(db))
                 self.send(200 if ready else 503, {'ok': ready})
                 return
-            if url.path.startswith('/api/') and url.path != '/api/stripe/webhook':
+            if url.path.startswith('/api/') and url.path not in ('/api/stripe/webhook','/api/authorize/webhook'):
                 require(MONITOR.admit(self.client_address[0]), 'Try again later.', 429)
             document = re.fullmatch(r'/api/invoices/([0-9]{1,16})\.pdf', url.path)
             if self.command == 'GET' and url.path == '/api/finance.csv':
@@ -1053,6 +1118,15 @@ class Handler(BaseHTTPRequestHandler):
                 with closing(connect()) as db:
                     pdf = store.tax.download(db, self.user(db), int(document[1]))
                 self.send(200, pdf, 'application/pdf', no_store=True)
+                return
+            if self.command == 'GET' and url.path == '/favicon.ico':
+                with closing(connect()) as db:
+                    icon = cms.applied(db, DEMO)['brand'].get('favicon')
+                    photo = cms.photo(db, icon['id'], False, False, DEMO) if icon else None
+                if photo:
+                    self.send(200, photo, 'image/webp', no_store=True)
+                else:
+                    self.send(200, b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#164239"/><path d="M8 13h16l1 12H7zM12 13V9a4 4 0 0 1 8 0v4" fill="none" stroke="white" stroke-width="2"/></svg>', 'image/svg+xml', no_store=True)
                 return
             if self.command == 'GET' and url.path.startswith('/cms-media/'):
                 clip = re.fullmatch(r'/cms-media/([1-9][0-9]{0,15})\.mp4', url.path)
@@ -1076,15 +1150,21 @@ class Handler(BaseHTTPRequestHandler):
                 self.send(200, photo, 'image/webp', no_store=True)
                 return
             if self.command == 'GET' and url.path.startswith('/gallery-photos/'):
-                media = re.fullmatch(r'/gallery-photos/([A-Za-z0-9_-]{32})\.webp', url.path)
+                media = re.fullmatch(r'/gallery-photos/([A-Za-z0-9_-]{32})\.(webp|mp4)', url.path)
                 if not media:
-                    raise Failure('Photo not found.', 404)
-                with closing(connect()) as db:
-                    row = db.execute('SELECT active,gallery.photo FROM gallery JOIN products ON products.id=product_id WHERE gallery.id=?',
-                                     (media[1],)).fetchone()
-                    user = self.user(db) if row and not row['active'] else None
-                require(row and (row['active'] or (user and user['role'] == 'admin')), 'Photo not found.', 404)
-                self.send(200, row['photo'], 'image/webp', no_store=True)
+                    raise Failure('Media not found.', 404)
+                with closing(connect()) as db, db:
+                    db.execute('BEGIN')
+                    row = db.execute('''SELECT product_id IN (SELECT id FROM storefront_products)
+                                        FROM gallery WHERE id=?''', (media[1],)).fetchone()
+                    user = self.user(db) if row and not row[0] else None
+                    require(row and (row[0] or (user and user['role'] == 'admin')), 'Media not found.', 404)
+                    if media[2] == 'mp4':
+                        status, data, headers = cms.video.read_range(db, media[1], self.headers.get('Range'), gallery=True)
+                    else:
+                        data = db.execute('SELECT photo FROM gallery WHERE id=?', (media[1],)).fetchone()[0]
+                        status, headers = 200, {}
+                self.send(status, data, 'video/mp4' if media[2]=='mp4' else 'image/webp', no_store=True, extra_headers=headers)
                 return
             if self.command == 'GET' and url.path.startswith('/product-photos/'):
                 with closing(connect()) as db:
@@ -1188,7 +1268,10 @@ class Handler(BaseHTTPRequestHandler):
                 db.execute('BEGIN')
                 return store.admin(db, self.user(db), DEMO, route, query)
             if route == '/api/metrics':
-                require(user and user['role'] == 'admin', 'Administrator required.',403)
+                key=os.getenv('METRICS_TOKEN','')
+                header=self.headers.get('Authorization','')
+                monitor_access=len(key)>=32 and header.isascii() and hmac.compare_digest(header,'Bearer '+key)
+                require(monitor_access or (user and user['role'] == 'admin'), 'Administrator required.',403)
                 return MONITOR.stats(db)
             if route == '/api/cases':
                 return store.desk.portal(db,user)
@@ -1198,6 +1281,12 @@ class Handler(BaseHTTPRequestHandler):
                 result = {'products': storefront_catalog(db), 'demo': DEMO, 'postcodes': [] if US else sorted(POSTCODES), **store.market.public(db)}
                 if US and (RESTORED_DEMO or not MCF.cfg.approvals):
                     result['zones'] = [z for z in result['zones'] if z['method'] != 'mcf']
+                if US:
+                    result['terms'] = store.eligibility.terms(db,DEMO)
+                if ANET:
+                    result['authorize'] = store.authorize.public()
+                if not DEMO:
+                    result['descriptor'] = os.getenv('BILLING_DESCRIPTOR','')
                 result['dispatchDays']=store.desk.days(db)
                 if DEMO:
                     result['restored_demo'] = RESTORED_DEMO
@@ -1272,14 +1361,18 @@ class Handler(BaseHTTPRequestHandler):
         if route in ('/api/manage-catalog', '/api/manage-gallery'):
             require(user and user['role'] == 'admin', 'Dispatcher sign-in required.', 403)
         max_length = ((MAX_PHOTO + 2) // 3) * 4 + 16384 if route in ('/api/manage-catalog', '/api/manage-gallery', '/api/cms') else 262144
-        if route == '/api/cms' and self.headers.get('X-CMS-Video') == '1':
+        if route in ('/api/cms', '/api/manage-gallery') and self.headers.get('X-CMS-Video') == '1':
             max_length = ((cms.video.MAX_CLIP + 2) // 3) * 4 + 16384
         require(0 < length <= max_length, 'Invalid request size.', 413)
         raw = self.rfile.read(length)
         if route == '/api/mail-events':
             db.execute("BEGIN IMMEDIATE")
             return store.jobs.feedback(db,json.loads(raw),self.headers.get('Authorization',''),DEMO)
+        if route == '/api/authorize/webhook':
+            require(ANET, 'Page not found.',404)
+            return store.authorize.webhook(db,raw,self.headers.get('X-ANET-Signature',''),mark_paid,release_stock,adjust_stock)
         if route == '/api/stripe/webhook':
+            require(not ANET and not DEMO, 'Page not found.',404)
             return webhook(db, raw, self.headers.get('Stripe-Signature', ''))
         require(self.headers.get_content_type() == 'application/json' and
                 self.headers.get('Sec-Fetch-Site') != 'cross-site', 'Invalid request origin.', 403)
@@ -1288,6 +1381,14 @@ class Handler(BaseHTTPRequestHandler):
         require(not origin or origin == expected_origin, 'Invalid request origin.',403)
         data = json.loads(raw)
         require(isinstance(data, dict), 'Invalid request.')
+        if route == '/api/manage-gallery':
+            # Decode before acquiring the write lock. Recheck the session inside it.
+            upload = None
+            if data.get('action') == 'add':
+                if data.get('video') is True:
+                    upload = cms.video.ingest(data.get('photo'))
+                else:
+                    upload = (product_photo(data.get('photo')), None)
         if route == '/api/cases':
             db.execute('BEGIN IMMEDIATE')
             return store.desk.requests(db,self.user(db),data)
@@ -1325,6 +1426,18 @@ class Handler(BaseHTTPRequestHandler):
             return store.accounts.consume(db, DEMO, data)
         if route.startswith('/api/operations/'):
             db.execute('BEGIN IMMEDIATE')
+            if route == '/api/operations/payments' and ANET and data.get('action') in ('session','check'):
+                user = self.user(db)
+                require(user and user['role']=='admin','Administrator required.',403)
+                order=get_order(db,field(data,'id'))
+                if data['action']=='session':
+                    tx=store.authorize.details(field(data,'session',25))
+                    store.authorize.synchronize(db,tx,mark_paid,release_stock,adjust_stock,expected=order['id'])
+                else:
+                    require(order['intent'],'Missing capture.',409)
+                    store.authorize.reconcile(db,order,adjust_stock)
+                audit(db,user,'Gateway verification',order['id'])
+                return {'ok':True}
             if route == '/api/operations/payments' and data.get('action') == 'session':
                 return reconcile_checkout(db, self.user(db), data)
             return store.admin(db, self.user(db), DEMO, route, query, data, stripe)
@@ -1408,19 +1521,9 @@ class Handler(BaseHTTPRequestHandler):
             audit(db,user,'Product '+data['action'],result.get('id') or data['id'])
             return result
         if route == '/api/manage-gallery':
-            product_id = field(data, 'id')
-            action = field(data, 'action')
-            require(db.execute('SELECT 1 FROM products WHERE id=?', (product_id,)).fetchone(), 'Product not found.', 404)
-            if action == 'remove':
-                db.execute('DELETE FROM gallery WHERE id=? AND product_id=?', (field(data, 'photo_id'), product_id))
-            else:
-                require(action == 'add', 'Unknown gallery action.')
-                require(db.execute('SELECT count(*) FROM gallery WHERE product_id=?', (product_id,)).fetchone()[0] < 10,
-                        'A product can have up to ten uploaded gallery photos.')
-                db.execute('INSERT INTO gallery VALUES (?,?,?,?)',
-                           (token(),product_id,field(data,'label',100),product_photo(data.get('photo'))))
-            audit(db,user,'Gallery '+action,product_id)
-            return {'ok': True}
+            updated_media = store.gallery.change(db, data, upload, public_file)
+            audit(db,user,'Gallery '+data['action'],data['id'])
+            return {'ok': True, 'media': updated_media}
         if route in ('/api/manage-variant', '/api/coupons'):
             require(user and user['role'] == 'admin', 'Dispatcher sign-in required.', 403)
             if route == '/api/manage-variant':
@@ -1529,6 +1632,12 @@ def render_public_html(file, nonce='', preview=None, path='/', *, snapshot=None,
         if name == 'panel' and preview is not None:
             html = html.replace(marker, '')
             continue
+        if path == '/checkout' and name != 'panel':
+            fragment = ('<a class="skip-link" href="#main-content">Skip to content</a>'
+                        '<div class="checkout-brand wrap"><a href="/"><!-- wordmark --></a><a href="/cart">Return to cart</a></div>'
+                        if name == 'store-header' else '')
+            html = html.replace(marker, fragment) if fragment else html.replace('    ' + marker + '\n', '')
+            continue
         if marker in html:
             fragment = (TEMPLATES / f'{name}.html').read_text(encoding='utf-8')
             html = html.replace(marker, fragment.rstrip())
@@ -1546,9 +1655,67 @@ def render_public_html(file, nonce='', preview=None, path='/', *, snapshot=None,
                 else:
                     view = {'/collections':'collection','/cart':'cart','/account':'account','/checkout':'checkout'}.get(path,'status')
         html=storefront(html,doc,nonce,preview is not None,view,DEMO)
+        if US and path != '/checkout' and file.name != 'admin.html':
+            info = store.market.profile(db)
+            if info.get("showContact"):
+                address = "{company} · {street}, {suburb}, {state} {postcode} · {email} · {phone}".format(**info)
+                html = html.replace('</footer>', '<address class="public-contact">' + html_escape(address) + '</address></footer>')
+        if path == '/checkout':
+            links = ''.join('<a href="/pages/' + html_escape(p['slug']) + '" target="_blank" rel="noopener">' +
+                            html_escape(p['title']) + '</a>' for p in cms.pages(doc).values() if p['type'] in cms.content.POLICY)
+            if links:
+                html = html.replace('</main>', '<div class="checkout-links">' + links + '</div></main>')
         if preview is None and file.name!='admin.html':
-            html=store.marketing.metadata(db,html,path,SITE_URL,page,doc)
+            html=store.marketing.metadata(db,html,path,SITE_URL,page,doc,public_file)
     return html.encode('utf-8')
+
+
+class Gateway:
+    """WSGI transport. Caddy overwrites the private client header on every request."""
+
+    def __init__(self, env):
+        self.path = urllib.parse.quote_from_bytes(env['PATH_INFO'].encode('latin-1'), safe='/')
+        if env.get('QUERY_STRING'):
+            self.path += '?' + env['QUERY_STRING']
+        self.command = env['REQUEST_METHOD']
+        self.headers = Message()
+        for key, value in env.items():
+            if key.startswith('HTTP_') or key in ('CONTENT_LENGTH', 'CONTENT_TYPE'):
+                self.headers[key.removeprefix('HTTP_').replace('_', '-')] = value
+        peer = ip_address(env['REMOTE_ADDR'])
+        if peer.is_loopback and env.get('HTTP_X_STORE_CLIENT_IP'):
+            peer = ip_address(env['HTTP_X_STORE_CLIENT_IP'])
+        self.client_address = (str(peer), 0)
+        self.rfile = env['wsgi.input']
+        self.wfile = io.BytesIO()
+        self.response_headers: list[tuple[str,str]] = []
+        self.status = '500 Internal Server Error'
+
+    def send_response(self, status):
+        self.status = f'{status} {HTTPStatus(status).phrase}'
+
+    def send_header(self, key, value):
+        self.response_headers.append((key, value))
+
+    def end_headers(self):
+        pass
+
+
+def application(env, start_response):
+    if env.get('REQUEST_METHOD') not in ('GET', 'POST', 'HEAD'):
+        start_response('405 Method Not Allowed', [('Allow','GET, HEAD, POST')])
+        return []
+    try:
+        gateway = Gateway(env)
+    except ValueError:
+        start_response('400 Bad Request', [])
+        return []
+    head = gateway.command == 'HEAD'
+    if head:
+        gateway.command = 'GET'
+    Application(gateway).handle_request()
+    start_response(gateway.status, gateway.response_headers)
+    return [] if head else [gateway.wfile.getvalue()]
 
 
 class StorefrontServer(ThreadingHTTPServer):
@@ -1559,6 +1726,13 @@ class StorefrontServer(ThreadingHTTPServer):
         LOGGER.error('Storefront request connection failed.')
 
     def serve_forever(self, poll_interval=0.5):
+        with Workers().running():
+            super().serve_forever(poll_interval)
+
+
+class Workers:
+    @contextmanager
+    def running(self):
         stop = Event()
         workers = []
         if not RESTORED_DEMO:
@@ -1574,7 +1748,7 @@ class StorefrontServer(ThreadingHTTPServer):
         for worker in workers:
             worker.start()
         try:
-            super().serve_forever(poll_interval)
+            yield
         finally:
             stop.set()
             for worker in workers:
@@ -1611,5 +1785,14 @@ if __name__ == '__main__':
     logging.basicConfig(handlers=[handler], level=logging.INFO)
     LOGGER.info('Storefront listening')
     host = '127.0.0.1'
-    with StorefrontServer((host, int(os.getenv('PORT', '3000'))), Handler) as server:
-        server.serve_forever()
+    port = int(os.getenv('PORT', '3000'))
+    if DEMO:
+        with StorefrontServer((host, port), Handler) as server:
+            server.serve_forever()
+    else:
+        from waitress import serve
+
+        with Workers().running():
+            serve(application, host=host, port=port, threads=8, ident='Storefront',
+                  url_scheme='https', expose_tracebacks=False,
+                  max_request_body_size=46_000_000, max_request_header_size=32768)

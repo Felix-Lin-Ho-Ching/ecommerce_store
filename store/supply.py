@@ -7,7 +7,7 @@ import secrets
 import time
 from datetime import UTC, date, datetime
 
-from . import parcels
+from . import gallery, parcels
 from .common import check, field, number, rows
 
 
@@ -147,7 +147,10 @@ def listings(db, demo):
     return {
         "products": products,
         "variants": variants,
-        "gallery": rows(db, "SELECT id,product_id,label FROM gallery"),
+        "gallery": rows(
+            db,
+            "SELECT id,product_id,label FROM gallery WHERE id NOT IN (SELECT media FROM gallery_clips)",
+        ),
     }
 
 
@@ -169,10 +172,7 @@ def duplicate(db, pid, demo):
             "INSERT INTO variants VALUES(?,?,?,?,?,0,?)",
             (key, new, v["label"], "FF-" + key.upper(), v["price"], v["active"]),
         )
-    for r in db.execute("SELECT label,photo FROM gallery WHERE product_id=?", (pid,)):
-        db.execute(
-            "INSERT INTO gallery VALUES(?,?,?,?)", (secrets.token_hex(16), new, *r)
-        )
+    gallery.duplicate(db, pid, new)
     return new
 
 
@@ -252,7 +252,7 @@ def studio(db, user, demo, data):
         if photo:
             check(
                 db.execute(
-                    "SELECT 1 FROM gallery WHERE product_id=? AND id=?",
+                    "SELECT 1 FROM gallery WHERE product_id=? AND id=? AND id NOT IN (SELECT media FROM gallery_clips)",
                     (v["product_id"], photo),
                 ).fetchone(),
                 "Choose a photo from this item.",

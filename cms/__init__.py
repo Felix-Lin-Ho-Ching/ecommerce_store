@@ -147,6 +147,7 @@ def recovery(db, session, data):
 
 
 def dashboard(db, demo, session=""):
+    us_market = db.execute("SELECT country FROM store_market").fetchone()[0] == "US"
     workspace = digest("editor recovery " + session)
     backup = (
         db.execute(
@@ -198,7 +199,9 @@ def dashboard(db, demo, session=""):
         "link": content.link(),
         "block": content.block(),
         "policies": content.POLICY,
-        "pageTypes": {k: content.page_template(k) for k in content.PAGES},
+        "pageTypes": {
+            k: content.page_template(k, us=us_market) for k in content.PAGES
+        },
         "info": component("info"),
         "fonts": list(FONTS),
         "columns": COLUMNS,
@@ -518,6 +521,7 @@ def eligible(db, doc, demo):
             409,
         )
         if p["type"] in content.POLICY:
+            check("[[" not in json.dumps(p), "Replace all bracketed policy instructions before publishing.", 409)
             check(
                 p["approved"]
                 and any(

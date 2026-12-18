@@ -1,10 +1,31 @@
 # Store walkthrough and launch checks
 
-16 December 2026 · US demo · Development branch
+18 December 2026 · US demo · Development branch
+
+## US restrictions on a disposable demo
+
+1. Use a fresh demo and a fictional standard product. In **US market → Product restrictions** choose store stock, enter age 21, a fictional warning and an exclusion for MA Boston. Save and refresh the product page. Check the warning and age message.
+2. Add the item to a cart. At checkout, verify an unchecked confirmation stops review. Confirm and try Boston, MA 02108. The order must remain blocked. A changed city with that ZIP must stay blocked.
+3. Use a different fictional, eligible address with a configured shipping zone and test tax rate. Verify the final USD total. Change the review to hold in another tab. An earlier quote must fail at checkout.
+4. Review a standard item and place a fresh demo order. Confirm the receipt, dispatch, shipment email, tracking and state report. Repeat with a second order, this time placing the item on hold before dispatch. A paid order must remain blocked from dispatch and eligible for refund review.
+5. Verify the public footer has no staff links. Check that US policy drafts cannot publish with unfilled instructions. Confirm that an unreviewed item stays unavailable in a separate non-demo test environment.
+
+## Release regression on a private demo
+
+- On a phone-sized screen, open and dismiss the menu. Choose a single-option item, verify there is no redundant option selector, set quantity to two and immediately open the cart. Confirm the badge and line total agree. Change quantity, open checkout immediately and verify the new quantity. Remove the item and check the empty state.
+- Review a fictional cart with a state minimum above the default age. Change states, check that any obsolete affirmation clears and check the policy box independently. An unavailable delivery service must never produce a payable quote.
+- Verify the order summary has a thumbnail, readable unbroken price and a return-to-cart link. Confirm the checkout has no main navigation or footer. On physical iPhone and Android devices, record the browser version, input zoom, autofill and keyboard behavior.
+- Run the [gateway simulations](../checks/release_checks.py) locally. For external acceptance, use a separately authorized staging environment and record non-sensitive provider test references, message delivery and alert results. Never copy credentials or card data into the report.
 
 ## Try the new owner and shopper tools
 
 Use fictional data. Keep the payment simulator enabled. Leave external shipping credentials empty.
+
+For an example with photos, videos and prices, start [Cove & Clay](../README.md#furnished-sample-storefront). Check the homepage film and the filters for three art prints, three ceramics and two textiles. Choose **Harbor Hours** and switch sizes. Its price should change from $28 to $46. Open **Our studio** and **Help** from the navigation and footer.
+
+For a guest checkout, add just **Coastal Light** and enter Alex Test, alex@example.test, 1 Test Street, Boston, MA 02108. The initial demo rates give $24 plus $9.95 delivery and $0 tax. Check the item photo, quantity and subtotal. Verify an unchecked terms box prevents review. Accept the demo terms, review the order and continue to the simulated payment page. Choose **Simulate decline** and retry once with **Simulate payment**. Check for a single paid order at $33.95.
+
+To try the gallery, open **Products → Gallery** for a sample listing. Upload a photo and MP4 together, move the video to the second position and choose the new photo as the main image. Reload the collection and open the product. Check the cover, play the video and switch to another photo to stop playback. Swipe or use the arrow keys. Open **Full screen → Zoom in**, pan with the keyboard and use Escape to close.
 
 1. Open **Admin → Launch & tasks**. Set a two-day dispatch target and a two-to-four-day transit range. On a phone, use the section picker below the store logo.
 2. In **Products**, save a draft with an original image. Confirm it stays hidden. Use **Catalog tools** to add evidence and a barcode, then list the product. Set stock through Inventory. Check that a sold-out cheaper option does not lower the advertised price.

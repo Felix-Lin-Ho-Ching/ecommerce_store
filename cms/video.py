@@ -105,12 +105,13 @@ def ingest(encoded):
         ) from exc
 
 
-def read_range(db, ident, header):
+def read_range(db, ident, header, *, gallery=False):
+    table = "gallery_clips" if gallery else "cms_clips"
     row = db.execute(
-        "SELECT length(data) FROM cms_clips WHERE media=?", (ident,)
+        f"SELECT rowid,length(data) FROM {table} WHERE media=?", (ident,)
     ).fetchone()
     check(row, "Video not found.", 404)
-    size = row[0]
+    rowid, size = row
     headers = {"Accept-Ranges": "bytes"}
     start, end = 0, size - 1
     if header:
@@ -127,6 +128,6 @@ def read_range(db, ident, header):
         if start > end:
             return 416, b"", headers | {"Content-Range": f"bytes */{size}"}
         headers["Content-Range"] = f"bytes {start}-{end}/{size}"
-    with db.blobopen("cms_clips", "data", ident, readonly=True) as clip:
+    with db.blobopen(table, "data", rowid, readonly=True) as clip:
         clip.seek(start)
         return 206 if header else 200, clip.read(end - start + 1), headers

@@ -2,6 +2,7 @@
 
 import json
 import os
+import secrets
 import sqlite3
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -25,10 +26,14 @@ def run(folder):
         DEMO_MODE="1",
         DEMO_SAMPLE_CATALOG="0",
         STORE_MARKET="US",
+        BACKUP_KEY=secrets.token_hex(32),
+        METRICS_TOKEN=secrets.token_hex(32),
         MCF_MODE="disabled",
         DATABASE_PATH=str(db_path),
     )
     with patch.dict(os.environ, env, clear=True):
+        from waitress import create_server
+
         import server
         from deploy.monitor import probe
         from store import ops
@@ -42,12 +47,19 @@ def run(folder):
                 "INSERT INTO variants VALUES ('pack','paper','Pack','PACK',500,30,1)"
             )
 
-        with server.StorefrontServer(("127.0.0.1", 0), server.Handler) as http:
+        with server.Workers().running():
+            http = create_server(
+                server.application,
+                host="127.0.0.1",
+                port=0,
+                threads=8,
+                asyncore_loop_timeout=0.1,
+            )
 
             def check_page(path):
                 start = time.monotonic()
                 with closing(
-                    HTTPConnection("127.0.0.1", http.server_port, timeout=15)
+                    HTTPConnection("127.0.0.1", int(http.effective_port), timeout=15)
                 ) as conn:
                     conn.request("GET", path)
                     response = conn.getresponse()
@@ -58,10 +70,10 @@ def run(folder):
                         raise RuntimeError("Readiness probe failed")
                 return (time.monotonic() - start) * 1000
 
-            worker = Thread(target=http.serve_forever)
+            worker = Thread(target=http.run)
             worker.start()
             try:
-                origin = f"http://127.0.0.1:{http.server_port}"
+                origin = f"http://127.0.0.1:{int(http.effective_port)}"
                 if probe(origin) != "Healthy":
                     raise RuntimeError("External check failed against local server")
                 with closing(server.connect()) as db, db:
@@ -83,14 +95,28 @@ def run(folder):
                         * 16
                     ]
                     first = ops.backup(db_path, folder, "demo")
-                    remote = folder / "second.sqlite3"
-                    ops.copy_database(first, remote, "demo")
+                    target = folder / "vault"
+                    target.mkdir()
+                    remote = ops.secure_copy(first, target)
                     durations = sorted(sample.result() for sample in samples)
             finally:
-                http.shutdown()
-                worker.join()
+                http.task_dispatcher.shutdown()
+                http.close()
+                worker.join(timeout=5)
+                if worker.is_alive():
+                    raise RuntimeError("Waitress failed to stop")
         restored = folder / "restored.sqlite3"
-        ops.copy_database(remote, restored, "demo")
+        start = time.monotonic()
+        ops.vault.unseal(remote, restored)
+        damaged = folder / "damaged.enc"
+        damaged.write_bytes(remote.read_bytes()[:-1])
+        try:
+            ops.vault.unseal(damaged, folder / "untrusted.sqlite3")
+        except ValueError:
+            if (folder / "untrusted.sqlite3").exists():
+                raise RuntimeError("Unverified backup exposed")
+        else:
+            raise RuntimeError("Backup corruption went undetected")
         with closing(sqlite3.connect(restored)) as db:
             ops.checked(db, "demo")
             if db.execute("SELECT sku,stock FROM variants").fetchall() != [
@@ -98,7 +124,7 @@ def run(folder):
             ]:
                 raise RuntimeError("Recovered stock mismatch")
         print(
-            f"{len(durations)} loopback requests passed, 6 workers, p95 {durations[75]:.0f} ms. Both copies and recovered stock verified."
+            f"{len(durations)} loopback requests passed, 6 workers, p95 {durations[75]:.0f} ms. Encrypted backup verified. Restore and integrity checks took {(time.monotonic() - start) * 1000:.1f} ms."
         )
 
 

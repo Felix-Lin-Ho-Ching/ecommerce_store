@@ -76,7 +76,12 @@ def decorate(db, products, private=False):
             if info:
                 v.update({k: info[k] for k in ("was", "colour", "size")})
                 photo = next(
-                    (g for g in p["gallery"] if g["url"] == info["photo"]), None
+                    (
+                        g
+                        for g in [p["cover"], *p["gallery"]]
+                        if g["url"] == info["photo"] and not g.get("video")
+                    ),
+                    None,
                 )
                 if photo:
                     v["photo"] = photo["url"]
@@ -137,7 +142,7 @@ def change_cart(db, user, guest, products, data=None):
         elif action == "change":
             vid = field(data, "variant")
             delta = data.get("delta")
-            check(type(delta) is int and delta in (-1, 1))
+            check(type(delta) is int and (delta == -1 or 1 <= delta <= 20))
             previous = db.execute(
                 "SELECT qty FROM baskets WHERE owner=? AND variant=?", (key, vid)
             ).fetchone()
@@ -164,6 +169,8 @@ def change_cart(db, user, guest, products, data=None):
                 db.execute(
                     "DELETE FROM baskets WHERE owner=? AND variant=?", (key, vid)
                 )
+        elif action == "remove":
+            db.execute("DELETE FROM baskets WHERE owner=? AND variant=?", (key,field(data,"variant")))
         elif action == "dismiss":
             db.executemany(
                 "DELETE FROM baskets WHERE owner=? AND variant=?",

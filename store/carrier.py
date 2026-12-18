@@ -137,6 +137,8 @@ def change(db, user, demo, data):
     if action == "rates":
         kind = field(data, "kind")
         o = eligible(db, oid, kind)
+        check(parcels.releasable(db, json.loads(o["items"]), demo, oid),
+              "Shipping held for product review.", 409)
         info = market.profile(db) if market.currency(db) == "USD" else {}
         dest = db.execute(
             "SELECT * FROM shipping_addresses WHERE oid=?", (oid,)
@@ -229,12 +231,11 @@ def change(db, user, demo, data):
     check(rate, "Request fresh carrier rates.", 409)
     kind = rate["kind"]
     o = eligible(db, oid, kind)
-    if kind == "outbound":
-        check(
-            parcels.releasable(db, json.loads(o["items"]), demo),
-            "Dispatch held for SKU review.",
-            409,
-        )
+    check(
+        parcels.releasable(db, json.loads(o["items"]), demo, oid),
+        "Dispatch held for SKU review.",
+        409,
+    )
     check(
         not db.execute(
             "SELECT 1 FROM shipping_attempts WHERE oid=? AND kind=? AND status='Pending'",

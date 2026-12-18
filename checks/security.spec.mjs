@@ -63,9 +63,9 @@ test('a restored demo omits public staff password hints on both sign-in screens'
     const response = await route.fetch();
     await route.fulfill({ json: { ...await response.json(), restored_demo: true } });
   });
-  await page.goto('/');
+  await page.goto('/#staff');
   await expect(page.locator('#products article').first()).toBeVisible();
-  await page.getByRole('button', { name: 'Staff portal' }).click();
+  await expect(page.locator('footer [data-view="staff"], footer a[href="/admin"]')).toHaveCount(0);
   const panel = page.getByRole('dialog');
   await expect(panel.getByLabel('Password')).toBeVisible();
   await expect(panel).not.toContainText(/demo-dispatch|demo-driver/);
@@ -88,8 +88,8 @@ test('driver view renders the reduced active delivery response', async ({ page }
       drivers: [], requests: [],
     },
   }));
-  await page.goto('/');
-  await page.getByRole('button', { name: 'Staff portal' }).click();
+  await page.goto('/#staff');
+  await expect(page.locator('footer [data-view="staff"], footer a[href="/admin"]')).toHaveCount(0);
   const panel = page.getByRole('dialog');
   await expect(panel).toHaveAccessibleName('My deliveries');
   await expect(panel).toContainText('9 Imaginary Lane');

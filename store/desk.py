@@ -313,7 +313,7 @@ def service(db, user, demo, data):
             409,
         )
         check(
-            parcels.releasable(db, [{"variant": v["id"], "sku": v["sku"]}], demo),
+            parcels.releasable(db, [{"variant": v["id"], "sku": v["sku"]}], demo, oid, replacement=True),
             "Check active stock and approval.",
         )
         qty = number(data, "qty", 1, 20)
@@ -443,7 +443,7 @@ def dispatch(db, user, demo, data):
             check(
                 order
                 and not payments.held(db, order["intent"])
-                and parcels.releasable(db, json.loads(order["items"]), demo)
+                and parcels.releasable(db, json.loads(order["items"]), demo, oid)
                 and not db.execute("SELECT 1 FROM owed WHERE oid=?", (oid,)).fetchone(),
                 "A selected order cannot be prepared.",
                 409,
@@ -478,7 +478,7 @@ def dispatch(db, user, demo, data):
         )
         items = json.loads(o["items"])
         check(
-            parcels.releasable(db, items, demo)
+            parcels.releasable(db, items, demo, oid)
             and not db.execute("SELECT 1 FROM owed WHERE oid=?", (oid,)).fetchone(),
             "Check approval and stock.",
             409,

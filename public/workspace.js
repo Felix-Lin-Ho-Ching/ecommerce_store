@@ -199,6 +199,8 @@ const workbench = (() => {
       '<div class="wb-grid">' +
       section(
         'Store setup',
+        (d.missingPolicies?.length ? '<p>Missing policy pages — ' + e(d.missingPolicies.join(', ')) + '</p>' : '') +
+        (d.missingTax?.length ? '<p>Check sales tax coverage for ' + e(d.missingTax.join(', ')) + '.</p>' : '') +
         d.checks
           .map(
             ([l, k, ok]) =>
@@ -257,7 +259,13 @@ const workbench = (() => {
               'policies',
               'I have reviewed the published policies',
               d.policies === 'yes'
-            ),
+            ) +
+            (usStore ?
+              '<p>Complete these confirmations only after external review. They control live checkout.</p>' +
+              txt('Product liability coverage confirmed through', 'insurance', d.insurance, false, 'date') +
+              check('taxReview', 'I verified the required tax registrations and destination rates', d.taxReview) +
+              check('providers', 'I verified payment approval, stock sources, shipping services and delivery requirements', d.providers)
+              : ''),
           'Save settings'
         )
       ) +

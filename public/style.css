@@ -171,6 +171,9 @@ body[data-site] .logo {
   height: 21px;
 }
 .actions #count {
+  display: inline-grid;
+  place-items: center;
+  min-height: 19px;
   background: var(--ink);
   color: #fff;
   border-radius: 50%;

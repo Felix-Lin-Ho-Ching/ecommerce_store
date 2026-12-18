@@ -348,9 +348,33 @@ def section(kind):
     return s
 
 
-def page_template(kind):
+# Editable drafts only. Bracketed decisions prevent accidental publication.
+US_POLICY_DRAFTS = {
+    "terms": """[[Identify the seller, support contact, effective date and governing terms.]]
+Prices are in US dollars. Review the items, delivery charges, applicable sales tax and total before placing your order. Card entry takes place on the payment provider's hosted page.
+You are responsible for complying with laws that apply to your purchase and delivery location. Availability depends on the product and destination. Give accurate information, including any requested age confirmation.
+[[Explain order acceptance, cancellations, customer rights and how to resolve a dispute.]]""",
+    "shipping": """We serve eligible US addresses. Enter your address at checkout to check available options and costs. We may decline delivery where a product or destination requires a service we cannot provide.
+[[State where orders ship from, available services, dispatch times, expected transit times and delivery conditions.]]
+Use the tracking link in your order confirmation to follow your order. Keep that link private.
+[[Explain how to report a delay, damage or loss and how to request cancellation or a refund.]]""",
+    "returns": """Contact us with your order number and the reason for your request before sending anything back. Wait for return instructions. Do not include payment details in a message.
+[[Specify the return window, eligibility, exceptions, costs, contact method and procedure for damaged, incorrect or faulty goods.]]
+[[Explain exchanges, inspection, refund method and timing, including any applicable customer rights.]]""",
+    "privacy": """[[Name the business, effective date, privacy contact and applicable privacy rights.]]
+We use account, order, contact and delivery information to operate the store, process purchases and respond to support requests. For orders requiring an age statement, we store the confirmed threshold with the order. We do not request a birth date.
+We store carts on our server. A cookie identifies a guest cart for up to 30 days. Signing in combines it with your account cart. A separate session cookie keeps you signed in for up to 24 hours. This tab stores recently viewed product identifiers.
+Our payment provider hosts card entry. Payment, email and delivery providers receive information needed for their services. Anyone with a tracking link can see items, totals and order status. Keep your link private.
+You can unsubscribe from promotional emails and delete your account in your profile. We keep order, invoice and support records separately.
+[[Describe actual providers, data uses, retention, backups, disclosures and how to exercise privacy choices.]]""",
+}
+
+
+def page_template(kind, us=False):
     parts = [section({"faq": "faq", "contact": "form"}.get(kind, "rich"))]
     parts[0]["heading"] = ""
+    if us and kind in US_POLICY_DRAFTS:
+        parts[0]["description"] = US_POLICY_DRAFTS[kind]
     if kind == "faq":
         parts[0]["blocks"] = []
     return {
@@ -371,7 +395,6 @@ def shell(sample):
         link("Track order", "/tracking"),
         link("Returns", "action:returns"),
         link("Contact", "action:support"),
-        link("Staff portal", "action:staff"),
     ]
     if sample:
         header[1:1] = [
@@ -392,8 +415,6 @@ def shell(sample):
                 ("Warranty request", "warranty"),
                 ("About", "about"),
                 ("Privacy", "privacy"),
-                ("Store admin", "/admin"),
-                ("Staff portal", "staff"),
             )
         ]
     return {
@@ -402,7 +423,7 @@ def shell(sample):
             "items": header,
             "layout": "spread",
             "sticky": False,
-            "mobile": "inline",
+            "mobile": "inline" if sample else "drawer",
         },
         "announcement": {
             "visible": False,

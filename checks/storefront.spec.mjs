@@ -148,8 +148,19 @@ test('catalog controls and gallery work at this viewport', async ({ page }) => {
   await expect(photo).toBeVisible();
   await photo.evaluate((image) => image.decode());
   await expectNoOverflow(page);
-  await page.getByRole('button', { name: 'Add to cart' }).click();
-  await page.getByRole('link', { name: /View cart/ }).click();
+  // Keep the write in flight through the tap on View cart.
+  const { promise: pending, resolve: save } = Promise.withResolvers();
+  await page.route('**/api/basket', async (route) => {
+    if (route.request().method() === 'POST') await pending;
+    await route.continue();
+  });
+  try {
+    await page.getByRole('button', { name: 'Add to cart' }).click();
+    await page.getByRole('link', { name: /View cart/ }).click();
+    await expect(page).toHaveURL(new RegExp(productRoute + '$'));
+  } finally {
+    save();
+  }
   const decrease = page.getByRole('button', { name: /Decrease quantity/ });
   await decrease.focus();
   await page.keyboard.press('Enter');

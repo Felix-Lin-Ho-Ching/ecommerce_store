@@ -205,6 +205,8 @@ def destination(target, body, pages, cls=""):
 def menu(items, pages):
     html = ""
     for item in items:
+        if item["link"] in ("/admin", "action:staff"):
+            continue
         label = escape(item["label"])
         link = destination(item["link"], label, pages)
         if item["children"]:
@@ -286,7 +288,7 @@ def footer(doc, wordmark, pages):
         parts.append(
             "<p>Demo checkout</p>"
             if doc.get("demo")
-            else "<p>Card payments via Stripe Checkout</p>"
+            else "<p>Secure hosted card checkout</p>"
         )
     policies = "".join(
         destination(pages[p["id"]], escape(p["title"]), pages)
@@ -551,7 +553,7 @@ def storefront(html, doc, nonce, preview=False, view="home", demo=True):
     layout = h["layout"] + (" sticky" if h["sticky"] else "")
     navigation = menu(h["items"], pages)
     if h["mobile"] == "drawer":
-        navigation = f'<div class="only-desktop menu-wide">{navigation}</div><details class="only-mobile"><summary>Menu</summary><div class="submenu">{navigation}</div></details>'
+        navigation = f'<div class="only-desktop menu-wide">{navigation}</div><details class="only-mobile compact-menu"><summary><span aria-hidden="true">☰</span> Menu</summary><div class="submenu">{navigation}</div></details>'
     if (
         demo
         and sample

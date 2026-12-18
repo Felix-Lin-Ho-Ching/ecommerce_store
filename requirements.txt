@@ -5,3 +5,7 @@ charset-normalizer==3.5.3
 zipcodes==3.0.1
 tzdata==2026.6
 av==19.1.0
+waitress==3.0.2
+cryptography==51.0.1
+cffi==2.1.1
+pycparser==3.12

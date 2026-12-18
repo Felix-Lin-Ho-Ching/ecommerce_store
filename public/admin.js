@@ -142,7 +142,7 @@ function renderAdmin(data, coupons) {
         '<span>' + detail + '</span></a>').join('') + '</div></section>' +
       '<h2>Recent orders</h2>' + orderTable(shopOrders.slice(0,10));
   } else if (section === 'products') {
-    adminContent.innerHTML = heading('Products','Manage listings, photos, pricing and variants.',actionButton('Add product','product','',true));
+    adminContent.innerHTML = heading('Products','Manage listings, photos, videos, pricing and variants.',actionButton('Add product','product','',true));
     listControls('<input class="field" aria-label="Search products" placeholder="Search products or SKUs"><select class="field" aria-label="Product status">' +
       '<option value="">All statuses</option><option value="listed">Listed</option><option value="archived">Archived</option></select>',
       (q,status) => table(['Product','Status','Category','Variants','From',''],storeProducts.filter(product =>
@@ -329,6 +329,151 @@ function adminForm(kind, controls, label) {
 }
 const hidden = (name,value) => '<input type="hidden" name="' + name + '" value="' + escape(value) + '">';
 const valueAttr = value => 'value="' + escape(value) + '"';
+function manageGallery(item) {
+  let media = productMedia(item);
+  show('Product gallery',
+    '<p><strong>' + escape(item.name) + '</strong></p>' +
+    '<div class="media-editor"><form class="panel-form">' +
+    '<label>Photos and videos<input name="files" type="file" multiple required accept="image/jpeg,image/png,image/webp,video/mp4,.mp4"></label>' +
+    '<small>Add up to 10 photos (JPG, PNG or WebP, 5 MB each) and 4 videos (H.264 MP4, optional AAC audio, 32 MB, 4K, 5 minutes each).</small>' +
+    '<div class="media-labels"></div><button class="button" type="submit" disabled>Upload media</button></form>' +
+    '<output role="status" aria-live="polite"></output>' +
+    '<p>Drag to reorder or use the arrows. The first photo is the main image. Changes save immediately.</p>' +
+    '<ol aria-label="Gallery order"></ol></div>');
+  const editor = body.querySelector('.media-editor');
+  const form = editor.querySelector('form');
+  const picker = form.elements.files;
+  const submit = form.querySelector('button');
+  const labels = form.querySelector('.media-labels');
+  const output = editor.querySelector('output');
+  const list = editor.querySelector('ol');
+  let busy = false, dragging = null;
+  const video = file => file.type === 'video/mp4' || /\.mp4$/i.test(file.name);
+  function render() {
+    list.innerHTML = media.map((entry, i) => {
+      const action = (key, text, title) => '<button type="button" data-move="' + key +
+        '" aria-label="' + escape(title + ' ' + entry.label) + '">' + text + '</button>';
+      const removable = !['main','packaging'].includes(entry.id);
+      const type = !i ? 'Main photo' : entry.video ? 'Video' : 'Photo';
+      return '<li tabindex="-1" draggable="true" data-index="' + i + '">' +
+        '<img draggable="false" src="' + escape(entry.url) + '" alt="">' +
+        '<div><small>' + type + '</small><strong>' + escape(entry.label) + '</strong></div><div class="media-actions">' +
+        (i && !entry.video && entry.url ? action('main','Make main','Make main photo') : '') +
+        (i > 1 ? action('up','↑','Move up') : '') +
+        (i && i < media.length - 1 ? action('down','↓','Move down') : '') +
+        (i && removable ? action('remove','Remove','Remove') : '') + '</div></li>';
+    }).join('');
+  }
+  function lock(state) {
+    busy = state;
+    list.inert = form.inert = state;
+    editor.setAttribute('aria-busy', String(state));
+  }
+  async function save(change) {
+    const result = await api('manage-gallery', {id:item.id, ...change});
+    media = result.media;
+    render();
+  }
+  async function move(from, to) {
+    if (busy || from === to) return;
+    const previous = media.map(m => m.id);
+    const order = [...previous];
+    const remove = to === -1;
+    if (remove) {
+      if (!window.confirm('Remove ' + media[from].label + ' from this gallery?')) return;
+    } else {
+      order.splice(to, 0, ...order.splice(from, 1));
+      if (media.find(m => m.id === order[0]).video) {
+        output.textContent = 'The main image must be a photo. Move the video after it.';
+        return;
+      }
+    }
+    lock(true);
+    try {
+      await save(remove ? {action:'remove', photo_id:previous[from]} : {action:'arrange', previous, order});
+      output.textContent = remove ? 'Media removed.' : 'Gallery order saved.';
+    } catch (error) { output.textContent = error.message; }
+    finally { lock(false); }
+    list.children[remove ? Math.max(0,from-1) : to]?.focus();
+  }
+  list.onclick = event => {
+    const action = event.target.closest('button')?.dataset.move;
+    if (!action) return;
+    const i = Number(event.target.closest('li').dataset.index);
+    move(i, {main:0, up:i-1, down:i+1, remove:-1}[action]);
+  };
+  list.ondragstart = event => {
+    dragging = event.target.closest('li');
+    event.dataTransfer.effectAllowed = 'move';
+    event.dataTransfer.setData('text/plain', dragging.dataset.index);
+  };
+  list.ondragover = event => {
+    if (!dragging) return;
+    event.preventDefault();
+    const target = event.target.closest('li');
+    for (const row of list.children) row.classList.toggle('drop-here', row === target && row !== dragging);
+  };
+  list.ondragend = () => {
+    dragging = null;
+    list.querySelector('.drop-here')?.classList.remove('drop-here');
+  };
+  list.ondrop = event => {
+    event.preventDefault();
+    const target = event.target.closest('li');
+    if (dragging && target) move(Number(dragging.dataset.index), Number(target.dataset.index));
+    list.ondragend();
+  };
+  picker.onchange = () => {
+    const files = [...picker.files];
+    output.textContent = '';
+    labels.innerHTML = '';
+    submit.disabled = true;
+    const clips = files.filter(video).length;
+    const used = media.filter(m => !['main','packaging'].includes(m.id));
+    const count = used.filter(m => m.video).length;
+    if (count + clips > 4 || used.length - count + files.length - clips > 10) {
+      output.textContent = 'Space remaining for ' + (10 - used.length + count) + ' photos and ' + (4 - count) + ' videos.';
+      return;
+    }
+    labels.innerHTML = files.map((file,i) => '<label>' + escape(file.name) +
+      '<input required maxlength="100" name="label" aria-label="Media label ' + (i+1) +
+      '" placeholder="Describe this ' + (video(file) ? 'video' : 'photo') + ' for shoppers"></label>').join('');
+    submit.disabled = !files.length;
+  };
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (busy || submit.disabled) return;
+    const files = [...picker.files];
+    const names = [...labels.querySelectorAll('input')].map(input => input.value.trim());
+    if (names.some(name => !name)) {
+      output.textContent = 'Describe each file before uploading.';
+      return;
+    }
+    lock(true);
+    const failures = [];
+    let saved = 0;
+    try {
+      for (const [i,file] of files.entries()) {
+        if (!dialog.open || !editor.isConnected) break;
+        output.textContent = 'Uploading ' + (i+1) + ' of ' + files.length + '…';
+        try {
+          const clip = video(file);
+          await save({action:'add', label:names[i], video:clip, photo:await encodePhoto(file, clip)});
+          saved++;
+        } catch (error) {
+          failures.push(file.name + ' — ' + error.message);
+          if (error.status === 403) break;
+        }
+      }
+      output.textContent = 'Uploaded ' + saved + ' of ' + files.length + '. ' + failures.join(' ');
+      form.reset();
+      labels.innerHTML = '';
+      submit.disabled = true;
+    } finally { lock(false); }
+  };
+  render();
+}
+
 function editVariant(item, productId) {
   const adjusting = section === 'inventory';
   const labels = adjusting ? hidden('label',item.label) + hidden('sku',item.sku) + hidden('price',(item.price / 100).toFixed(2)) +
@@ -423,21 +568,7 @@ document.addEventListener('click', async event => {
     if (adminAction === 'customer') {
       return show('Customer details','<p>' + escape(id) + '</p>' + orderTable(shopOrders.filter(order => order.email === id)));
     }
-    if (adminAction === 'gallery') {
-      const item = storeProducts.find(product => product.id === id);
-      return show('Product gallery','<p>' + escape(item.name) + '</p>' +
-        table(['Photo','Label',''],item.gallery.map(photo => ['<img src="' + escape(photo.url) + '" alt="">',escape(photo.label),
-          photo.id ? actionButton('Remove','gallery-remove',id + ':' + photo.id) : 'Catalog photo'])) +
-        adminForm('manage-gallery',hidden('id',id) + input('Photo label','label') +
-          '<label>Gallery photo<input required name="photo" type="file" accept="image/jpeg,image/png,image/webp"></label>','Upload photo'));
-    }
-    if (adminAction === 'gallery-remove') {
-      if (!window.confirm('Remove this gallery photo?')) return;
-      const [productId,photoId] = id.split(':');
-      await api('manage-gallery',{action:'remove',id:productId,photo_id:photoId});
-      dialog.close();
-      return;
-    }
+    if (adminAction === 'gallery') return manageGallery(storeProducts.find(product => product.id === id));
     if (adminAction === 'request') {
       const item = adminRequests.find(request => request.id === id);
       return show(item.id,'<p>' + escape(item.email) + '</p><p>' + escape(item.detail) + '</p>' +
@@ -482,7 +613,6 @@ document.addEventListener('submit', async event => {
     if (kind === 'login') await api('login',data);
     else if (kind === 'manage-variant') await api(kind,{...data,price:Math.round(Number(data.price)*100),
       change:Number(data.change),active:data.active === 'true'});
-    else if (kind === 'manage-gallery') await api(kind,{...data,action:'add',photo:await encodePhoto(data.photo)});
     else if (kind === 'coupons') await api(kind,{...data,percent:Number(data.percent),active:data.active === 'true'});
     else if (kind === 'partial_refund' || kind === 'restock') {
       if (!window.confirm(kind === 'restock' ? 'Return only the remaining inspected units to sellable stock? Earlier partial returns are excluded.' : 'Issue this refund?')) return;

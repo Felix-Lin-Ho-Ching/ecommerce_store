@@ -9,7 +9,17 @@ import time
 from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
 
-from . import carrier, desk, finance, mail, market, marketing, parcels, supply
+from . import (
+    carrier,
+    desk,
+    eligibility,
+    finance,
+    mail,
+    market,
+    marketing,
+    parcels,
+    supply,
+)
 from .common import address, check, field, number, rows
 
 MODULES = ("readiness", "studio", "supply", "dispatch", "care", "growth", "books")
@@ -70,8 +80,55 @@ def verify_staff(db, row, email, data):
     check(False, "Invalid authenticator code.", 401)
 
 
+def launch_requirements(db, demo, setup):
+    import cms
+
+    published = cms.pages(cms.applied(db, demo))
+    approved = {p["type"] for p in published.values() if p["approved"]}
+    missing = sorted({"privacy", "terms", "shipping", "returns"} - approved)
+    valid_until = setup.get("insurance", "")
+    today = datetime.now(UTC).date().isoformat()
+    checks = [
+        (
+            "Published and approved policies",
+            "pages",
+            not missing and setup.get("policies") == "yes",
+        ),
+        ("Product liability coverage confirmed", "readiness", valid_until >= today),
+        (
+            "Tax registrations and rates reviewed",
+            "readiness",
+            setup.get("taxReview") == "yes",
+        ),
+        (
+            "Provider and fulfillment approval confirmed",
+            "readiness",
+            setup.get("providers") == "yes",
+        ),
+    ]
+    return checks, missing
+
+
+def require_live_sales(db):
+    setup = dict(db.execute("SELECT key,value FROM settings"))
+    checks, _ = launch_requirements(db, False, setup)
+    check(
+        all(ok for _, _, ok in checks),
+        "Online purchases are temporarily unavailable.",
+        409,
+    )
+
+
 def readiness(db, demo):
     setup = dict(db.execute("SELECT key,value FROM settings"))
+    usa = market.currency(db) == "USD"
+    rules = eligibility.reviews(db) if usa else {}
+    missing_tax = market.uncovered_states(db) if usa else []
+    extra, missing_pages = (
+        launch_requirements(db, demo, setup)
+        if usa
+        else ([("Merchant policy review", "pages", setup.get("policies") == "yes")], [])
+    )
     listing = supply.listings(db, demo)
     live = {p["id"]: p for p in listing["products"] if p["active"]}
     options = []
@@ -87,11 +144,14 @@ def readiness(db, demo):
                 ("Stock", v["stock"] or v["units"]),
                 ("Cost", v["cost"] is not None),
                 ("Approval", parcels.approved([v], False)),
+                (
+                    "Product review",
+                    not usa or eligibility.permitted(rules.get(v["id"]), False),
+                ),
             ]
             if not ok
         ]
         options.append({"sku": v["sku"], "name": p["name"], "issues": issues})
-    usa = market.currency(db) == "USD"
     checks = [
         (
             "Business details",
@@ -107,9 +167,17 @@ def readiness(db, demo):
         (
             "Tax coverage",
             "tax",
-            not usa or db.execute("SELECT 1 FROM sales_rates").fetchone(),
+            not usa or (market.zones(db) and not missing_tax),
         ),
-        ("Merchant policy review", "pages", setup.get("policies") == "yes"),
+        *extra,
+        (
+            "Verified offsite copy within 26 hours",
+            "readiness",
+            os.getenv("OFFSITE_BACKUP_DIR")
+            and db.execute(
+                "SELECT 1 FROM automation WHERE id='Offsite backup' AND last>unixepoch()-93600"
+            ).fetchone(),
+        ),
         ("Email delivery setup", "mail", not demo and mail.configured()),
         (
             "Staff second factor",
@@ -177,6 +245,11 @@ def readiness(db, demo):
         "earliest": int(setup.get("earliest", "0")),
         "latest": int(setup.get("latest", "0")),
         "policies": setup.get("policies", "no"),
+        "missingPolicies": missing_pages,
+        "missingTax": missing_tax,
+        "taxReview": setup.get("taxReview") == "yes",
+        "providers": setup.get("providers") == "yes",
+        "insurance": setup.get("insurance", ""),
         "staff": rows(
             db,
             "SELECT u.id,u.email,p.permissions FROM users u LEFT JOIN permission_sets p ON u.id=p.staff WHERE role='staff'",
@@ -201,6 +274,10 @@ def configure(db, data):
         db.execute("DELETE FROM sessions WHERE user_id=?", (uid,))
         return uid
     check(data["action"] == "setup")
+    insurance = field(data, "insurance", 10, optional=True)
+    if insurance:
+        date = datetime.strptime(insurance, "%Y-%m-%d").date()
+        check(date.isoformat() == insurance, "Enter a valid coverage date.")
     first = number(data, "earliest", 0, 90) if "earliest" in data else 0
     last = number(data, "latest", 0, 90) if "latest" in data else 0
     check(
@@ -214,6 +291,9 @@ def configure(db, data):
             ("earliest", str(first)),
             ("latest", str(last)),
             ("policies", "yes" if data.get("policies") == "on" else "no"),
+            ("taxReview", "yes" if data.get("taxReview") == "on" else "no"),
+            ("providers", "yes" if data.get("providers") == "on" else "no"),
+            ("insurance", insurance),
         ],
     )
     return "store"

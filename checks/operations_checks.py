@@ -732,6 +732,7 @@ class OperationsChecks(us.USFixture):
             db.executescript(
                 """CREATE TABLE store_migrations(version INTEGER PRIMARY KEY);
                 INSERT INTO store_migrations VALUES(13);
+                CREATE TABLE gallery(id TEXT PRIMARY KEY,product_id TEXT,label TEXT,photo BLOB);
                 CREATE TABLE orders(id TEXT PRIMARY KEY,customer_id INTEGER); INSERT INTO orders VALUES('prior',1);
                 """
                 + MIGRATIONS[12]

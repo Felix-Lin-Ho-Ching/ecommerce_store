@@ -9,7 +9,59 @@ import zipcodes
 
 from .common import check, field, number, rows, valid
 
-STATES = ["AK", "AL", "AR", "AZ", "CA", "CO", "CT", "DC", "DE", "FL", "GA", "HI", "IA", "ID", "IL", "IN", "KS", "KY", "LA", "MA", "MD", "ME", "MI", "MN", "MO", "MS", "MT", "NC", "ND", "NE", "NH", "NJ", "NM", "NV", "NY", "OH", "OK", "OR", "PA", "RI", "SC", "SD", "TN", "TX", "UT", "VA", "VT", "WA", "WI", "WV", "WY"]
+STATES = [
+    "AK",
+    "AL",
+    "AR",
+    "AZ",
+    "CA",
+    "CO",
+    "CT",
+    "DC",
+    "DE",
+    "FL",
+    "GA",
+    "HI",
+    "IA",
+    "ID",
+    "IL",
+    "IN",
+    "KS",
+    "KY",
+    "LA",
+    "MA",
+    "MD",
+    "ME",
+    "MI",
+    "MN",
+    "MO",
+    "MS",
+    "MT",
+    "NC",
+    "ND",
+    "NE",
+    "NH",
+    "NJ",
+    "NM",
+    "NV",
+    "NY",
+    "OH",
+    "OK",
+    "OR",
+    "PA",
+    "RI",
+    "SC",
+    "SD",
+    "TN",
+    "TX",
+    "UT",
+    "VA",
+    "VT",
+    "WA",
+    "WI",
+    "WV",
+    "WY",
+]
 ZONES = [
     "America/New_York",
     "America/Chicago",
@@ -97,7 +149,11 @@ def profile(db):
 
 
 def zones(db):
-    return rows(db, "SELECT * FROM shipping_zones ORDER BY id")
+    return rows(
+        db,
+        """SELECT z.*,coalesce(s.ground,0) ground,coalesce(s.adult,0) adult
+                       FROM shipping_zones z LEFT JOIN service_options s ON z.id=s.zone_id ORDER BY z.id""",
+    )
 
 
 def public(db):
@@ -116,7 +172,14 @@ def dashboard(db, user, demo, query):
     settings = public(db)
     if settings["country"] == "AU":
         return settings
-    return settings | {"profile": profile(db), "timezones": ZONES, "demo": demo}
+    from . import eligibility
+
+    return settings | {
+        "profile": profile(db),
+        "timezones": ZONES,
+        "demo": demo,
+        "reviews": list(eligibility.reviews(db).values()),
+    }
 
 
 def zip_code(post, state=None):
@@ -187,12 +250,18 @@ def bump(db):
 def change(db, user, demo, data):
     check(currency(db) == "USD", "This database is bound to AUD.", 409)
     action = field(data, "action")
-    if action == "business":
+    if action == "review":
+        from . import eligibility
+
+        key = eligibility.save(db, user, data)
+    elif action == "business":
         info = location(data)
         info.update(
             company=field(data, "company", 100),
             email=field(data, "email", 254),
             timezone=field(data, "timezone"),
+            phone=field(data, "phone", 30, optional=True),
+            showContact=data.get("showContact") == "on",
         )
         check(
             info["company"].isprintable()
@@ -200,10 +269,16 @@ def change(db, user, demo, data):
             and info["timezone"] in ZONES,
             "Check business name, email and time zone.",
         )
+        check(
+            not info["showContact"]
+            or re.fullmatch(r"[+0-9 ().-]{7,30}", info["phone"]),
+            "Add a public phone number before publishing contact details.",
+        )
         db.execute("UPDATE business SET profile=?", (json.dumps(info),))
         key = 1
     elif action == "remove":
         key = number(data, "id")
+        db.execute("DELETE FROM service_options WHERE zone_id=?", (key,))
         check(db.execute("DELETE FROM shipping_zones WHERE id=?", (key,)).rowcount)
     else:
         check(action == "zone")
@@ -244,11 +319,21 @@ def change(db, user, demo, data):
             key = db.execute(
                 "INSERT INTO shipping_zones VALUES(NULL,?,?,?,?,?,?,?)", values
             ).lastrowid
+        ground, adult = (data.get(k) == "on" for k in ("ground", "adult"))
+        check(
+            method == "parcel" or not (ground or adult),
+            "Service options require a parcel zone.",
+        )
+        db.execute(
+            "INSERT OR REPLACE INTO service_options VALUES(?,?,?)", (key, ground, adult)
+        )
+    if action != "review":
+        db.execute("DELETE FROM settings WHERE key IN ('taxReview','providers')")
     bump(db)
     return key
 
 
-def shipping(db, addr, method, subtotal):
+def shipping(db, addr, method, subtotal, lines=()):
     applicable = [
         z
         for z in zones(db)
@@ -258,6 +343,16 @@ def shipping(db, addr, method, subtotal):
     ]
     check(applicable, "No delivery service for this address and method.", 409)
     zone = max(applicable, key=lambda z: bool(z["low"]))
+    check(
+        not any(line.get("groundOnly") for line in lines) or zone["ground"],
+        "A ground service is required and unavailable for this destination.",
+        403,
+    )
+    check(
+        not any(line.get("adultSignature") for line in lines) or zone["adult"],
+        "Adult signature delivery is unavailable for this destination.",
+        403,
+    )
     free = zone["threshold"] is not None and subtotal >= zone["threshold"]
     return zone["name"], 0 if free else zone["fee"]
 
@@ -301,8 +396,24 @@ def rate_change(db, data):
             key = db.execute(
                 "INSERT INTO sales_rates VALUES(NULL,?,?,?,?,?,?)", values
             ).lastrowid
+    db.execute("DELETE FROM settings WHERE key='taxReview'")
     bump(db)
     return key
+
+
+def uncovered_states(db):
+    """Conservatively require a tax decision across each advertised zone."""
+    rates = rows(db, "SELECT state,low,high FROM sales_rates ORDER BY low")
+    missing = set()
+    for zone in zones(db):
+        for state in zone["states"].split(","):
+            start, end = int(zone["low"] or 0), int(zone["high"] or 99999)
+            for rate in rates:
+                if rate["state"] == state and int(rate["low"] or 0) <= start:
+                    start = max(start, int(rate["high"] or 99999) + 1)
+            if start <= end:
+                missing.add(state)
+    return sorted(missing)
 
 
 def tax(db, addr, net, delivery, demo):

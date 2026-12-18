@@ -3,7 +3,9 @@
 from . import (
     accounts,
     desk,
+    eligibility,
     finance,
+    gallery,
     mail,
     market,
     marketing,
@@ -48,6 +50,16 @@ MIGRATIONS = (
     UPDATE baskets SET line_id=hex(randomblob(16));
     CREATE TABLE basket_reviews(review TEXT PRIMARY KEY,owner TEXT NOT NULL,digest TEXT NOT NULL,created INTEGER NOT NULL);
     CREATE INDEX review_age ON basket_reviews(created)
+    """,
+    gallery.SCHEMA,
+    eligibility.SCHEMA,
+    """
+    CREATE TABLE acceptance(oid TEXT PRIMARY KEY,terms TEXT NOT NULL,age INTEGER,acknowledged TEXT DEFAULT CURRENT_TIMESTAMP);
+    CREATE TABLE service_options(zone_id INTEGER PRIMARY KEY,ground INTEGER NOT NULL,adult INTEGER NOT NULL);
+    CREATE TABLE gateway_attempts(ref TEXT PRIMARY KEY,oid TEXT NOT NULL,kind TEXT NOT NULL,
+       amount INTEGER NOT NULL,refund_key TEXT UNIQUE,remote TEXT,status TEXT NOT NULL,created TEXT DEFAULT CURRENT_TIMESTAMP);
+    CREATE INDEX gateway_order ON gateway_attempts(oid);
+    CREATE TABLE dispute_cases(reference TEXT PRIMARY KEY,oid TEXT NOT NULL,due TEXT,notes TEXT,updated TEXT DEFAULT CURRENT_TIMESTAMP)
     """,
 )
 ADMIN = {

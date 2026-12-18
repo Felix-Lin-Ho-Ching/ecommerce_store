@@ -206,7 +206,47 @@ const operations = (() => {
     optional('Last ZIP (optional)', 'high', r.high, 'pattern="[0-9]{5}"');
   const remove = (r) =>
     editor('remove', value('id', r.id), 'Remove', 'Remove for future orders?');
-  function market({ profile: p, zones, timezones, demo }) {
+  const toggle = (key, label, flag) =>
+    '<label class="ops-check"><input type="checkbox" name="' + key + '"' +
+    (flag ? ' checked' : '') + '> ' + label + '</label>';
+  function saleReviews(reviews) {
+    const entry = (r) => {
+      const routes = [
+        ['hold', 'Hold for review'],
+        ['special', 'Blocked · special handling, permit, ID or adult signature required'],
+        ['store', 'Standard goods · store stock only'],
+        ['amazon', 'Standard goods · approved Amazon inventory only'],
+        ['either', 'Standard goods · both approved sources'],
+      ];
+      const route = r.route === 'unreviewed' ? 'hold' : r.route;
+      const label = r.sku + ' · ' + r.name + ' · ' + r.label + ' · ' +
+        (r.route === 'unreviewed' ? 'Unreviewed' : routes.find(([v]) => v === route)[1]);
+      return fold(label, editor(
+        'review',
+        value('variant', r.id) + value('identity', r.identity) + value('revision', r.revision) +
+        select('Fulfillment decision', 'route', routes, route) +
+        text('Default minimum age (0 for none)', 'age', r.age || 0, 'number', 'min="0" max="99"') +
+        toggle('restricted', 'Restricted product', r.restricted) +
+        toggle('hazmat', 'Hazardous materials · ground only', r.hazmat) +
+        toggle('adult', 'Adult signature required · 21+', r.adult) +
+        toggle('prop65', 'California Proposition 65 warning required', r.prop65) +
+        '<label>Additional state age minimums (one per line, e.g. MA 21)<textarea rows="2" name="stateAges">' +
+        escape(Object.entries(r.stateAges || {}).map(pair => pair.join(' ')).join('\n')) + '</textarea></label>' +
+        optional('Blocked states (comma separated)', 'denyStates', (r.states || []).join(', ')) +
+        optional('Blocked ZIP codes (comma separated)', 'denyZips', (r.zips || []).join(', ')) +
+        '<label>Blocked cities (one per line, e.g. MA Boston)<textarea rows="3" name="denyCities">' +
+        escape((r.cities || []).map(pair => pair.join(' ')).join('\n')) + '</textarea></label>' +
+        '<label>Approved product warning, including applicable California warnings<textarea rows="4" maxlength="1500" name="warning">' +
+        escape(r.warning || '') + '</textarea></label>',
+        'Save product review', 'Saving puts existing unshipped orders for this item on hold. Continue?'
+      ));
+    };
+    return card('Product restrictions',
+      '<p>Only reviewed standard goods can be sold outside the demo. Restricted, hazardous and adult-signature products are blocked outside simulation. Service flags let you test shipping rules in the demo. Check processor approval separately.</p>' +
+      '<p>City exclusions block associated postal names and ZIPs. Use a broader block if boundaries are uncertain. The age checkbox records a customer statement only. Warnings appear for all shoppers.</p>' +
+      (reviews.map(entry).join('') || '<p>Add a listing to review its variants.</p>'));
+  }
+  function market({ profile: p, zones, timezones, demo, reviews = [] }) {
     const zone = (z = {}) =>
       editor(
         'zone',
@@ -224,6 +264,8 @@ const operations = (() => {
           ) +
           text('States (comma separated or ALL)', 'states', z.states) +
           limits(z) +
+          toggle('ground', 'Ground parcel service', z.ground) +
+          toggle('adult', 'Adult signature service', z.adult) +
           text(
             'Delivery fee (USD)',
             'fee',
@@ -251,6 +293,8 @@ const operations = (() => {
             'business',
             text('Legal business name', 'company', p.company) +
               text('Business email', 'email', p.email, 'email') +
+              optional('Business phone', 'phone', p.phone || '', 'type="tel"') +
+              toggle('showContact', 'Publish company, address, email and phone in the footer', p.showContact) +
               text('Street address', 'street', p.street) +
               text('City', 'suburb', p.suburb) +
               select(
@@ -269,6 +313,7 @@ const operations = (() => {
             'Save business details'
           )
       ) +
+      saleReviews(reviews) +
       card(
         'Domestic shipping',
         '<p>Only covered destinations can check out. ZIP ranges override statewide rates. Free delivery uses the subtotal before discounts. Amazon quotes its own fee and ignores both price fields.</p>' +
@@ -345,7 +390,7 @@ const operations = (() => {
         .join('')
     );
   }
-  function tax({ rules, totals, documents, timezone }) {
+  function tax({ rules, totals, documents, timezone, byState = [] }) {
     return (
       (usStore
         ? salesTax(rules)
@@ -401,6 +446,13 @@ const operations = (() => {
               ),
             ])
           )) +
+      (usStore ? card(
+        'Sales by destination state',
+        '<p>Store invoices and credits by calendar year in ' + escape(timezone) +
+        '. Figures include delivery. Review other sales channels and business locations separately when checking nexus.</p>' +
+        table(['Year', 'State', 'Invoices', 'Sales before tax', 'Credits before tax', 'Net tax'],
+          byState.map(r => [r.year, escape(r.state), r.invoices, money(r.sales), money(r.credits), money(r.tax)]))
+      ) : '') +
       card(
         'Tax after credits',
         table(
@@ -429,7 +481,7 @@ const operations = (() => {
       )
     );
   }
-  function payments({ mode, orders, refunds, exceptions }) {
+  function payments({ mode, orders, refunds, exceptions, disputes = [] }) {
     return (
       heading(
         'Payments',
@@ -463,11 +515,21 @@ const operations = (() => {
           ...[o.captured, o.refunded, o.fee, o.net].map((n) =>
             n == null ? '—' : money(n)
           ),
-          o.intent ? editor('check', value('id', o.id), 'Reconcile') :
+          o.intent ? editor('check', value('id', o.id), 'Reconcile') +
+            (mode.startsWith('authorize') ? fold('Recover request',editor('session',value('id',o.id) +
+              text('Gateway transaction ID','session'), 'Check transaction')) : '') :
             o.payment === 'pending' && mode !== 'mock' ?
-              editor('session', value('id', o.id) + text('Stripe session ID', 'session', o.session || ''), 'Check session') : '',
+              editor('session', value('id', o.id) + text(mode.startsWith('authorize') ? 'Gateway transaction ID' : 'Stripe session ID', 'session', mode.startsWith('authorize') ? '' : o.session || ''), 'Check session') : '',
         ])
       ) +
+      card('Chargebacks',
+        '<p>Record the provider reference and deadline. An open or lost case holds fulfillment. Submit evidence through your provider. Keep card and customer details out of notes.</p>' +
+        fold('Record a dispute or decision', editor('dispute',
+          text('Order ID','id') + text('Case reference','reference') + text('Response deadline','due','','date') +
+          select('Provider decision','status',[['dispute','Open'],['approved','Won'],['lost','Lost']]) +
+          area('Evidence reference or decision notes','notes'), 'Record decision')) +
+        table(['Order','Case','Due','Status','Notes'], disputes.map(d => [
+          escape(d.oid),escape(d.reference.slice(5)),escape(d.due),badge(d.status),escape(d.notes)]))) +
       card(
         'Refund exceptions',
         exceptions.length ? table(

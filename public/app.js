@@ -181,7 +181,7 @@ setupVideos(document);
 async function api(route, data) {
   const epoch = identityEpoch;
   const result = await fetch('/api/' + route, data === undefined ? {} : {
-    method: 'POST', headers: { 'Content-Type': 'application/json', ...(route === 'cms' && data.video === true ? {'X-CMS-Video':'1'} : {}) }, body: JSON.stringify(data)
+    method: 'POST', headers: { 'Content-Type': 'application/json', ...(['cms','manage-gallery'].includes(route) && data.video === true ? {'X-CMS-Video':'1'} : {}) }, body: JSON.stringify(data)
   });
   const payload = await result.json();
   if (!result.ok) throw Object.assign(new Error(payload.error), { status: result.status });
@@ -212,18 +212,47 @@ function form(name, fields, label) {
 function input(label, name, type = 'text', extra = '') {
   return '<label>' + label + '<input name="' + name + '" type="' + type + '" required ' + extra + '></label>';
 }
+function productNotices(lines) {
+  return lines.filter(v => v.warning || v.minimumAge || v.groundOnly || v.adultSignature || Object.keys(v.stateAges || {}).length).map(v =>
+    '<div class="product-notice"><strong>' + escape(v.name) + '</strong>' +
+    (Object.keys(v.stateAges || {}).length ? '<p>Additional state age checks apply.</p>' : '') +
+    (v.minimumAge ? '<p>Minimum age ' + v.minimumAge + ' years.</p>' : '') +
+    (v.prop65 ? '<p><b>California Proposition 65</b></p>' : '') +
+    (v.groundOnly ? '<p>Ground delivery only.</p>' : '') +
+    (v.adultSignature ? '<p>Adult signature required on delivery (21+).</p>' : '') +
+    (v.warning ? '<p>' + escape(v.warning) + '</p>' : '') + '</div>').join('');
+}
 function offers(product) {
   return product.variants.map(variant => ({
-    ...variant, name: product.name + (variant.label === 'Standard' ? '' : ' — ' + variant.label)
+    ...variant, image: variant.photo || product.image, name: product.name + (variant.label === 'Standard' ? '' : ' — ' + variant.label)
   }));
 }
 const availableOffers = () => products.flatMap(offers);
-async function changeCart(id, delta) {
-  const next = await api('basket',{action:'change',variant:id,delta});
-  showBasket(next);
-  announceBasket();
-  return true;
+let basketWrite;
+async function updateBasket(data) {
+  if (basketWrite) throw new Error('Please wait for your cart to update.');
+  basketWrite = api('basket', data);
+  try {
+    showBasket(await basketWrite);
+    announceBasket();
+    return true;
+  } finally {
+    basketWrite = undefined;
+  }
 }
+function changeCart(id, delta) {
+  return updateBasket({action:'change',variant:id,delta});
+}
+// A quick tap on View cart or Checkout must not cancel an in-flight write.
+document.addEventListener('click', async event => {
+  const link = event.target.closest('a[href="/cart"],a[href="/checkout"]');
+  if (!link || !basketWrite || event.defaultPrevented) return;
+  event.preventDefault();
+  try {
+    await basketWrite;
+    location.assign(link.href);
+  } catch { /* The action that started the update displays the error. */ }
+});
 function shopLabels(doc = document) {
   const labels = JSON.parse(doc.body.dataset.labels || '{}');
   return Object.fromEntries(Object.entries(labels).map(([key, value]) => [key, escape(value)]));
@@ -263,23 +292,46 @@ const crumb = (label = 'Shop') => '<p class="crumb"><a href="/">Home</a> / ' + e
 const routeForm = (type, controls, label) => '<form method="post" class="panel-form" data-route-form="' + type + '">' +
   controls + '<button class="button">' + label + '</button><output class="error" role="status"></output></form>';
 
+function productMedia(item) {
+  return [item.cover || {id:'main', url:item.image, label:'Product photo'}, ...(item.gallery || [])];
+}
+
+function productPrice(option) {
+  const before = option.was > option.price ? '<s>' + money(option.was) + '</s> Now ' : '';
+  return before + money(option.price);
+}
+
 function productDetail(item, words = shopWords) {
-  const gallery = [{url:item.image,label:'Product photo'},...(item.gallery || [])];
+  const gallery = productMedia(item);
+  const available = item.variants.find(option => option.stock > 0);
+  const single = gallery.length === 1 ? ' hidden' : '';
   return crumb(item.category) + '<div class="shop-columns product-columns"><section class="shop-box" aria-label="Product gallery">' +
+    '<div class="gallery-view"><div class="gallery-stage">' +
     '<img class="shop-photo" id="main-photo" src="' + escape(item.image) + '" alt="' + escape(item.name) + '">' +
-    '<div class="gallery-buttons">' + gallery.map((photo,index) => '<button type="button" data-photo="' + escape(photo.url) +
-      '" data-caption="' + escape(item.name + ' — ' + photo.label) + '" aria-label="' + escape(photo.label) +
-      '" aria-pressed="' + (index === 0) + '"><img src="' + escape(photo.url) + '" alt=""></button>').join('') + '</div></section>' +
-    '<section class="shop-box"><p class="eyebrow">' + escape(item.series) + '</p><h1>' + escape(item.name) + '</h1><p>' +
-    escape(item.description) + '</p><p>' + escape(item.feature) + '</p>' +
-    stars(item) + (item.variants.some(variant => variant.stock > 0) ? routeForm('add',
-      '<label>Option<select class="field" name="variant">' + offers(item).map(variant => '<option value="' +
+    '</div><div class="gallery-tools">' +
+    '<button type="button" data-step="-1" aria-label="Previous media"' + single + '>‹</button>' +
+    '<span role="status"' + single + '>1 / ' + gallery.length + '</span>' +
+    '<button type="button" data-step="1" aria-label="Next media"' + single + '>›</button>' +
+    '<button type="button" data-zoom hidden>Zoom in</button>' +
+    '<button type="button" data-expand>Full screen</button></div>' +
+    '<div class="gallery-buttons"' + single + '>' + gallery.map((entry,index) =>
+      '<button type="button" data-media="' + index + '" aria-label="' + (entry.video ? 'Play video: ' : '') + escape(entry.label) +
+      '" aria-pressed="' + (index === 0) + '"><img src="' + escape(entry.url) + '" alt="">' +
+      (entry.video ? '<span aria-hidden="true">▶</span>' : '') + '</button>').join('') + '</div></div></section>' +
+    '<section class="shop-box"><p class="eyebrow">' + escape(item.series) + '</p><h1>' + escape(item.name) + '</h1>' +
+    (available ? '<p class="product-price" aria-live="polite">' + productPrice(available) + '</p>' : '') +
+    '<p>' + escape(item.description) + '</p>' +
+    productNotices(offers(item)) + stars(item) + (available ? routeForm('add',
+      '<label' + (item.variants.length === 1 ? ' hidden' : '') + '>Option<select class="field" name="variant">' + offers(item).map(variant => '<option value="' +
       escape(variant.id) + '"' + (variant.stock ? '' : ' disabled') + '>' + escape([variant.label,variant.colour,variant.size].filter(Boolean).join(' · ')) + ' · ' +
       money(variant.price) + ' · ' + (variant.stock ? variant.stock + ' available' : words.sold) + '</option>').join('') +
-      '</select></label>', words.add) : '<p>' + money(item.price) + ' · ' + (item.variants.some(v=>v.blocked)?'Pending approval':words.sold) + '</p>') +
-    '<p><a href="/cart">' + words.viewCart + ' →</a></p><p>' + (item.variants.some(variant => variant.mcf) ?
+      '</select></label><label class="quantity-field">Quantity<input name="quantity" type="number" inputmode="numeric" min="1" max="' + Math.min(20,available.stock) + '" value="1" required></label>', words.add) : '<p>' + money(item.price) + ' · ' + (item.variants.some(v=>v.blocked)?'Pending approval':words.sold) + '</p>') +
+    '<div class="shopping-promises"><span>Order tracking</span><span>' + (config.demo ? 'Demo checkout' : 'Hosted payment') + '</span><span>Customer support</span></div>' +
+    '<p><a href="/cart">' + words.viewCart + ' →</a></p>' +
+    '<details class="item-info" open><summary>Product details</summary><p>' + escape(item.feature) + '</p></details>' +
+    '<details class="item-info"><summary>Delivery &amp; returns</summary><p>' + (item.variants.some(variant => variant.mcf) ?
       'Amazon Standard is available for eligible options. Review your delivery fee and dates at checkout.' :
-      usStore ? 'US delivery options and rates are calculated at checkout.' : 'Australian parcel delivery. Local employee delivery depends on your postcode.') + '</p></section></div>';
+      usStore ? 'US delivery options and rates are calculated at checkout.' : 'Australian parcel delivery. Local employee delivery depends on your postcode.') + '</p><button type="button" class="name" data-view="returns">Request a return</button></details></section></div>';
 }
 function renderProducts(doc = document, entries = products) {
   const words = shopLabels(doc);
@@ -335,6 +387,17 @@ function setupRotations(doc) {
   doc.querySelector('[data-dismiss]')?.addEventListener('click', e => { e.target.closest('.bulletin').hidden = true; });
 }
 setupRotations(document);
+document.addEventListener('keydown', event => {
+  const drawer = document.querySelector('.compact-menu[open]');
+  if (drawer && event.key === 'Escape') {
+    drawer.open = false;
+    drawer.querySelector('summary').focus();
+  }
+});
+document.addEventListener('click', event => {
+  const drawer = document.querySelector('.compact-menu[open]');
+  if (drawer && (!drawer.contains(event.target) || event.target.closest('a,button'))) drawer.open = false;
+});
 const cartLines = () => availableOffers().filter(product => cart[product.id]);
 const cartTotal = () => cartLines().reduce((sum, product) => sum + cart[product.id] * product.price, 0);
 function cartView() {
@@ -543,7 +606,7 @@ async function editProduct(id) {
   const item = entries.find(product => product.id === id);
   const value = key => 'value="' + escape(item?.[key]) + '"';
   show(item ? 'Edit product' : 'Add product',
-    (item ? '<img class="detail-image" src="' + escape(item.image) + '" alt="Current photo">' : '') +
+    (item ? '<img class="detail-image" src="' + escape(productMedia(item).find(m => m.id === 'main').url) + '" alt="Original product photo">' : '') +
     form('save-product', '<input type="hidden" name="id" value="' + escape(id) + '">' +
       input('Product name', 'name', 'text', value('name') + ' maxlength="160"') +
       input('Category', 'category', 'text', value('category') + ' maxlength="60" list="product-categories" placeholder="Choose or type a category"') +
@@ -556,7 +619,7 @@ async function editProduct(id) {
       '<label>Description<textarea name="description" required maxlength="2000">' +
       escape(item?.description) + '</textarea></label>' +
       '<label><input type="checkbox" name="draft"> Save privately as a draft</label>' +
-      '<label>' + (item ? 'Replace photo (optional)' : 'Product photo') +
+      '<label>' + (item ? (item.cover?.id !== 'main' ? 'Replace original photo (gallery cover stays selected)' : 'Replace photo (optional)') : 'Product photo') +
       '<input type="file" name="photo" accept="image/jpeg,image/png,image/webp"' + (item ? '' : ' required') +
       '></label><small>JPG, PNG or WebP, up to 5 MB.</small>', 'Save product') +
     '<p><button class="secondary" data-view="manage-catalog">Back to products</button></p>');
@@ -567,7 +630,7 @@ function encodePhoto(file, video = false) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(reader.result.split(',')[1]);
-    reader.onerror = () => reject(new Error('Could not read the photo.'));
+    reader.onerror = () => reject(new Error('Could not read the file.'));
     reader.readAsDataURL(file);
   });
 }
@@ -596,8 +659,9 @@ function showPrivacy() {
     older record has no signup date. Cleanup runs periodically while the demo is running and again at startup.
     You can delete a customer profile and its saved addresses. Order records, invoices and other inquiries
     remain available for separate review. Backups are managed separately.
-  </p>` : '<p>Stripe hosts card entry and receives the receipt email at checkout. We use a mail provider for account links, order updates and confirmed subscriptions. Unsubscribe using a campaign link or delete your profile under Profile & privacy. Orders, invoices and support records are retained separately.</p>';
-  show(config.demo?'Privacy in the preview':'Account data and privacy', `<p>
+  </p>` : '<p>Our payment provider hosts card entry and receives the receipt email at checkout. We use a mail provider for account links, order updates and confirmed subscriptions. Unsubscribe using a campaign link or delete your profile under Profile & privacy. Orders, invoices and support records are retained separately.</p>';
+  show(config.demo?'Privacy in the preview':'Account data and privacy', `
+    ${usStore ? '<p>When an age confirmation is required we record the confirmed age threshold with your order. We do not ask for a birth date.</p>' : ''}<p>
     ${escape(siteName)} stores account emails, password hashes, order and delivery details, newsletter emails,
     and inquiry emails and messages in its local database. Staff can review inquiries.
   </p>` + retention + `<p>
@@ -861,6 +925,7 @@ async function loadCatalog() {
     await loadCatalog();
     window.addEventListener('hashchange', openEmailLink);
     if (openEmailLink()) return;
+    if (location.hash === '#staff') return await account('staff');
     if (query.has('demo')) await demoPay(query.get('demo'));
     if (query.has('track')) await track(query.get('track'), true);
     if (query.has('cancel')) {

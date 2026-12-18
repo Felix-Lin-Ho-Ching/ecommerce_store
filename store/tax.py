@@ -44,6 +44,18 @@ def dashboard(db, user, demo, query):
     db.create_function("store_time", 1, local_stamp)
     return {
         "timezone": zone,
+        "byState": rows(
+            db,
+            """SELECT substr(store_time(d.created),1,4) AS year, m.state,
+                sum(d.kind='INV') AS invoices,
+                sum(CASE WHEN d.kind='INV' THEN d.amount-d.tax ELSE 0 END) AS sales,
+                sum(CASE WHEN d.kind='CN' THEN d.amount-d.tax ELSE 0 END) AS credits,
+                sum(CASE WHEN d.kind='INV' THEN d.tax ELSE -d.tax END) AS tax
+            FROM documents d JOIN order_market m ON d.order_id=m.order_id
+            WHERE m.currency='USD' GROUP BY year,m.state ORDER BY year DESC,m.state""",
+        )
+        if us
+        else [],
         "rules": rows(db, "SELECT * FROM sales_rates ORDER BY state, low")
         if us
         else rows(db, "SELECT * FROM tax_rules ORDER BY low"),

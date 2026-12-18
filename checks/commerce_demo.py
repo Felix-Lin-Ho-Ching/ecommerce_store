@@ -14,6 +14,9 @@ def main():
             (
                 "MCF_",
                 "STRIPE_",
+                "ANET_",
+                "PAYMENT_GATEWAY",
+                "CREDENTIALS_DIRECTORY",
                 "MAIL_",
                 "FOAMFIELD_",
                 "ADMIN_",
@@ -35,8 +38,58 @@ def main():
             PUBLIC_URL="",
             DATABASE_PATH=str(Path(folder) / "commerce.sqlite3"),
         )
+        if "--gateway" in sys.argv:
+            from checks.publishing_demo import settings
+            from checks.release_checks import ENV
+
+            os.environ.update(settings(folder))
+            os.environ.update(ENV)
+            os.environ.update(
+                STORE_MARKET="US",
+                APPROVED_SKUS="TEST-CUBE",
+                BILLING_DESCRIPTOR="PAPER TEST",
+            )
         import server
         from store.accounts import signed
+
+        if "--gateway" in sys.argv:
+            from checks.market_checks import DEST, RULE, ZONE
+            from checks.release_checks import response
+
+            # No provider traffic. Only the browser-side hosted form fixture submits a token.
+            server.store.authorize.request = lambda *args, **kwargs: response("654")
+            server.store.mail.run = lambda *args: None
+            with closing(server.connect()) as db, db:
+                db.execute(
+                    """INSERT INTO products(id,name,category,series,price,image,description,feature,photo)
+                    VALUES('book','Paper book','Books','Craft',1000,'/product-photos/book/test.webp','Sample book','Small',?)""",
+                    ((server.PUBLIC / "hero.webp").read_bytes(),),
+                )
+                db.execute(
+                    "INSERT INTO variants VALUES('book','book','Standard','TEST-CUBE',1000,8,1)"
+                )
+                s = server.store
+                user = {"email": "fixture@store.test"}
+                s.market.change(
+                    db,
+                    user,
+                    False,
+                    DEST
+                    | {
+                        "action": "business",
+                        "company": "Paper Test",
+                        "email": "sales@store.test",
+                        "phone": "555-0100",
+                        "showContact": "on",
+                        "timezone": "America/New_York",
+                    },
+                )
+                s.market.change(db, user, False, ZONE)
+                s.market.rate_change(db, RULE)
+                review = s.eligibility.reviews(db)["book"]
+                s.eligibility.save(
+                    db, user, dict(review, variant="book", age=0, route="store")
+                )
 
         if "--privacy" in sys.argv:
             with closing(server.connect()) as db, db:
@@ -85,6 +138,8 @@ def main():
                     ],
                 )
         with server.StorefrontServer(("127.0.0.1", 0), server.Handler) as http:
+            if "--gateway" in sys.argv:
+                server.BASE = f"http://127.0.0.1:{http.server_port}"
             thread = Thread(target=http.serve_forever)
             thread.start()
             print("http://127.0.0.1:" + str(http.server_port), flush=True)

@@ -95,6 +95,11 @@ def dashboard(db, user, demo, query):
             FROM orders o
         LEFT JOIN reconciliation r ON r.order_id=o.id ORDER BY o.rowid DESC""",
         ),
+        "disputes": rows(
+            db,
+            """SELECT d.*,p.status FROM dispute_cases d
+                                   JOIN payment_reviews p ON p.id=d.reference ORDER BY due""",
+        ),
         "refunds": rows(
             db,
             "SELECT order_id,provider_id,amount,status FROM refund_attempts ORDER BY rowid DESC",
@@ -111,6 +116,39 @@ def change(db, user, demo, data, provider):
     oid = field(data, "id")
     order = db.execute("SELECT * FROM orders WHERE id=?", (oid,)).fetchone()
     check(order and order["intent"], "No captured payment.", 409)
+    if data.get("action") == "dispute":
+        from datetime import date
+
+        reference = "case_" + field(data, "reference", 80)
+        due = date.fromisoformat(field(data, "due", 10)).isoformat()
+        status = field(data, "status")
+        check(status in ("dispute", "approved", "lost"), "Invalid dispute status.")
+        previous = db.execute(
+            "SELECT * FROM payment_reviews WHERE id=?", (reference,)
+        ).fetchone()
+        check(
+            (
+                previous
+                and not previous["closed"]
+                and previous["intent"] == order["intent"]
+            )
+            or (not previous and status == "dispute"),
+            "Open the case first or check the reference.",
+            409,
+        )
+        db.execute(
+            "INSERT OR REPLACE INTO payment_reviews(id,intent,status,closed) VALUES(?,?,?,?)",
+            (reference, order["intent"], status, status != "dispute"),
+        )
+        db.execute(
+            "INSERT OR REPLACE INTO dispute_cases(reference,oid,due,notes) VALUES(?,?,?,?)",
+            (reference, oid, due, field(data, "notes", 400)),
+        )
+        db.execute(
+            "INSERT INTO records(order_id,event,detail) VALUES(?,'Payment review updated',?)",
+            (oid, reference + " " + status),
+        )
+        return oid
     if data.get("action") == "resolve":
         note = field(data, "resolution", 400)
         reference = field(data, "reference")
@@ -129,6 +167,8 @@ def change(db, user, demo, data, provider):
         )
         db.execute("DELETE FROM reconciliation WHERE order_id=?", (oid,))
         return oid
+    check(data.get("action", "check") == "check", "Unknown payment action.")
+    check(demo or not (order["session"] or "").startswith("anet_"), "Use gateway verification.", 409)
     refunded = order["total"] if order["payment"] == "refunded" else returned(db, oid)
     captured = order["total"]
     remote = refunded
@@ -207,6 +247,10 @@ def refund(db, order, amount, items, demo, provider, adjust):
     attempt = db.execute("SELECT * FROM refund_attempts WHERE id=?", (key,)).fetchone()
     if attempt["status"] != "pending":
         return
+    if not demo and (order["session"] or "").startswith("anet_"):
+        from . import authorize
+
+        return authorize.refund(db, order, attempt, adjust)
     if demo:
         result = {
             "id": "mock_" + key,

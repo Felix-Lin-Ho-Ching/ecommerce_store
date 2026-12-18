@@ -41,6 +41,36 @@ def probe(base):
                     return "Failed " + path
         except (OSError, HTTPException, ValueError):
             return "Failed " + path
+    token = os.getenv("METRICS_TOKEN", "")
+    if token:
+        if len(token) < 32:
+            return "Invalid metrics token"
+        try:
+            with closing(connection(url.hostname, url.port, timeout=10)) as conn:
+                conn.request(
+                    "GET", "/api/metrics", headers={"Authorization": "Bearer " + token}
+                )
+                response = conn.getresponse()
+                if response.status != 200:
+                    return "Failed /api/metrics"
+                data = json.loads(response.read(16384))
+                if (
+                    data["backup"]["failed"]
+                    or data["mail"].get("failed", 0)
+                    or data["failed_refunds"]
+                ):
+                    return "Attention needed /api/metrics"
+                if data["unlinked_checkouts"] and data["oldest_pending_seconds"] > 3600:
+                    return "Unlinked checkout /api/metrics"
+        except (
+            KeyError,
+            TypeError,
+            ValueError,
+            OSError,
+            HTTPException,
+            AttributeError,
+        ):
+            return "Failed /api/metrics"
     return "Healthy"
 
 

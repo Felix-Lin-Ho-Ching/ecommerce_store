@@ -1,6 +1,7 @@
 """US checkout, settlement and delivery in isolated local stores."""
 
 import hmac
+import io
 import json
 import os
 import time
@@ -11,7 +12,7 @@ from unittest.mock import patch
 from checks.security_checks import StorefrontFixture
 from mcf.config import Config, Permit, digest
 from mcf.service import Service, candidate
-from store import finance, market, payments, tax
+from store import eligibility, finance, market, payments, tax, workspace
 from store.common import Invalid
 
 SKU = "toy-" + "9" * 20
@@ -22,6 +23,7 @@ DEST = {
     "postcode": "02108-1234",
 }
 CART = DEST | {
+    "termsAccepted": "on",
     "name": "Test Customer",
     "email": "buyer@demo.test",
     "items": {SKU: 2},
@@ -76,8 +78,237 @@ class USFixture(StorefrontFixture):
     def ops(self, path, data=None, status=200):
         return self.call("operations/" + path, data, status, True)
 
+    def review(self, variant=SKU, **options):
+        rule = eligibility.reviews(self.db)[variant]
+        return {
+            "action": "review",
+            "variant": variant,
+            "identity": rule["identity"],
+            "revision": rule["revision"],
+            "route": "store",
+            "age": 0,
+        } | options
+
 
 class USChecks(USFixture):
+    def test_territories_mixed_cart_and_age_enforced_on_both_requests(self):
+        saved = self.review(age=21, denyStates="MA")
+        self.call("operations/market", saved, 403)
+        self.ops("market", self.review(denyStates="ZZ"), 400)
+        self.ops("market", self.review(denyCities="Boston"), 400)
+        self.ops("market", self.review(denyCities="MA Bostonnn"), 400)
+        self.ops("market", self.review(denyZips="0210"), 400)
+        self.ops("market", saved)
+        self.ops("market", saved, 409)
+        cart = CART | {"ageConfirmation": "21"}
+        for method in ("local", "parcel", "mcf"):
+            self.call("checkout-quote", cart | {"method": method}, 403)
+        self.ops("market", self.review(denyCities="ma bOsToN", age=21))
+        for city in ("Boston", "Somerville", "BOSTON"):
+            self.call("checkout-quote", cart | {"suburb": city}, 403)
+        self.ops("market", self.review(denyZips="02108"))
+        self.call("checkout-quote", cart, 403)
+        self.ops(
+            "market",
+            self.review(age=21, warning="Example notice", denyCities="MA Cambridge"),
+        )
+        for value in (None, False, True, "18", "on"):
+            self.call("checkout-quote", CART | {"ageConfirmation": value}, 403)
+        self.call("checkout-quote", cart | {"suburb": "Unknown"}, 403)
+        self.call("checkout-quote", cart | {"method": "mcf"}, 403)
+        quote = self.call("checkout-quote", cart)
+        self.call("checkout", CART | {"expected": quote}, 403)
+        with self.db as db:
+            db.execute(
+                "INSERT INTO variants VALUES('book',?,'Paper','BOOK',500,3,1)", (SKU,)
+            )
+        self.ops("market", self.review("book", route="special"))
+        self.call("checkout-quote", cart | {"items": {SKU: 1, "book": 1}}, 403)
+        self.ops("market", self.review(route="hold"))
+        self.call("checkout", cart | {"expected": quote}, 403)
+        self.assertFalse(self.db.execute("SELECT 1 FROM orders").fetchone())
+
+    def test_approval_revocation_halts_paid_dispatch(self):
+        self.ops("market", self.review(age=18))
+        cart = CART | {"ageConfirmation": "18"}
+        result = self.call(
+            "checkout", cart | {"expected": self.call("checkout-quote", cart)}
+        )
+        self.call("demo-pay", {"token": result["tracking"]})
+        order = self.db.execute("SELECT * FROM orders").fetchone()
+        self.assertEqual(json.loads(order["items"])[0]["ageConfirmed"], 18)
+        public = self.call("track?token=" + result["tracking"])
+        self.assertNotIn("ageConfirmed", public["items"][0])
+        self.assertNotIn("saleReview", public["items"][0])
+        self.ops("market", self.review(route="special"))
+        self.ops("dispatch", {"action": "bulk", "orders": order["id"]}, 409)
+        self.call(
+            "fulfillment",
+            {"action": "ship", "id": order["id"], "detail": "Test"},
+            403,
+            True,
+        )
+        self.ops(
+            "dispatch", {"action": "rates", "kind": "outbound", "id": order["id"]}, 409
+        )
+        self.assertFalse(self.db.execute("SELECT 1 FROM shipment_quotes").fetchone())
+        self.call("fulfillment", {"action": "refund", "id": order["id"]}, 200, True)
+
+        report = self.ops("tax")["byState"][0]
+        self.assertEqual(
+            (
+                report["state"],
+                report["invoices"],
+                report["sales"],
+                report["credits"],
+                report["tax"],
+            ),
+            ("MA", 1, 2995, 2995, 0),
+        )
+
+    def test_policy_placeholders_and_launch_controls(self):
+        import cms
+
+        templates = self.call("cms", admin=True)["pageTypes"]
+        doc = cms.content.starter()
+        for kind in ("privacy", "terms", "shipping", "returns"):
+            p = templates[kind] | {
+                "id": "page-" + kind,
+                "status": "published",
+                "approved": True,
+            }
+            doc["pages"].append(p)
+            with self.assertRaisesRegex(cms.content.Invalid, "bracketed"):
+                cms.eligible(self.db, doc, False)
+            p["sections"][0]["description"] = "Reviewed fictional policy"
+        cms.eligible(self.db, doc, False)
+        confirmed = {
+            "action": "setup",
+            "days": 1,
+            "insurance": "2099-01-01",
+            "policies": "on",
+            "providers": "on",
+            "taxReview": "on",
+        }
+        self.ops("readiness", confirmed)
+        with patch.object(cms, "applied", return_value=doc):
+            workspace.require_live_sales(self.db)
+            self.ops("tax", RULE)
+            with self.assertRaises(Invalid):
+                workspace.require_live_sales(self.db)
+            self.ops("readiness", confirmed | {"insurance": "2001-01-01"})
+            with self.assertRaises(Invalid):
+                workspace.require_live_sales(self.db)
+
+    def test_standard_order_notifications_and_tracking(self):
+        self.ops("market", self.review())
+        result = self.call(
+            "checkout", CART | {"expected": self.call("checkout-quote", CART)}
+        )
+        self.call("demo-pay", {"token": result["tracking"]})
+        path = "track?token=" + result["tracking"]
+        order = self.call(path)
+        self.ops(
+            "parcels",
+            {
+                "action": "dispatch",
+                "id": order["id"],
+                "tracking": "TEST",
+                "carrier": "Example",
+            },
+        )
+        self.assertEqual(self.call(path)["state"], "shipped")
+        kinds = [
+            r[0]
+            for r in self.db.execute(
+                "SELECT kind FROM outbox WHERE recipient=? ORDER BY id",
+                (CART["email"],),
+            )
+        ]
+        self.assertEqual(kinds, ["order", "receipt", "shipment"])
+
+    def test_unreviewed_changed_listings_and_live_preconditions(self):
+        self.ops("tax", RULE)
+        with (
+            patch.object(self.app, "DEMO", False),
+            patch.dict(os.environ, APPROVED_SKUS="TEST-CUBE"),
+            patch.object(self.app, "STRIPE_KEY", "sk_test_example"),
+        ):
+            self.call("checkout-quote", CART, 403)
+            self.ops("market", self.review())
+            self.call("checkout-quote", CART)
+            with patch.object(self.app, "STRIPE_KEY", "sk_live_example"):
+                self.call("checkout-quote", CART, 409)
+            with self.db as db:
+                db.execute(
+                    "UPDATE products SET description='Changed' WHERE id=?", (SKU,)
+                )
+            self.call("checkout-quote", CART, 403)
+        self.assertIn("NY", market.uncovered_states(self.db))
+        self.assertNotIn("MA", market.uncovered_states(self.db))
+        self.assertEqual(len(self.ops("readiness")["missingPolicies"]), 4)
+        self.ops(
+            "readiness",
+            {
+                "action": "setup",
+                "days": 1,
+                "insurance": "2000-01-01",
+                "policies": "on",
+                "providers": "on",
+                "taxReview": "on",
+            },
+        )
+        with self.assertRaises(Invalid):
+            workspace.require_live_sales(self.db)
+
+    def test_wsgi_headers_origin_and_rate_limit(self):
+        def request(address, supplied, origin, method="POST"):
+            raw = json.dumps(
+                {"email": "client@example.test", "password": "example-wrong"}
+            ).encode()
+            env = {
+                "REQUEST_METHOD": method,
+                "PATH_INFO": "/api/login",
+                "REMOTE_ADDR": address,
+                "HTTP_HOST": "localhost",
+                "HTTP_ORIGIN": origin,
+                "HTTP_X_STORE_CLIENT_IP": supplied,
+                "HTTP_X_FORWARDED_FOR": "192.0.2.200",
+                "wsgi.input": io.BytesIO(raw),
+                "CONTENT_TYPE": "application/json",
+                "CONTENT_LENGTH": str(len(raw)),
+            }
+            response = []
+            self.app.application(
+                env, lambda status, headers: response.append((status, dict(headers)))
+            )
+            return response[0][0].split()[0]
+
+        self.assertEqual(request("127.0.0.1", "192.0.2.1", "https://other.test"), "403")
+        self.assertEqual(request("127.0.0.1", "bad", "http://localhost"), "400")
+        self.assertEqual(
+            request("127.0.0.1", "192.0.2.1", "http://localhost", "DELETE"), "405"
+        )
+        for i in range(16):
+            self.assertEqual(
+                request("127.0.0.1", f"192.0.2.{i}", "http://localhost"),
+                "401" if i < 15 else "429",
+            )
+        from auth import token_verifier
+
+        self.assertTrue(
+            self.db.execute(
+                "SELECT 1 FROM throttle WHERE bucket=?",
+                (token_verifier("/api/login192.0.2.1"),),
+            ).fetchone()
+        )
+        self.assertFalse(
+            self.db.execute(
+                "SELECT 1 FROM throttle WHERE bucket=?",
+                (token_verifier("/api/login192.0.2.200"),),
+            ).fetchone()
+        )
+
     def test_market_binding(self):
         self.assertNotEqual(
             self.import_demo(self.path, STORE_MARKET="AU").returncode, 0
@@ -234,6 +465,7 @@ class USChecks(USFixture):
             self.assertFalse(tax.dashboard(db, None, False, {})["rules"])
 
     def test_us_provider(self):
+        self.ops("market", self.review())
         with (
             patch.object(self.app, "DEMO", False),
             patch.object(self.app, "STRIPE_KEY", "sk_test_fixture"),
@@ -251,6 +483,8 @@ class USChecks(USFixture):
             params = provider.call_args.args[1]
             self.assertEqual(params["line_items[0][price_data][currency]"], "usd")
             self.assertEqual(params["line_items[1][price_data][currency]"], "usd")
+            self.assertEqual(params["billing_address_collection"], "required")
+            self.assertEqual(params["payment_method_options[card][request_three_d_secure]"], "any")
             order = self.db.execute("SELECT * FROM orders").fetchone()
 
             def webhook(currency):
@@ -331,6 +565,8 @@ class USChecks(USFixture):
             db.execute("UPDATE variants SET price=5 WHERE id=?", (SKU,))
             db.executemany("INSERT INTO variants VALUES(?,?,'Cloud',?,100,1,1)",
                            [(v, SKU, v) for v in variants])
+            for variant in [SKU, *variants]:
+                eligibility.save(db, {"email":"admin@demo.test"}, self.review(variant))
         self.enterContext(patch.dict(os.environ, APPROVED_SKUS="TEST-CUBE," + ",".join(variants)))
         self.call("checkout-quote", CART, 409)
         for n in (99, 100):

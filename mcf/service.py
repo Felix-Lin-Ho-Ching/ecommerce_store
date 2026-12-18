@@ -478,6 +478,11 @@ class Service:
                 return timing
 
         with closing(self.connect()) as db:
+            if self.cfg.country == "US":
+                from store.parcels import releasable
+
+                if not releasable(db, json.loads(row["items"]), self.cfg.mode != "production", row["id"]):
+                    raise Problem("ineligible")
             if self.bind(db, json.loads(row["items"])) != lines:
                 raise Problem("ineligible")
         destination = delivery(row,self.cfg.country)
@@ -494,10 +499,10 @@ class Service:
             if db.execute("SELECT 1 FROM payment_reviews WHERE intent=? AND status<>'approved'",
                           (latest["intent"],)).fetchone():
                 return self.interval, "payment_review"
-            if self.cfg.mode == "production":
+            if self.cfg.mode == "production" or self.cfg.country == "US":
                 from store.parcels import releasable
 
-                if not releasable(db, json.loads(latest["items"]), False):
+                if not releasable(db, json.loads(latest["items"]), self.cfg.mode != "production", latest["id"]):
                     raise Problem("ineligible")
             if (
                 self.bind(db, json.loads(latest["items"])) != lines

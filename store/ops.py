@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 
 from auth import token
 
-from . import mail
+from . import mail, vault
 from .common import valid
 
 PUBLIC = Path(__file__).resolve().parents[1] / "public"
@@ -54,7 +54,10 @@ def configure(demo, base):
         base.startswith("https://")
         and os.getenv("DATABASE_PATH")
         and os.getenv("BACKUP_DIR")
-        and os.getenv("STRIPE_WEBHOOK_SECRET", "").startswith("whsec_")
+        and (
+            os.getenv("PAYMENT_GATEWAY") == "authorize"
+            or os.getenv("STRIPE_WEBHOOK_SECRET", "").startswith("whsec_")
+        )
         and len(os.getenv("ACCOUNT_SECRET", "")) >= 32
         and mail.configured()
     ):
@@ -66,6 +69,11 @@ def configure(demo, base):
         raise SystemExit("Invalid SMTP port.")
     if Path(os.environ["BACKUP_DIR"]).resolve().is_relative_to(PUBLIC.resolve()):
         raise SystemExit("Backups must be private.")
+    if os.getenv("OFFSITE_BACKUP_DIR"):
+        try:
+            vault.key()
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from exc
     accounts = [
         (os.getenv(role + "_EMAIL", ""), os.getenv(role + "_PASSWORD", ""))
         for role in ("ADMIN", "DRIVER")
@@ -83,7 +91,23 @@ class Monitor:
         self.window = 0
         self.clients: dict[str, int] = {}
         self.count = self.errors = self.blocked = 0
+        self.edge: dict[str, list[float]] = {}
         self.start = time.monotonic()
+
+    def login_allowed(self, client):
+        with self.lock:
+            now = time.monotonic()
+            recent = [t for t in self.edge.get(client, []) if t > now - 60]
+            if len(recent) >= 20:
+                self.blocked += 1
+                return False
+            recent.append(now)
+            if len(self.edge) >= 20000:
+                self.edge = {k: v for k, v in self.edge.items() if v[-1] > now - 60}
+                if len(self.edge) >= 20000 and client not in self.edge:
+                    return False
+            self.edge[client] = recent
+            return True
 
     def admit(self, client):
         with self.lock:
@@ -111,7 +135,7 @@ class Monitor:
                 db.execute("SELECT status,count(*) FROM outbox GROUP BY status")
             ),
             "unlinked_checkouts": db.execute(
-                """SELECT count(*) FROM orders WHERE payment='pending' AND session IS NULL
+                """SELECT count(*) FROM orders WHERE payment='pending' AND (session IS NULL OR session LIKE 'anet_%')
                    AND EXISTS(SELECT 1 FROM payment_environment WHERE mode<>'mock')"""
             ).fetchone()[0],
             "oldest_pending_seconds": db.execute(
@@ -260,6 +284,10 @@ def backup(path, folder, mode):
     return dest
 
 
+def secure_copy(source, folder):
+    return vault.seal(source, folder)
+
+
 def run(connect, path, stop):
     while not stop.is_set():
         interval = 86400
@@ -275,7 +303,7 @@ def run(connect, path, stop):
                     raise ValueError(
                         "A separate, mounted private backup directory is required."
                     )
-                copy_database(primary, vault / primary.name, "live")
+                secure_copy(primary, vault)
                 with closing(connect()) as db, db:
                     db.execute(
                         "INSERT OR REPLACE INTO automation VALUES('Offsite backup',unixepoch(),'Copied and checked')"
@@ -292,6 +320,7 @@ def run(connect, path, stop):
 
 
 def main():
+    vault.provision()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("backup", "restore"))
     parser.add_argument("source", type=Path)
@@ -300,7 +329,17 @@ def main():
     if os.getenv("DEMO_MODE") != "0":
         parser.error("For synthetic databases use checks.demo_restore")
     try:
-        copy_database(args.source, args.destination, "live", args.action == "restore")
+        if args.action == "restore" and args.source.suffix == ".enc":
+            if args.destination.resolve().is_relative_to(PUBLIC.resolve()):
+                raise ValueError("Private storage required")
+            with TemporaryDirectory(dir=args.destination.parent) as folder:
+                source = Path(folder) / "snapshot.sqlite3"
+                vault.unseal(args.source, source)
+                copy_database(source, args.destination, "live", True)
+        else:
+            copy_database(
+                args.source, args.destination, "live", args.action == "restore"
+            )
     except (ValueError, OSError, sqlite3.Error) as exc:
         raise SystemExit(
             "Maintenance failed. Check mode, storage and integrity."

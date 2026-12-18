@@ -8,6 +8,41 @@
 body:not([data-sample]) .logo {
   font: bold clamp(1.25rem, 2vw, 2rem)/1.2 var(--heading);
 }
+body:not([data-sample]) .announcement {
+  background: var(--footer);
+  color: var(--on-footer);
+}
+body:not([data-sample]) main .section-head h2 {
+  margin-bottom: 0;
+}
+body:not([data-sample]) .grid .card {
+  display: flex;
+  flex-direction: column;
+}
+body:not([data-sample]) .grid .card-body {
+  margin-top: auto;
+}
+body:not([data-sample]) .theme-video .theme-grid {
+  margin-top: 0.75rem;
+}
+@media (width <= 660px) {
+  body:not([data-sample]) .filters button {
+    padding-inline: 9px;
+    min-height: 40px;
+  }
+  body:not([data-sample]) .card .photo span {
+    inset: 7px auto auto 7px;
+    max-width: calc(100% - 14px);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    overflow: hidden;
+  }
+  body:not([data-sample]) .card-bottom :is(button, .secondary) {
+    width: 100%;
+    min-height: 40px;
+    text-align: center;
+  }
+}
 body:not([data-sample]) main :is(h1, h2),
 .page-title {
   font: bold clamp(1.6rem, 5vw, var(--heading-size))/1.12 var(--heading);
@@ -433,4 +468,39 @@ body:not([data-sample]) .theme-item[data-item].panel {
 }
 .store-player button:focus-visible {
   outline-offset: -5px;
+}
+
+.nav nav :is(button, a, summary), .footer :is(button, a, summary) {
+  font-weight: 600;
+}
+
+.public-contact, .checkout-links {
+  padding: 1.25rem;
+  font-style: normal;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.compact-menu > summary {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  min-height: 44px;
+  cursor: pointer;
+}
+
+.compact-menu > summary::-webkit-details-marker { display: none; }
+.compact-menu > summary span { font-size: 1.4rem; }
+
+@media (width <= 660px) {
+  .nav:has(.compact-menu) { gap: 0.35rem; }
+  header .nav nav:has(.compact-menu) { flex: 1 0 100%; justify-content: start; }
+  .nav .compact-menu { width: 100%; }
+  .nav .compact-menu > .submenu {
+    display: grid;
+    max-width: none;
+    padding: 0.5rem 1rem;
+    gap: 0.5rem;
+  }
+  .compact-menu .submenu :is(button, a) { text-align: left; min-height: 40px; display: flex; align-items: center; }
 }

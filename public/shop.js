@@ -83,19 +83,43 @@ function productPage(id) {
   if (!document.querySelector('link[rel="canonical"]')) document.title = item.name + ' | ' + siteName;
   return productDetail(item);
 }
+function cartPhoto(item) {
+  return item?.image ? '<img class="line-photo" alt="" width="72" height="72" src="' + escape(item.image) + '">' : '';
+}
+function shippingProgress(lines) {
+  if (!usStore || lines.some(item => item.groundOnly || item.adultSignature ||
+    (item.localStock ?? item.stock) < cart[item.id])) return '';
+  const limits = config.zones.filter(z => z.method === 'parcel' && z.threshold > 0).map(z => z.threshold);
+  if (!limits.length) return '';
+  const limit = Math.min(...limits);
+  const remaining = limit - cartTotal();
+  return '<div class="delivery-progress">' +
+    (remaining > 0 ? 'Add ' + money(remaining) + ' for free parcel delivery in eligible areas.' :
+      'Free parcel delivery threshold reached in eligible areas.') +
+    '<progress aria-label="Free delivery progress" max="' + limit + '" value="' + Math.min(cartTotal(),limit) +
+    '"></progress><small>Final rates depend on the address.</small></div>';
+}
 function cartPage() {
   const lines = cartLines();
   page.innerHTML = crumb('Cart') + '<h1>' + escape(titles[route]) + '</h1>' + cartAlert() + (query.has('cancel') ? '<p class="demo-note">Checkout cancelled. Your cart is saved.</p>' : '') +
     (lines.length ? '<div class="shop-columns"><section class="shop-box" aria-label="Cart items">' + lines.map(item =>
-      '<div class="shop-cart-item"><div><strong>' + escape(item.name) + '</strong><p>' + money(item.price) +
-      ' each · ' + item.stock + ' available</p></div><div class="row"><button class="secondary" data-cart-change="-1" data-id="' +
-      escape(item.id) + '" aria-label="Decrease quantity for ' + escape(item.name) + '">−</button><strong>' + cart[item.id] + '</strong><button class="secondary" data-cart-change="1" data-id="' +
-      escape(item.id) + '" aria-label="Increase quantity for ' + escape(item.name) + '">+</button></div></div>').join('') + '</section><aside class="shop-box shop-side"><h2>Summary</h2>' +
-      priceRow('Subtotal',cartTotal()) + '<p>Delivery and discounts are calculated at checkout.</p><a class="button" href="/checkout">' + shopWords.checkout + ' →</a></aside></div>'
+      '<article class="shop-cart-item basket-line">' + cartPhoto(item) + '<div><strong>' + escape(item.name) + '</strong><p>' + money(item.price) +
+      ' each' + (item.stock <= 5 ? ' · ' + item.stock + ' available' : '') + '</p>' +
+      '<div class="quantity-buttons"><button type="button" data-cart-change="-1" data-id="' +
+      escape(item.id) + '" aria-label="Decrease quantity for ' + escape(item.name) + '">−</button><b>' + cart[item.id] + '</b><button type="button" data-cart-change="1" data-id="' +
+      escape(item.id) + '" aria-label="Increase quantity for ' + escape(item.name) + '">+</button></div>' +
+      '<button class="remove-line" data-remove-line="' + escape(item.id) + '">Remove</button></div>' +
+      '<strong>' + money(item.price * cart[item.id]) + '</strong></article>').join('') + '</section><aside class="shop-box shop-side"><h2>Summary</h2>' +
+      priceRow('Subtotal',cartTotal()) + shippingProgress(lines) + '<p>Delivery and discounts are calculated at checkout.</p><a class="button" href="/checkout">' + shopWords.checkout + ' →</a></aside></div>'
       : '<p>' + shopWords.empty + '</p><a class="button" href="/collections">' + shopWords.continue + '</a>');
 }
+function summaryLines(lines) {
+  const offers = new Map(cartLines().map(v => [v.id,v]));
+  return lines.map(item => '<div class="review-line">' + cartPhoto(offers.get(item.variant)) +
+    priceRow(item.qty + ' × ' + item.name,item.price * item.qty) + '</div>').join('');
+}
 function summary(quote) {
-  return '<h2>Order summary</h2>' + quote.items.map(item => priceRow(item.qty + ' × ' + item.name,item.price * item.qty)).join('') +
+  return '<h2>Order summary</h2>' + summaryLines(quote.items) +
     quote.items.filter(l=>l.incoming).map(l=>'<p>'+escape(l.incoming.kind)+' · '+escape(l.name)+' expected '+escape(l.incoming.due)+'</p>').join('') +
     priceRow('Subtotal',quote.subtotal) + (quote.discount ? priceRow('Discount',-quote.discount) : '') +
     priceRow('Delivery',quote.shipping) + taxLine(quote.tax) +
@@ -105,27 +129,90 @@ function summary(quote) {
       ' to ' + escape(quote.estimate.latest) + ' (UTC)</p>' : '') + '<hr>' + priceRow('Total ' + currencyCode,quote.total);
 }
 let reviewedOrder;
+let cardButton;
+let processingCard = false;
+function hostedCard(panel) {
+  const account = config.authorize;
+  const box = document.createElement('div');
+  box.className = 'hosted-pay';
+  box.innerHTML = '<div class="card-marks" aria-label="Credit card payment"><b>VISA</b><span aria-label="Mastercard" role="img"></span></div>' +
+    (config.descriptor ? '<p>Statement name · ' + escape(config.descriptor) + '</p>' : '') +
+    '<p>Card entry is hosted by Authorize.Net' + (account.sandbox ? ' in test mode' : '') + '.</p><output role="alert"></output>';
+  panel.append(box);
+  if (cardButton) {
+    box.append(cardButton);
+    return;
+  }
+  cardButton = document.createElement('button');
+  cardButton.type = 'button';
+  cardButton.className = 'button AcceptUI';
+  for (const [key,value] of Object.entries({
+    apiLoginID: account.login, clientKey: account.client,
+    billingAddressOptions: JSON.stringify({show:true,required:true}),
+    paymentOptions: JSON.stringify({showCreditCard:true,showBankAccount:false}),
+    acceptUIFormBtnTxt:'Pay now', acceptUIFormHeaderTxt:'Secure card payment',
+    responseHandler:'storeCardResponse'
+  })) cardButton.setAttribute('data-' + key,value);
+  cardButton.textContent = 'Enter card securely';
+  cardButton.disabled = true;
+  box.append(cardButton);
+  let selected;
+  cardButton.addEventListener('click', () => { selected = reviewedOrder; });
+  window.storeCardResponse = async result => {
+    const status = document.querySelector('.hosted-pay output');
+    if (!status || processingCard || !selected || reviewedOrder !== selected) return;
+    if (result?.messages?.resultCode !== 'Ok' || !result.opaqueData) {
+      status.textContent = 'Card entry failed. Please check the payment form.';
+      return;
+    }
+    cardButton.disabled = processingCard = true;
+    try {
+      const payment = await api('checkout',{...selected,opaqueData:result.opaqueData});
+      location.assign(payment.url);
+    } catch (error) {
+      status.textContent = error.message + ' Review order status before trying again.';
+      reviewedOrder = undefined;
+      processingCard = false;
+      cardButton.disabled = false;
+    }
+  };
+  const script = document.createElement('script');
+  script.src = account.sandbox ? 'https://jstest.authorize.net/v3/AcceptUI.js' : 'https://js.authorize.net/v3/AcceptUI.js';
+  script.onload = () => { cardButton.disabled = false; };
+  script.onerror = () => { box.querySelector('output').textContent = 'Secure card entry is unavailable. Reload and try again.'; };
+  document.head.append(script);
+}
+
 async function checkoutPage() {
   if (!cartLines().length) return cartPage();
   const {user} = await api('me');
   // Finish autofill before exposing fields so a late response cannot erase user input.
   const profile = user?.role === 'customer' ? await api('profile') : null;
+  const policy = config.terms?.links?.terms;
+  const notices = usStore ? productNotices(cartLines()) +
+    '<div id="checkout-age"></div>' +
+    '<input type="hidden" name="termsVersion" value="' + escape(config.terms?.version || '') + '">' +
+    (policy ? '<a class="name" href="' + escape(policy) + '" target="_blank" rel="noopener">Read store terms</a>' :
+      '<p>' + (config.demo ? 'Demo terms apply. This is a simulation and creates no real purchase.' : 'Review the delivery charges and total before placing your order.') + '</p>') +
+    '<label class="age-confirm"><input type="checkbox" name="termsAccepted" required> I accept the terms and take responsibility for complying with local laws at the delivery address.</label>' : '';
   page.innerHTML = crumb('Checkout') + '<h1>' + escape(titles[route]) + '</h1>' +
     (config.demo ? '<p class="demo-note">Demo checkout. Use fictional details and an email ending in .test. No card or bank details are collected.</p>' : '') +
     '<div class="shop-columns"><section class="shop-box">' +
     (user?.role === 'customer' ? '<p>Checking out as ' + escape(user.email) + '</p>' :
       '<p>Checkout as a guest or <button class="name" data-view="account">sign in</button>.</p>') +
-    routeForm('review',input('Full name','name','text','autocomplete="name"') +
+    routeForm('review','<fieldset><legend>Contact details</legend>' + input('Full name','name','text','autocomplete="name"') +
       input('Email','email','email','autocomplete="email" value="' + escape(user?.role === 'customer' ? user.email : '') + '"') +
+      '</fieldset><fieldset><legend>Delivery address</legend>' +
       (usStore ? usAddress() : input('Street address','street','text','autocomplete="address-line1"') +
       input('Suburb','suburb','text','autocomplete="address-level2"') +
       '<label>State or territory<select class="field" name="state" autocomplete="address-level1">' +
       ['NSW','ACT','VIC','QLD','SA','WA','TAS','NT'].map(state => '<option>' + state + '</option>').join('') + '</select></label>' +
       input('Postcode','postcode','text','inputmode="numeric" pattern="[0-9]{4}" maxlength="4" autocomplete="postal-code"')) +
-      '<label>Delivery method<select class="field" name="method"><option value="parcel">Parcel delivery</option></select></label>' +
+      '</fieldset><fieldset><legend>Delivery &amp; payment</legend><label>Delivery method<select class="field" name="method"><option value="parcel">Parcel delivery</option></select></label>' +
       (basket.credit?'<label><input name="credit" type="checkbox"> Apply promotional credit · '+money(basket.credit)+' available. Leaves at least '+money(50)+' in goods payable. Use separately from coupons.</label>':'')+
-      '<label>Discount code (optional)<input name="coupon" maxlength="24"></label>',shopWords.review) + '</section>' +
-    '<aside class="shop-box shop-side" id="quote"><h2>Order summary</h2>' + priceRow('Subtotal',cartTotal()) +
+      '<label>Discount code (optional)<input name="coupon" maxlength="24"></label></fieldset>' + notices,shopWords.review) + '</section>' +
+    '<aside class="shop-box shop-side" id="quote"><h2>Order summary</h2>' +
+    summaryLines(cartLines().map(v => ({...v,variant:v.id,qty:cart[v.id]}))) + priceRow('Subtotal',cartTotal()) +
     '<p>Enter delivery details to see your final total.</p></aside></div>';
   const form = page.querySelector('form');
   const postcode = form.elements.postcode;
@@ -166,6 +253,13 @@ async function checkoutPage() {
       const previous = select.value;
       const zip = postcode.value.trim().slice(0,5);
       const state = form.elements.state.value;
+      const age = Math.max(0,...cartLines().map(v => Math.max(v.minimumAge || 0,v.stateAges?.[state] || 0)));
+      const ageBox = form.querySelector('#checkout-age');
+      if (ageBox.dataset.age !== String(age)) {
+        ageBox.dataset.age = String(age);
+        ageBox.innerHTML = age ? '<label class="age-confirm"><input type="checkbox" name="ageConfirmation" required value="' +
+          age + '"> I confirm I am at least ' + age + ' years old.</label>' : '';
+      }
       const matches = config.zones.filter(z => z.states.split(',').includes(state) &&
         (!z.low || (z.low <= zip && zip <= z.high)));
       select.replaceChildren();
@@ -175,8 +269,9 @@ async function checkoutPage() {
         const options = matches.filter(z => z.method === method);
         const zone = options.find(z => z.low) || options[0];
         if (!zone) continue;
+        if (cartLines().some(v => (v.groundOnly && !zone.ground) || (v.adultSignature && !zone.adult))) continue;
         const fee = zone.threshold != null && cartTotal() >= zone.threshold ? 0 : zone.fee;
-        select.add(new Option(label + ' · ' + (method === 'mcf' ? 'Quote on review' : money(fee)),method));
+        select.add(new Option(label + (zone.ground ? ' · Ground' : '') + (zone.adult ? ' · Adult signature' : '') + ' · ' + (method === 'mcf' ? 'Quote on review' : money(fee)),method));
       }
       if (!select.length) select.add(new Option(state && zip.length === 5 ? 'No delivery to this address' : 'Enter state and ZIP code',''));
       if ([...select.options].some(o => o.value === previous)) select.value = previous;
@@ -235,11 +330,13 @@ async function demoPage() {
 page.addEventListener('click', async event => {
   const button = event.target.closest('button');
   if (!button) return;
-  if (button.dataset.photo) {
-    const image = page.querySelector('#main-photo');
-    image.src = button.dataset.photo;
-    image.alt = button.dataset.caption;
-    page.querySelectorAll('[data-photo]').forEach(item => item.setAttribute('aria-pressed',String(item === button)));
+  if (button.dataset.removeLine) {
+    try {
+      await updateBasket({action:'remove',variant:button.dataset.removeLine});
+      cartPage();
+      page.querySelector('[data-remove-line], a[href="/collections"]')?.focus();
+    } catch (error) { toast(error.message); }
+    return;
   }
   if (button.dataset.cartChange) {
     const { id, cartChange } = button.dataset;
@@ -260,7 +357,7 @@ page.addEventListener('submit', async event => {
   submit.disabled = true;
   try {
     if (kind === 'add') {
-      if (!await changeCart(data.variant,1)) throw new Error('No more units available.');
+      if (!await changeCart(data.variant,Number(data.quantity))) throw new Error('No more units available.');
       output.classList.remove('error');
       output.textContent = 'Added to your cart.';
     } else if (kind === 'tracking') {
@@ -272,7 +369,10 @@ page.addEventListener('submit', async event => {
       if (JSON.stringify(current) !== JSON.stringify(data)) throw new Error('Your details changed. Review your order again.');
       reviewedOrder = {...payload,expected:quote};
       const panel = page.querySelector('#quote');
-      panel.innerHTML = summary(quote) + routeForm('pay','',config.demo ? 'Continue to demo payment' : 'Continue to payment');
+      panel.innerHTML = summary(quote);
+      if (config.authorize) hostedCard(panel);
+      else panel.insertAdjacentHTML('beforeend', (config.descriptor ? '<p>Statement name · ' + escape(config.descriptor) + '</p>' : '') +
+        routeForm('pay','',config.demo ? 'Continue to demo payment' : 'Continue to payment'));
       panel.querySelector('button').focus();
     } else if (kind === 'pay' && reviewedOrder) {
       const result = await api('checkout',reviewedOrder);
@@ -306,12 +406,138 @@ page.addEventListener('submit', async event => {
 })();
 
 
+function setupGallery(item) {
+  const media = productMedia(item);
+  const view = page.querySelector('.gallery-view');
+  const root = view.parentElement;
+  const stage = view.querySelector('.gallery-stage');
+  const photo = view.querySelector('#main-photo');
+  const strip = view.querySelector('.gallery-buttons');
+  const thumbs = [...view.querySelectorAll('[data-media]')];
+  const status = view.querySelector('[role=status]');
+  const expand = view.querySelector('[data-expand]');
+  const zoom = view.querySelector('[data-zoom]');
+  const viewer = document.createElement('dialog');
+  viewer.className = 'gallery-modal';
+  viewer.setAttribute('aria-label', item.name + ' gallery');
+  root.append(viewer);
+  let current = 0, player, touch;
+
+  function magnify(on) {
+    stage.classList.toggle('magnified', on);
+    if (on) {
+      stage.tabIndex = 0;
+      stage.setAttribute('role', 'group');
+      stage.setAttribute('aria-label', 'Zoomed photo. Use the arrow keys to pan.');
+      stage.focus({preventScroll:true});
+    } else {
+      stage.removeAttribute('tabindex');
+      stage.removeAttribute('role');
+      stage.removeAttribute('aria-label');
+    }
+    zoom.textContent = on ? 'Zoom out' : 'Zoom in';
+    stage.scrollLeft = on ? (stage.scrollWidth - stage.clientWidth) / 2 : 0;
+    stage.scrollTop = on ? (stage.scrollHeight - stage.clientHeight) / 2 : 0;
+  }
+  function select(index, play = false) {
+    current = (index + media.length) % media.length;
+    const entry = media[current];
+    const caption = item.name + ' — ' + entry.label;
+    if (player) {
+      player.pause();
+      player.removeAttribute('src');
+      player.load();
+      player.remove();
+      player = null;
+    }
+    magnify(false);
+    photo.hidden = !!entry.video;
+    zoom.hidden = !viewer.open || !!entry.video;
+    expand.hidden = !viewer.open && !!entry.video;
+    status.textContent = (current + 1) + ' / ' + media.length;
+    status.setAttribute('aria-label', status.textContent + ' · ' + entry.label);
+    thumbs.forEach((button,i) => button.setAttribute('aria-pressed', String(i === current)));
+    const active = thumbs[current].getBoundingClientRect();
+    const rail = strip.getBoundingClientRect();
+    if (active.left < rail.left || active.right > rail.right) {
+      strip.scrollLeft += active.left - rail.left + (active.width - rail.width) / 2;
+    }
+    if (entry.video) {
+      const video = player = document.createElement('video');
+      video.controls = true;
+      video.playsInline = true;
+      video.preload = 'none';
+      video.poster = entry.url;
+      video.setAttribute('aria-label', caption);
+      video.addEventListener('error', () => {
+        if (player === video) status.textContent = 'Video unavailable';
+      });
+      video.src = entry.video;
+      stage.append(video);
+      if (play) video.play().catch(() => {}); // Native controls remain available.
+    } else {
+      photo.src = entry.url;
+      photo.alt = entry.id === 'main' ? item.name : caption;
+    }
+  }
+  function enlarge() {
+    viewer.append(view);
+    expand.textContent = 'Close';
+    zoom.hidden = false;
+    viewer.showModal();
+    expand.focus();
+  }
+  viewer.addEventListener('close', () => {
+    player?.pause();
+    magnify(false);
+    root.prepend(view);
+    zoom.hidden = true;
+    expand.textContent = 'Full screen';
+    expand.hidden = !!player;
+    (player ? thumbs[current] : expand).focus({preventScroll:true});
+  });
+  view.addEventListener('click', event => {
+    const button = event.target.closest('button');
+    if (button?.hasAttribute('data-media')) select(Number(button.dataset.media), true);
+    else if (button?.dataset.step) select(current + Number(button.dataset.step));
+    else if (button === expand) viewer.open ? viewer.close() : enlarge();
+    else if (button === zoom || event.target === photo) {
+      if (viewer.open) magnify(!stage.classList.contains('magnified'));
+      else enlarge();
+    }
+  });
+  view.addEventListener('keydown', event => {
+    if (event.target === player || event.target === stage || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    event.preventDefault();
+    select(current + (event.key === 'ArrowRight' ? 1 : -1));
+    thumbs[current].focus({preventScroll:true});
+  });
+  stage.addEventListener('touchstart', event => {
+    const point = event.touches[0];
+    const controls = player && point.clientY > player.getBoundingClientRect().bottom - 55;
+    touch = event.touches.length === 1 && !controls && !stage.classList.contains('magnified') ? point : null;
+  }, {passive:true});
+  stage.addEventListener('touchcancel', () => { touch = null; });
+  stage.addEventListener('touchend', event => {
+    if (!touch) return;
+    const dx = event.changedTouches[0].clientX - touch.clientX;
+    const dy = event.changedTouches[0].clientY - touch.clientY;
+    touch = null;
+    if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+      if (event.cancelable) event.preventDefault();
+      select(current + (dx < 0 ? 1 : -1));
+    }
+  }, {passive:false});
+  return url => select(Math.max(0, media.findIndex(m => !m.video && m.url === url)));
+}
+
 function productTools(item) {
   if(!item) return;
   const field='<input type="hidden" name="product" value="'+escape(item.id)+'">';
   const save=(action,text,extra='')=>form('shopping',field+'<input type="hidden" name="action" value="'+action+'">'+extra,text);
   const options=page.querySelector('[name=variant]');
-  const gallery=page.querySelector('#main-photo');
+  const selectPhoto=setupGallery(item);
   const info=page.querySelector('.product-columns section:last-child');
   if(!info)return;
   const available=item.variants.filter(v=>v.stock);
@@ -323,15 +549,16 @@ function productTools(item) {
       const selected=available.find(v=>v.id===options.value)||available[0];
       if(!selected)return;
       options.value=selected.id;
-      gallery.src=selected.photo||item.image;
-      gallery.alt=[item.name,selected.colour,selected.size].filter(Boolean).join(' · ');
-      note.innerHTML=(selected.was>selected.price?'<p><s>'+money(selected.was)+'</s> Now '+money(selected.price)+'</p>':'')+
-        (selected.arrival?'<p>'+escape(selected.arrival.kind)+' · '+selected.onHand+' ready now. More expected '+escape(selected.arrival.due)+'.</p>':'');
-      page.querySelectorAll('[data-photo]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.photo===(selected.photo||item.image))));
+      const quantity = options.form.elements.quantity;
+      quantity.max = Math.min(20,selected.stock);
+      quantity.value = Math.min(Number(quantity.value) || 1, Number(quantity.max));
+      selectPhoto(selected.photo || item.image);
+      info.querySelector('.product-price').innerHTML = productPrice(selected);
+      note.innerHTML=selected.arrival?'<p>'+escape(selected.arrival.kind)+' · '+selected.onHand+' ready now. More expected '+escape(selected.arrival.due)+'.</p>':'';
     };
     options.addEventListener('change',update);
     const attrs=['colour','size'].filter(k=>available.some(v=>v[k]));
-    if(attrs.length){
+    if(attrs.length && item.variants.length > 1){
       const box=document.createElement('div');
       box.className='row';
       for(const k of attrs){

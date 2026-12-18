@@ -1,6 +1,6 @@
 # Ecommerce store
 
-New stores start with an empty catalog and a neutral name. Sign in at `/admin` and choose **Overview → Edit store name**. See the [current feature report](docs/STORE_FEATURES.md) and [operations guide](docs/OPERATIONS.md). Open **Launch & tasks** for setup, outstanding work and staff permissions. [Storefront Editor](docs/CMS_IMPLEMENTATION.md) supports private drafts and reviewed publications. [Paper Arc on desktop](docs/theme-desktop.png) and [mobile](docs/theme-mobile.png) show a fictional rebrand created in the dashboard.
+New stores start with an empty catalog and a neutral name. Sign in at `/admin` and choose **Overview → Edit store name**. Review each variant under **US market → Product restrictions**. See the [current feature report](docs/STORE_FEATURES.md) and [operations guide](docs/OPERATIONS.md). Open **Launch & tasks** for setup, outstanding work and staff permissions. [Storefront Editor](docs/CMS_IMPLEMENTATION.md) supports private drafts and reviewed publications. [Paper Arc on desktop](docs/theme-desktop.png) and [mobile](docs/theme-mobile.png) show a fictional rebrand created in the dashboard.
 
 The shop uses Python 3.12, SQLite and browser JavaScript. See [US market setup](docs/US_MARKET.md) for business details, delivery, tax and financial reporting. Existing Australian databases retain AUD. The optional legacy sample includes Hasbro product photos and an illustrative banner. Commercial clearance is outstanding for all 13 images. See the [asset licensing register](docs/ASSET_LICENSING_REGISTER.md).
 
@@ -8,7 +8,7 @@ The shop uses Python 3.12, SQLite and browser JavaScript. See [US market setup](
 
 | Path | Contents |
 | --- | --- |
-| `server.py` | Python HTTP server, frontend routes, JSON API and SQLite setup |
+| `server.py` | Waitress production application, local demo server, storefront routes, JSON API and SQLite setup |
 | `auth.py` | Token generation and credential hashing shared with offline recovery |
 | `cms/` | Storefront Editor migration, version and media storage, content validation and rendering |
 | `mcf/` | Amazon SP-API client, offline provider, approval checks, SQLite migration and background jobs |
@@ -36,6 +36,12 @@ python server.py
 ```
 
 If you manage Python with uv, use `uv venv --python 3.12 --seed .venv` to create the virtual environment. On macOS and Linux, activate it with `source .venv/bin/activate`. Run the same pip command and start with `DEMO_MODE=1 STORE_MARKET=US DATABASE_PATH=work/us-demo.sqlite3 python server.py`. Open `http://localhost:3000`.
+
+### Furnished sample storefront
+
+With the Python environment above active, run `python -m checks.cove_demo` and open [Cove & Clay](http://127.0.0.1:4331/). Use the demo sign-in shown on the [admin page](http://127.0.0.1:4331/admin). This separate US test store includes eight products, three collections, animated prints, editable storefront pages and a simulated checkout.
+
+The launcher uses `work/mixed-gallery-demo.sqlite3` and preserves edits between runs. The sample catalog loads only into an untouched demo. Use fictional details and an email ending in `.test`. The [demo media](checks/cove/) stays outside the production package.
 
 ### Demo and customer data
 
@@ -71,7 +77,7 @@ First create a fictional product under **Admin → Products** and add stock unde
 
 1. In **Admin → US market**, add a local delivery zone for MA with a demo fee. Add an item to the cart and select local delivery with a fictional Boston address and ZIP `02108`.
 2. Try a declined payment, then approve it and keep the private tracking link. You can also cancel and return to your saved cart. No payment credentials are required.
-3. In the staff portal, use `dispatch@foamfield.test` / `demo-dispatch` and assign the order.
+3. Open the [staff portal](http://localhost:3000/#staff) directly. Use `dispatch@foamfield.test` / `demo-dispatch` and assign the order.
 4. In a separate browser session, use `driver@foamfield.test` / `demo-driver`. Mark it out for delivery, then record a delivery note or a failed attempt.
 5. The tracking link shows payment and fulfillment status and history. Sign in to the account used at checkout to view recorded delivery notes and carrier details. A delivered order can submit a return request. Dispatch can issue a full refund.
 
@@ -95,6 +101,10 @@ For local QA explicitly set `DEMO_MODE=1` and `MCF_MODE=disabled`. Use fictional
 
 The [implementation and acceptance matrix](docs/FEATURE_STATUS.md) describes migration order and coverage. Review [deployment, credentials, backups and rollback](docs/DEPLOYMENT.md) before configuring any non-demo environment.
 
+## US checkout and release status
+
+Read the [61-item release report](docs/PRE_RELEASE_REPORT.md) and [gateway setup guide](docs/DEPLOYMENT.md#us-payment-gateways). The US storefront supports Authorize.Net AcceptUI and Stripe for approved ordinary goods. Use an isolated database for each environment. Local tests simulate provider replies.
+
 ## Stripe connection
 
 Use the [deployment checklist](docs/DEPLOYMENT.md) for the full environment, merchant allowlist and event list. A separate database and HTTPS webhook are required for an authorized provider test. The order total is calculated in cents on the server. A reviewed checkout has a single-use key. Signed events check mode, session, currency and amount. Pending provider refunds retain a retry key and affect inventory only after success. Production authorization, payment acceptance and settlement reconciliation remain external.
@@ -113,7 +123,7 @@ This historical comparison covers the optional sample theme. See the [current st
 | --- | --- |
 | Catalog, accessories, search, product details and comparison | Catalog categories, product views, text search and comparison. Staff manage listings, prices and photos. |
 | Featured promotions and gift guide | Gift guide sorted by price and free shipping at the configured order threshold. Staff can create percentage codes for checkout. |
-| Sign-in, cart and checkout | Customer accounts and order history, cart, and mock approval, decline, retry and cancellation. Stripe integration is optional and requires merchant configuration. |
+| Sign-in, cart and checkout | Customer accounts and order history, cart, and mock approval, decline, retry and cancellation. Hosted gateways require merchant configuration. |
 | Shipping policies and eligibility | Parcel fees, postcode eligibility, free-shipping threshold and employee dispatch. Staff enter parcel tracking manually. |
 | Return, repair and replacement support | Return requests, full and partial refunds, SKU-level restocking and a warranty inquiry that staff can review. No automatic replacement guarantee or repair logistics. |
 | Product registration and product resources | Registration intake, manufacturer manual search, FAQ and play guides. |

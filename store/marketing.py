@@ -9,7 +9,7 @@ from html import escape, unescape
 
 from auth import token, token_verifier
 
-from . import accounts, mail, market
+from . import accounts, eligibility, gallery, mail, market, parcels
 from .common import check, field, rows
 
 SCHEMA = """
@@ -39,7 +39,7 @@ def sitemap(db, base, pages=()):
     ).encode()
 
 
-def metadata(db, html, path, base, page=None, doc=None):
+def metadata(db, html, path, base, page=None, doc=None, public_file=None):
     path = "/" if path == "/index.html" else path
     if not page and path not in paths(db):
         return html.replace(
@@ -71,12 +71,23 @@ def metadata(db, html, path, base, page=None, doc=None):
     url = base + path
     tags = ""
     if path.startswith("/products/"):
-        item = db.execute(
-            "SELECT * FROM products WHERE id=?", (path.split("/")[-1],)
-        ).fetchone()
+        item = dict(
+            db.execute(
+                "SELECT id,name,image,description FROM products WHERE id=?",
+                (path.split("/")[-1],),
+            ).fetchone()
+        )
+        if public_file:
+            gallery.populate(db, {item["id"]: item}, public_file)
         image = item["image"]
         title = item["name"] + " | " + site
         desc = item["description"]
+        demo = (
+            db.execute("SELECT mode FROM instance_mode WHERE id=1").fetchone()[0]
+            == "demo"
+        )
+        us = market.currency(db) == "USD"
+        rules = eligibility.reviews(db) if us else {}
         offers = [
             {
                 "@type": "Offer",
@@ -85,7 +96,16 @@ def metadata(db, html, path, base, page=None, doc=None):
                 "priceCurrency": market.currency(db),
                 "price": f"{v['price'] / 100:.2f}",
                 "availability": "https://schema.org/"
-                + ("InStock" if v["stock"] else "OutOfStock"),
+                + (
+                    "InStock"
+                    if v["stock"]
+                    and parcels.approved([dict(v)], demo)
+                    and (
+                        not us
+                        or eligibility.permitted(rules.get(v["id"]), demo, "parcel")
+                    )
+                    else "OutOfStock"
+                ),
             }
             for v in db.execute(
                 "SELECT * FROM variants WHERE product_id=? AND active=1", (item["id"],)

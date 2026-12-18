@@ -125,7 +125,7 @@ const storefrontEditor = (() => {
     if (typeof control === 'object')
       html = `<select ${attr}>${options(control, value)}</select>`;
     else if (control === 'textarea')
-      html = `<textarea ${attr} maxlength="1500" rows="3">${escape(value)}</textarea>`;
+      html = `<textarea ${attr} aria-label="${escape(label)}" maxlength="1500" rows="3">${escape(value)}</textarea>`;
     else if (control === 'checkbox')
       return `<label class="cms-toggle"><input ${attr} type="checkbox" ${value ? 'checked' : ''}>${escape(label)}</label>`;
     else if (control === 'color') {
@@ -625,7 +625,7 @@ const storefrontEditor = (() => {
           (state.policies.includes(p.type)
             ? check(p, 'approved', 'Merchant has approved this policy') +
               hint(
-                'Supply your policy text and confirm approval after editing.'
+                'Replace all bracketed instructions, review the policy and confirm approval after editing.'
               )
             : '') +
           field(p, 'seoTitle', 'SEO title') +
@@ -1454,9 +1454,17 @@ const storefrontEditor = (() => {
     const view = root;
     busy = true;
     view.inert = true;
+    // Finish any in-flight recovery write before advancing the shared draft.
+    clearTimeout(backupTimer);
+    const draft = state.draft;
     try {
+      await backupRequest;
       state = await api('cms', { action, revision: state.revision, ...extra });
     } finally {
+      if (root === view && state.draft === draft && dirty() && backedUp !== snapshot.data) {
+        lastCached = null;
+        cacheDraft();
+      }
       view.inert = false;
       busy = false;
     }
