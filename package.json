@@ -1,0 +1,26 @@
+{
+  "name": "foamfield",
+  "private": true,
+  "engines": {
+    "node": ">=24.15.0 <25"
+  },
+  "scripts": {
+    "check": "npm run check:static && npm run check:browser",
+    "check:static": "node checks/static.mjs && stylelint public/*.css",
+    "check:http": "playwright test --project=http",
+    "check:browser": "playwright test",
+    "check:security": "python checks/security_checks.py",
+    "check:cms": "python -m unittest -v checks.cms_checks checks.publishing_checks && playwright test --project=cms --project=publishing",
+    "check:mcf": "python checks/mcf_checks.py",
+    "build": "python -m checks.build",
+    "format": "prettier --write public/*.css public/*.html templates/*.html"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
+    "@playwright/test": "1.65.2",
+    "html-validate": "11.27.0",
+    "prettier": "3.10.2",
+    "stylelint": "18.2.0",
+    "stylelint-config-recommended": "19.1.0"
+  }
+}

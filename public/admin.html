@@ -1,4 +1,37 @@
 <!doctype html>
-<html lang="en-AU"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Foam Field Admin</title><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/admin.css"><script defer src="/app.js"></script><script defer src="/admin.js"></script></head>
-<body class="admin"><div id="admin-root"><aside class="sidebar"><a class="logo" href="/">FOAM<span>FIELD</span><b>✦</b></a><p>Store admin</p><nav id="admin-nav" aria-label="Store administration"></nav><a href="/" class="store-link">View storefront ↗</a></aside><main class="workspace"><header class="admin-header"><span id="identity">Foam Field</span><button class="secondary" id="admin-signout" hidden>Sign out</button></header><div id="admin-content" class="admin-content" aria-live="polite"></div></main></div>
-<dialog id="panel"><div class="panel-top"><h2 id="panel-title"></h2><button id="close" aria-label="Close">×</button></div><div id="panel-body"></div></dialog><div id="toast" role="status"></div></body></html>
+<html lang="en-AU">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Store Admin</title>
+    <link rel="stylesheet" href="/style.css" />
+    <link rel="stylesheet" href="/admin.css" />
+    <link rel="stylesheet" href="/cms.css" />
+    <script defer src="/app.js"></script>
+    <script defer src="/cms.js"></script>
+    <script defer src="/workspace.js"></script>
+    <script defer src="/operations.js"></script>
+    <script defer src="/admin.js"></script>
+  </head>
+  <body class="admin">
+    <a class="skip-link" href="#main-content" tabindex="0">Skip to content</a>
+    <div id="admin-root">
+      <aside class="sidebar">
+        <a class="logo" href="/"><!-- wordmark --></a>
+        <p>Store admin</p>
+        <nav id="admin-nav" aria-label="Store administration"></nav>
+        <a href="/" class="store-link">View storefront ↗</a>
+      </aside>
+      <main id="main-content" class="workspace" tabindex="-1">
+        <header class="admin-header">
+          <span id="identity">Store</span>
+          <button type="button" class="secondary" id="admin-signout" hidden>
+            Sign out
+          </button>
+        </header>
+        <div id="admin-content" class="admin-content" aria-live="polite"></div>
+      </main>
+    </div>
+    <!-- panel -->
+  </body>
+</html>

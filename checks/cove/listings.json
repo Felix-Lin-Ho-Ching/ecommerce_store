@@ -1,0 +1,210 @@
+[
+  {
+    "name": "Coastal Light",
+    "category": "Art prints",
+    "series": "The shoreline collection",
+    "feature": "30 × 24 cm · Matte finish",
+    "description": "A sunset study in warm clay and deep teal. Play the short animation to see the illustration in motion.",
+    "photo": "coast.webp",
+    "options": [
+      {
+        "label": "Standard",
+        "sku": "PRINT-01",
+        "price": 2400,
+        "stock": 12
+      }
+    ],
+    "gallery": [
+      {
+        "label": "Full illustration",
+        "file": "coast-art.webp"
+      },
+      {
+        "label": "Sunset in motion",
+        "file": "coast.mp4"
+      },
+      {
+        "label": "Close-up of the bay",
+        "file": "coast-detail.webp"
+      }
+    ]
+  },
+  {
+    "name": "Dune Vase",
+    "category": "Ceramics",
+    "series": "Fluted stoneware",
+    "feature": "Ivory speckle · 23 cm tall · Stems sold separately",
+    "description": "Vertical grooves catch the light on this softly rounded vase. Add a single olive branch or leave the narrow neck empty to show off the silhouette.",
+    "photo": "vase.webp",
+    "options": [
+      {
+        "label": "Standard",
+        "sku": "CC-VASE",
+        "price": 5800,
+        "stock": 9
+      }
+    ],
+    "gallery": [
+      {
+        "label": "Dune Vase with olive branches",
+        "file": "hero.webp"
+      }
+    ]
+  },
+  {
+    "name": "Sienna Napkins",
+    "category": "Textiles",
+    "series": "Washed linen",
+    "feature": "Set of four · 45 × 45 cm · Wash cool",
+    "description": "A hemstitched edge frames each square of rust-colored linen. Fold them beside a plate or knot them loosely for a long lunch outdoors.",
+    "photo": "napkins.webp",
+    "options": [
+      {
+        "label": "Standard",
+        "sku": "CC-NAPKINS",
+        "price": 3200,
+        "stock": 16
+      }
+    ],
+    "gallery": [
+      {
+        "label": "Sienna linen on the oak table",
+        "file": "hero.webp"
+      }
+    ]
+  },
+  {
+    "name": "Lagoon Serving Bowl",
+    "category": "Ceramics",
+    "series": "Reactive glaze",
+    "feature": "28 cm across · Glazed stoneware · Hand wash",
+    "description": "The shallow profile makes a generous setting for a handful of citrus. A fine clay rim breaks up the deep green glaze.",
+    "photo": "bowl.webp",
+    "options": [
+      {
+        "label": "Standard",
+        "sku": "CC-BOWL",
+        "price": 4800,
+        "stock": 7
+      }
+    ],
+    "gallery": [
+      {
+        "label": "Lagoon bowl with mandarins",
+        "file": "hero.webp"
+      }
+    ]
+  },
+  {
+    "name": "Riviera Mug Pair",
+    "category": "Ceramics",
+    "series": "Cobalt stripe",
+    "feature": "Set of two · 300 ml each · Speckled stoneware",
+    "description": "Two low, rounded mugs with generous handles and loose cobalt brushstrokes. Each stripe has a slightly different edge.",
+    "photo": "mugs.webp",
+    "options": [
+      {
+        "label": "Standard",
+        "sku": "CC-MUGS",
+        "price": 3800,
+        "stock": 14
+      }
+    ],
+    "gallery": [
+      {
+        "label": "Morning coffee on the terrace",
+        "file": "morning.webp"
+      }
+    ]
+  },
+  {
+    "name": "Harbor Hours",
+    "category": "Art prints",
+    "series": "The shoreline collection",
+    "feature": "Archival matte paper · Square format · Frame shown for styling",
+    "description": "Two sails cross a sheltered bay as the light softens. Watch the boats drift across the print in the short gallery film.",
+    "photo": "sail.webp",
+    "options": [
+      {
+        "label": "30 × 30 cm",
+        "sku": "CC-SAIL-30",
+        "price": 2800,
+        "stock": 15
+      },
+      {
+        "label": "50 × 50 cm",
+        "sku": "CC-SAIL-50",
+        "price": 4600,
+        "stock": 5
+      }
+    ],
+    "gallery": [
+      {
+        "label": "Full illustration",
+        "file": "sail-art.webp"
+      },
+      {
+        "label": "Harbor Hours in motion",
+        "file": "sail.mp4"
+      }
+    ]
+  },
+  {
+    "name": "Drift Throw",
+    "category": "Textiles",
+    "series": "Cotton weave",
+    "feature": "130 × 170 cm · Cotton · Wash cool and air dry",
+    "description": "Fine navy lines run across an oatmeal cotton weave, finished with long knotted fringe. Fold it over the arm of a chair or spread it at the foot of the bed.",
+    "photo": "throw.webp",
+    "options": [
+      {
+        "label": "Standard",
+        "sku": "CC-THROW",
+        "price": 7800,
+        "stock": 6
+      }
+    ],
+    "gallery": [
+      {
+        "label": "Drift Throw on a linen sofa",
+        "file": "morning.webp"
+      }
+    ]
+  },
+  {
+    "name": "Cape Sol",
+    "category": "Art prints",
+    "series": "The shoreline collection",
+    "feature": "Archival matte paper · Square format · Frame shown for styling",
+    "description": "Terracotta headlands step down to a dark teal sea. Hang it alongside Coastal Light for two different views of the same shoreline.",
+    "photo": "cape.webp",
+    "options": [
+      {
+        "label": "30 × 30 cm",
+        "sku": "CC-CAPE-30",
+        "price": 2800,
+        "stock": 12
+      },
+      {
+        "label": "50 × 50 cm",
+        "sku": "CC-CAPE-50",
+        "price": 4600,
+        "stock": 5
+      }
+    ],
+    "gallery": [
+      {
+        "label": "Full illustration",
+        "file": "cape-art.webp"
+      },
+      {
+        "label": "Cape Sol in motion",
+        "file": "cape.mp4"
+      },
+      {
+        "label": "Cape Sol above the sideboard",
+        "file": "hero.webp"
+      }
+    ]
+  }
+]
